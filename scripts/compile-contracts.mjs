@@ -8,6 +8,7 @@ const DEFAULT_CONTRACTS = [
   "option_intent.ark",
   "option_vault.ark",
   "tokenized_pool.ark",
+  "hashprice_position.ark",
 ];
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");

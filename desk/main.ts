@@ -1023,11 +1023,11 @@ const poolManager = poolsEnabled
       serverKey: client.serverKey,
       tenors: poolTenors.length ? poolTenors : [30, 90],
       maxUnitsPerOrder: poolMaxUnits,
-      spreadBps,
-      volOverride,
+      ...(process.env.DESK_HASHPRICE_SPREAD_BPS?.trim()
+        ? { spreadBps: Number(process.env.DESK_HASHPRICE_SPREAD_BPS) }
+        : {}),
       getOraclePubkey: () => oraclePubkey,
       getSpotCents: () => (spot ? Number(spot.cents) : oracleSpot ? Number(oracleSpot.cents) : null),
-      getSurface: () => fetchSurface().catch(() => null),
       getHashprice: fetchDeskHashprice,
       isDraining: () => draining,
       chain: createArkadePoolAdapter({
@@ -1043,7 +1043,7 @@ const poolManager = poolsEnabled
         deskScript,
         hrp: netProfile.hrp,
         exit: netProfile.exit,
-        announcePool: (ann) => transport.publishPool(ann),
+        announcePool: (ann) => transport.publishHashpricePool(ann),
         getExecutor: deskExecutor,
       }),
     })
@@ -1301,17 +1301,18 @@ const server = http.createServer((req, res) => {
         try {
           const payload = await readJsonBody(req, 4096);
           const poolId = typeof payload.poolId === "string" ? payload.poolId.trim() : "";
-          const token = payload.token === "long" || payload.token === "short" ? payload.token : null;
+          const rawSide = payload.side ?? payload.token;
+          const side = rawSide === "long" || rawSide === "short" ? rawSide : null;
           const action = payload.action === "buy" || payload.action === "sell" ? payload.action : null;
           const rawQty = typeof payload.quantity === "number" || typeof payload.quantity === "string" ? String(payload.quantity).trim() : "";
           const userAddress = typeof payload.userAddress === "string" ? payload.userAddress.trim() : "";
-          if (!poolId || !token || !action || !/^[1-9][0-9]{0,6}$/.test(rawQty) || !userAddress) {
+          if (!poolId || !side || !action || !/^[1-9][0-9]{0,6}$/.test(rawQty) || !userAddress) {
             status = 400;
             body = JSON.stringify({ error: "invalid pool quote parameters" });
           } else {
             const resOrder = await poolManager.createOrder({
               poolId,
-              token,
+              side,
               action,
               quantity: BigInt(rawQty),
               userAddress,

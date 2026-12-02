@@ -2,13 +2,29 @@ import { arkade, Transaction, type CSVMultisigTapscript, type EmulatorProvider }
 import { base64 } from "@scure/base";
 
 import { VOID_AFTER } from "../protocol/constants.ts";
-import { bindContracts, bindTokenizedPool, type PoolTerms, type Terms } from "../protocol/contracts.ts";
-import { buildOptionRefund, buildOptionSettle, buildPoolSettle, poolSettledPriceCents, refundOutputs, submit } from "../protocol/cospend.ts";
+import {
+  bindContracts,
+  bindHashpricePosition,
+  bindTokenizedPool,
+  type HashpricePositionTerms,
+  type PoolTerms,
+  type Terms,
+} from "../protocol/contracts.ts";
+import {
+  buildHashpriceSettle,
+  buildOptionRefund,
+  buildOptionSettle,
+  buildPoolSettle,
+  hashpriceSettledSats,
+  poolSettledPriceCents,
+  refundOutputs,
+  submit,
+} from "../protocol/cospend.ts";
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { bytesToHex, xOnly } from "../protocol/hex.ts";
 import { settlePayouts } from "../protocol/payoff.ts";
 import { optionVaultProgram } from "../protocol/programs.ts";
-import type { OracleFixing } from "./oracle.ts";
+import type { HashpriceAttestation, OracleFixing } from "./oracle.ts";
 
 export type ChainCoin = {
   txid: string;
@@ -300,4 +316,47 @@ export async function settleTokenizedPool(env: {
   });
   const submitted = await submit(built, env.emulator as EmulatorProvider);
   return { result: "settled", txid: submitted.txid, price: env.fixing.cents };
+}
+
+/**
+ * Settle Marco's 4-leg BTC-denominated `HashpricePosition` using a verified block-range attestation.
+ * Preserves the pool coin's `ctrlId` and locks the 8-byte LE settled hashprice into `STATE_PACKET (32)`.
+ */
+export async function settleHashpricePosition(env: {
+  chain: Chain;
+  emulator: Pick<EmulatorProvider, "submitTx">;
+  checkpoint: CSVMultisigTapscript.Type;
+  terms: HashpricePositionTerms & { ctrlId: string };
+  attestation: HashpriceAttestation;
+}): Promise<{ result: "waiting"; reason: "pool" } | { result: "mismatch" } | { result: "settled"; txid: string; hashprice: bigint }> {
+  if (BigInt(env.attestation.startBlock) !== env.terms.startBlock || BigInt(env.attestation.endBlock) !== env.terms.endBlock) {
+    return { result: "mismatch" };
+  }
+  if (env.attestation.oraclePkHex !== bytesToHex(xOnly(env.terms.oraclePk))) return { result: "mismatch" };
+
+  const bound = bindHashpricePosition(env.terms);
+  const poolScriptHex = bytesToHex(bound.poolPkScript);
+  const live = await env.chain.getVtxos({ scripts: [poolScriptHex], spendableOnly: true });
+  const poolCoin = (live.vtxos ?? []).find(
+    (coin) => !spent(coin) && (coin.assets ?? []).some((a) => a.assetId === env.terms.ctrlId && BigInt(a.amount) === 1n),
+  );
+  if (!poolCoin) return { result: "waiting", reason: "pool" };
+  const raws = await env.chain.getVirtualTxs([poolCoin.txid]);
+  const poolPrev = txById(raws.txs ?? [], poolCoin.txid);
+  if (!poolPrev) return { result: "waiting", reason: "pool" };
+  const already = hashpriceSettledSats(poolPrev);
+  if (already !== null) return { result: "settled", txid: poolCoin.txid, hashprice: already };
+
+  const built = buildHashpriceSettle({
+    pool: {
+      script: bound.poolScript,
+      coin: { txid: poolCoin.txid, vout: poolCoin.vout, value: poolCoin.value, prevTx: poolPrev.toBytes(true, true) },
+    },
+    ctrlId: env.terms.ctrlId,
+    hashprice: env.attestation.hashprice,
+    oracleSig: env.attestation.oracleSig,
+    checkpoint: env.checkpoint,
+  });
+  const submitted = await submit(built, env.emulator as EmulatorProvider);
+  return { result: "settled", txid: submitted.txid, hashprice: env.attestation.hashprice };
 }

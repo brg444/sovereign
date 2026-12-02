@@ -1,5 +1,6 @@
 import { arkade } from "@arkade-os/sdk";
 
+import hashpricePositionArtifact from "../contracts/hashprice_position.artifact.json" with { type: "json" };
 import intentArtifact from "../contracts/option_intent.artifact.json" with { type: "json" };
 import optionVaultArtifact from "../contracts/option_vault.artifact.json" with { type: "json" };
 import tokenizedPoolArtifact from "../contracts/tokenized_pool.artifact.json" with { type: "json" };
@@ -28,4 +29,8 @@ export function intentProgram() {
 
 export function tokenizedPoolProgram() {
   return loadArtifact(tokenizedPoolArtifact as arkade.ContractArtifact);
+}
+
+export function hashpricePositionProgram() {
+  return loadArtifact(hashpricePositionArtifact as arkade.ContractArtifact);
 }

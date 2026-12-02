@@ -9,17 +9,24 @@ import {
 } from "@arkade-os/sdk";
 
 import { DEFAULT_RELAYS, VOID_AFTER } from "../protocol/constants.ts";
-import { bindContracts, bindTokenizedPool } from "../protocol/contracts.ts";
+import { bindContracts, bindHashpricePosition, bindTokenizedPool } from "../protocol/contracts.ts";
 import { hexToBytes } from "../protocol/hex.ts";
 import type { OptionPosition } from "../protocol/messages.ts";
 import { assertNetworkMatch, networkProfile } from "../protocol/network.ts";
-import { quoteRelay, watchPools, watchPositions } from "../protocol/nostr.ts";
-import type { PoolAnnouncement } from "../protocol/pool.ts";
+import { quoteRelay, watchHashpricePools, watchPools, watchPositions } from "../protocol/nostr.ts";
+import type { HashpricePositionAnnouncement, PoolAnnouncement } from "../protocol/pool.ts";
 import { revision } from "../protocol/sqlite-storage.ts";
-import { fetchOracleFixing, fetchOracleStatus, parseOracleKey, serviceOrigin, type OracleFixing } from "./oracle.ts";
+import {
+  fetchHashpriceAttestation,
+  fetchOracleFixing,
+  fetchOracleStatus,
+  parseOracleKey,
+  serviceOrigin,
+  type OracleFixing,
+} from "./oracle.ts";
 import { duePositions, manualPositions, settlementPositions, termsFor } from "./positions.ts";
 import { Progress } from "./progress.ts";
-import { refundOptionQuote, settleOptionQuote, settleTokenizedPool } from "./vault.ts";
+import { refundOptionQuote, settleHashpricePosition, settleOptionQuote, settleTokenizedPool } from "./vault.ts";
 
 /**
  * Permissionless settler for Sovereign `OptionVault` positions.
@@ -76,6 +83,9 @@ let watchingPools = 0;
 let oraclePkFilter: string | null = null;
 const noted = new Set<string>();
 const knownPools = new Map<string, PoolAnnouncement>();
+const knownHashpricePools = new Map<string, HashpricePositionAnnouncement>();
+let lastHpHeightCheckAt = 0;
+let lastMainnetBlockHeight = 0;
 
 function matchesOurOracle(oraclePkHex: string): boolean {
   if (!oraclePkFilter) return true;
@@ -135,7 +145,13 @@ function onPosition(position: OptionPosition) {
 function onPool(pool: PoolAnnouncement) {
   if (!matchesOurOracle(pool.oracle_pubkey)) return;
   knownPools.set(pool.pool_id, pool);
-  watchingPools = knownPools.size;
+  watchingPools = knownPools.size + knownHashpricePools.size;
+}
+
+function onHashpricePool(pool: HashpricePositionAnnouncement) {
+  if (!matchesOurOracle(pool.oracle_pubkey)) return;
+  knownHashpricePools.set(pool.pool_id, pool);
+  watchingPools = knownPools.size + knownHashpricePools.size;
 }
 
 async function tryVoid(
@@ -179,9 +195,27 @@ async function progressDue() {
   watching = positions.length;
   const due = duePositions(positions, now, progress.ids());
   const poolRows = [...knownPools.values()].map((pool) => ({ id: `pool:${pool.pool_id}`, expiry: pool.expiry, pool }));
-  watchingPools = poolRows.length;
+  const hpPoolRows = [...knownHashpricePools.values()].filter((pool) => !progress.ids().has(`hp:${pool.pool_id}`));
+  watchingPools = poolRows.length + knownHashpricePools.size;
   const duePools = duePositions(poolRows, now, progress.ids());
-  if (!due.length && !duePools.length) return;
+  if (!due.length && !duePools.length && !hpPoolRows.length) return;
+
+  if (hpPoolRows.length > 0 && now - lastHpHeightCheckAt >= 30) {
+    lastHpHeightCheckAt = now;
+    try {
+      const hpRes = await fetch(`${oracleUrl}/api/hashprice`, { signal: AbortSignal.timeout(8_000) });
+      if (hpRes.ok) {
+        const hpBody = (await hpRes.json()) as { blockHeight?: unknown };
+        if (typeof hpBody.blockHeight === "number" && hpBody.blockHeight > lastMainnetBlockHeight) {
+          lastMainnetBlockHeight = hpBody.blockHeight;
+        }
+      }
+    } catch {
+      // Retry next cycle.
+    }
+  }
+  const dueHpPools = hpPoolRows.filter((pool) => lastMainnetBlockHeight >= pool.end_block);
+  if (!due.length && !duePools.length && !dueHpPools.length) return;
 
   let statusBody: unknown;
   try {
@@ -325,6 +359,71 @@ async function progressDue() {
       console.error(`settle pool ${pool.pool_id} ${pool.expiry} ${err instanceof Error ? err.message : err}`);
     }
   }
+
+  for (const pool of dueHpPools) {
+    if (!matchesOurOracle(pool.oracle_pubkey)) {
+      once(`hp-oracle:${pool.pool_id}`, `skip hashprice pool ${pool.pool_id} oracle mismatch`, true);
+      continue;
+    }
+    const hpTerms = {
+      startBlock: BigInt(pool.start_block),
+      endBlock: BigInt(pool.end_block),
+      collateral: BigInt(pool.collateral),
+      strike: BigInt(pool.strike),
+      oraclePk: hexToBytes(pool.oracle_pubkey),
+      pulseKey: hexToBytes(pool.pulse_key),
+      ctrlId: pool.ctrl_id,
+      longCallId: pool.long_call_id,
+      shortCallId: pool.short_call_id,
+      longPutId: pool.long_put_id,
+      shortPutId: pool.short_put_id,
+      operatorExitDelay: BigInt(pool.operator_exit_delay),
+      serverKey: client.serverKey,
+      emulatorKey: client.emulatorKey!,
+      hrp: profile.hrp,
+    };
+    const bound = bindHashpricePosition(hpTerms);
+    if (bound.poolAddress !== pool.pool_address) {
+      once(`hp-addr:${pool.pool_id}`, `skip hashprice pool ${pool.pool_id} address mismatch`, true);
+      continue;
+    }
+    let fetched: { status: number; attestation: Awaited<ReturnType<typeof fetchHashpriceAttestation>>["attestation"]; error?: string };
+    try {
+      fetched = await fetchHashpriceAttestation(
+        oracleUrl,
+        pool.start_block,
+        pool.end_block,
+        pool.oracle_pubkey,
+        AbortSignal.timeout(10_000),
+      );
+    } catch (err) {
+      fetched = { status: 0, attestation: null, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!fetched.attestation) {
+      once(`hp-att:${pool.pool_id}:${fetched.error ?? fetched.status}`, `hashprice attestation ${pool.pool_id} ${fetched.error ?? fetched.status}`, true);
+      continue;
+    }
+    try {
+      const outcome = await settleHashpricePosition({
+        chain: client.indexer!,
+        emulator: client.emulator!,
+        checkpoint: client.checkpoint,
+        terms: hpTerms,
+        attestation: fetched.attestation,
+      });
+      if (outcome.result === "settled") {
+        progress.note(`hp:${pool.pool_id}`, outcome.txid);
+        await progress.save().catch((err) => {
+          console.error("progress save", pool.pool_id, err instanceof Error ? err.message : err);
+        });
+        console.log("settled hashprice pool", pool.pool_id, outcome.txid, `${outcome.hashprice} sats/PH`);
+      } else if (outcome.result === "waiting") {
+        once(`hp-wait:${pool.pool_id}:${outcome.reason}`, `waiting hashprice pool ${pool.pool_id} ${outcome.reason}`);
+      }
+    } catch (err) {
+      console.error(`settle hashprice pool ${pool.pool_id} ${err instanceof Error ? err.message : err}`);
+    }
+  }
 }
 
 async function tick() {
@@ -381,6 +480,7 @@ try {
 
 const positions = watchPositions({ relays: relayList, onPosition });
 const pools = watchPools({ relays: relayList, onPool });
+const hpPools = watchHashpricePools({ relays: relayList, onPool: onHashpricePool });
 
 const timer = setInterval(() => {
   void tick();
@@ -391,6 +491,7 @@ function shutdown() {
   clearInterval(timer);
   positions.close();
   pools.close();
+  hpPools.close();
   server.close();
   process.exit(0);
 }

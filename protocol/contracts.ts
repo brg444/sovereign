@@ -13,7 +13,7 @@ import {
 } from "./constants.ts";
 import { bytesToHex, hexToBytes, xOnly } from "./hex.ts";
 import { validatePayoffParams } from "./payoff.ts";
-import { exitSequence, intentProgram, optionVaultProgram, tokenizedPoolProgram } from "./programs.ts";
+import { exitSequence, hashpricePositionProgram, intentProgram, optionVaultProgram, tokenizedPoolProgram } from "./programs.ts";
 
 export type Terms = {
   /** 0 = client writes option (Earn / Covered Call); 1 = client holds option (Protect / Buy Put or Call). */
@@ -91,6 +91,26 @@ export type BoundPool = {
   poolScript: InstanceType<typeof arkade.ArkadeProgramScript>;
   pool: Record<string, bigint | Uint8Array>;
 };
+
+export type HashpricePositionTerms = {
+  startBlock: bigint;
+  endBlock: bigint;
+  collateral: bigint;
+  strike: bigint;
+  oraclePk: Uint8Array;
+  pulseKey: Uint8Array;
+  ctrlId: AssetRef;
+  longCallId: AssetRef;
+  shortCallId: AssetRef;
+  longPutId: AssetRef;
+  shortPutId: AssetRef;
+  operatorExitDelay?: bigint;
+  serverKey: Uint8Array;
+  emulatorKey: Uint8Array;
+  hrp?: string;
+};
+
+export type BoundHashpricePosition = BoundPool;
 
 /** Arkd refuses a vtxo whose shortest exit leaf is under this delay. */
 export async function assertServerExit(url = ARK_URL, expectedExit: bigint = EXIT) {
@@ -294,6 +314,57 @@ export function bindTokenizedPool(terms: PoolTerms): BoundPool {
     server: serverKey,
   };
   const poolScript = new arkade.ArkadeProgramScript(tokenizedPoolProgram(), poolArgs, keys);
+  const hrp = terms.hrp ?? networks.mutinynet.hrp;
+  return {
+    poolAddress: addressOf(poolScript, serverKey, hrp),
+    poolPkScript: poolScript.pkScript,
+    poolProgram: poolScript.tweakedPublicKey,
+    poolScript,
+    pool: poolArgs,
+  };
+}
+
+const HASHPRICE_SATS_MAX = 1_000_000_000_000n;
+
+/**
+ * Derive Marco's 4-leg BTC-denominated `HashpricePosition` contract for one block range
+ * (`startBlock..endBlock`) with collateral cap and strike in sats per 1 PH/s.
+ */
+export function bindHashpricePosition(terms: HashpricePositionTerms): BoundHashpricePosition {
+  const serverKey = xOnly(terms.serverKey);
+  if (terms.emulatorKey.length !== 33) {
+    throw new Error("emulator key must be 33 bytes");
+  }
+  if (terms.startBlock < 0n || terms.endBlock <= terms.startBlock) {
+    throw new Error(`invalid block range ${terms.startBlock}..${terms.endBlock}`);
+  }
+  if (terms.collateral <= DUST_SATS || terms.collateral > HASHPRICE_SATS_MAX) {
+    throw new Error(`collateral out of range: ${terms.collateral}`);
+  }
+  if (terms.strike < 0n || terms.strike > terms.collateral) {
+    throw new Error(`strike out of range: ${terms.strike}`);
+  }
+  const oraclePk = xOnly(terms.oraclePk);
+  const pulseKey = xOnly(terms.pulseKey);
+  const operatorExitDelay = terms.operatorExitDelay ?? EXIT;
+  const keys = { serverKey, emulatorKey: terms.emulatorKey };
+
+  const poolArgs: Record<string, bigint | Uint8Array> = {
+    startBlock: terms.startBlock,
+    endBlock: terms.endBlock,
+    collateral: terms.collateral,
+    strike: terms.strike,
+    oraclePk,
+    pulseKey,
+    ...assetArg("ctrlId", terms.ctrlId),
+    ...assetArg("longCallId", terms.longCallId),
+    ...assetArg("shortCallId", terms.shortCallId),
+    ...assetArg("longPutId", terms.longPutId),
+    ...assetArg("shortPutId", terms.shortPutId),
+    operatorExitDelay: exitSequence(operatorExitDelay),
+    server: serverKey,
+  };
+  const poolScript = new arkade.ArkadeProgramScript(hashpricePositionProgram(), poolArgs, keys);
   const hrp = terms.hrp ?? networks.mutinynet.hrp;
   return {
     poolAddress: addressOf(poolScript, serverKey, hrp),

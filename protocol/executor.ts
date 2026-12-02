@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { arkade } from "@arkade-os/sdk";
 
 import { bytesToHex, xOnly } from "./hex.ts";
-import type { Bound, BoundPool } from "./contracts.ts";
+import type { Bound, BoundHashpricePosition, BoundPool } from "./contracts.ts";
 
 export type Delegation = {
   templateId: string;
@@ -271,6 +271,98 @@ export function reboardPoolDelegation(templateId: string, bound: BoundPool): Del
       long_gidx: scriptNumHex(bound.pool["longId.gidx"] as bigint),
       short_txid: bytesToHex(bound.pool["shortId.txid"] as Uint8Array),
       short_gidx: scriptNumHex(bound.pool["shortId.gidx"] as bigint),
+      operator_exit_delay: scriptNumHex(bound.pool.operatorExitDelay as bigint),
+    },
+  };
+}
+
+export function reboardHashpriceTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+  return {
+    format: "template/v1",
+    type: "proof",
+    variables: {
+      start_block: "int",
+      end_block: "int",
+      collateral: "int",
+      strike: "int",
+      oracle_pk: "pubkey",
+      pulse_key: "pubkey",
+      ctrl_txid: "bytes32",
+      ctrl_gidx: "int",
+      long_call_txid: "bytes32",
+      long_call_gidx: "int",
+      short_call_txid: "bytes32",
+      short_call_gidx: "int",
+      long_put_txid: "bytes32",
+      long_put_gidx: "int",
+      short_put_txid: "bytes32",
+      short_put_gidx: "int",
+      operator_exit_delay: "int",
+    },
+    inputs: [
+      {
+        name: "pool",
+        contract: {
+          definition: { artifact: artifactId },
+          arguments: {
+            startBlock: "<start_block>",
+            endBlock: "<end_block>",
+            collateral: "<collateral>",
+            strike: "<strike>",
+            oraclePk: "<oracle_pk>",
+            pulseKey: "<pulse_key>",
+            "ctrlId.txid": "<ctrl_txid>",
+            "ctrlId.gidx": "<ctrl_gidx>",
+            "longCallId.txid": "<long_call_txid>",
+            "longCallId.gidx": "<long_call_gidx>",
+            "shortCallId.txid": "<short_call_txid>",
+            "shortCallId.gidx": "<short_call_gidx>",
+            "longPutId.txid": "<long_put_txid>",
+            "longPutId.gidx": "<long_put_gidx>",
+            "shortPutId.txid": "<short_put_txid>",
+            "shortPutId.gidx": "<short_put_gidx>",
+            operatorExitDelay: "<operator_exit_delay>",
+          },
+        },
+        spend: { function: "reboard", leaf: "reboard" },
+      },
+    ],
+    outputs: [
+      {
+        name: "renewed",
+        value: { from: "pool" },
+        locking: { from: "pool" },
+      },
+    ],
+    packets: { unmatched: "keep" },
+    delegation: {
+      schedule: {
+        pool: { before_expiry_seconds: Number(renewalWindowSeconds) },
+      },
+    },
+  };
+}
+
+export function reboardHashpriceDelegation(templateId: string, bound: BoundHashpricePosition): Delegation {
+  return {
+    templateId,
+    variables: {
+      start_block: scriptNumHex(bound.pool.startBlock as bigint),
+      end_block: scriptNumHex(bound.pool.endBlock as bigint),
+      collateral: scriptNumHex(bound.pool.collateral as bigint),
+      strike: scriptNumHex(bound.pool.strike as bigint),
+      oracle_pk: compressedEvenKeyHex(bound.pool.oraclePk as Uint8Array),
+      pulse_key: compressedEvenKeyHex(bound.pool.pulseKey as Uint8Array),
+      ctrl_txid: bytesToHex(bound.pool["ctrlId.txid"] as Uint8Array),
+      ctrl_gidx: scriptNumHex(bound.pool["ctrlId.gidx"] as bigint),
+      long_call_txid: bytesToHex(bound.pool["longCallId.txid"] as Uint8Array),
+      long_call_gidx: scriptNumHex(bound.pool["longCallId.gidx"] as bigint),
+      short_call_txid: bytesToHex(bound.pool["shortCallId.txid"] as Uint8Array),
+      short_call_gidx: scriptNumHex(bound.pool["shortCallId.gidx"] as bigint),
+      long_put_txid: bytesToHex(bound.pool["longPutId.txid"] as Uint8Array),
+      long_put_gidx: scriptNumHex(bound.pool["longPutId.gidx"] as bigint),
+      short_put_txid: bytesToHex(bound.pool["shortPutId.txid"] as Uint8Array),
+      short_put_gidx: scriptNumHex(bound.pool["shortPutId.gidx"] as bigint),
       operator_exit_delay: scriptNumHex(bound.pool.operatorExitDelay as bigint),
     },
   };

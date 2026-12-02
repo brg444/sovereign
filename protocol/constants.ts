@@ -3,8 +3,10 @@ export const RFQ_KIND = 24859;
 export const POSITION_KIND = 30078;
 export const POSITION_TAG = "sovereign-option";
 export const POOL_TAG = "sovereign-pool";
+export const HASHPRICE_POOL_TAG = "sovereign-hashprice-position";
 export const OPTION_VAULT_PROGRAM_ID = "SovereignOptionVaultV1";
 export const TOKENIZED_POOL_PROGRAM_ID = "SovereignTokenizedPoolV1";
+export const HASHPRICE_POSITION_PROGRAM_ID = "HashpricePositionV1";
 
 // Must match arkd's unilateralExitDelay and be a multiple of 512s for BIP68.
 export const EXIT = 2048n;

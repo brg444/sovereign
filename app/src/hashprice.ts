@@ -1,18 +1,18 @@
 import { ArkAddress, RestIndexerProvider } from "@arkade-os/sdk";
 
-import { bindTokenizedPool } from "../../protocol/contracts.ts";
-import type { SurfacePoint } from "../../protocol/deribit.ts";
+import { bindHashpricePosition } from "../../protocol/contracts.ts";
 import {
-  hashpriceSeriesSpec,
-  quotePoolTokens,
-  usdPerPhDayAt,
-  type HashpriceRole,
+  computeHashpriceMark,
+  HASHPRICE_FORWARD_SPREAD_BPS,
+  hashpriceLegPayoffs,
+  hashpricePositionSpec,
+  quoteHashpriceBundles,
+  type HashpriceBundleSide,
   type NetworkHashprice,
-  type PoolTokenSide,
   type PoolTradeAction,
 } from "../../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes } from "../../protocol/hex.ts";
-import { heldAssetAmount, poolTokenPayoffs } from "../../protocol/pool.ts";
+import { heldAssetAmount } from "../../protocol/pool.ts";
 import { CONFIG } from "./config.ts";
 import { ACTIVE_ARK_URL, ACTIVE_PROFILE } from "./fund.ts";
 
@@ -26,37 +26,39 @@ export type ClientPoolQuote = {
   longAsk: string;
   shortBid: string;
   shortAsk: string;
-  vol: number;
 };
 
 export type ClientPool = {
   id: string;
-  role: HashpriceRole;
-  kind: 2 | 3;
   days: number;
-  expiry: number;
-  strikeCents: number;
-  limitCents: number;
-  strikeUsdPerPhDay: number;
-  limitUsdPerPhDay: number;
-  unitCollateral: string;
-  minedSatsPerPh: string;
+  startBlock: number;
+  endBlock: number;
+  blockCount: number;
+  currentBlock: number;
+  blocksElapsed: number;
+  blocksLeft: number;
+  strikeSats: string;
+  collateralSats: string;
   satsPerPhDay: number;
+  accruedHashprice: string;
+  estimatedHashprice: string;
   live: boolean;
-  status: "awaiting_float" | "open" | "settled" | "expired";
+  status: "awaiting_float" | "open" | "awaiting_attestation" | "settled";
   poolAddress: string | null;
   oraclePubkey: string | null;
   pulseKey: string | null;
   ctrlId: string | null;
-  longId: string | null;
-  shortId: string | null;
+  longCallId: string | null;
+  shortCallId: string | null;
+  longPutId: string | null;
+  shortPutId: string | null;
   genesisTxid: string | null;
   operatorExitDelay: number;
   potSats: string;
   issuedUnits: string;
   deskLongUnits: string;
   deskShortUnits: string;
-  settledPriceCents: string | null;
+  settledHashprice: string | null;
   quote: ClientPoolQuote | null;
 };
 
@@ -74,14 +76,15 @@ export type ClientPoolCatalog = {
 export type ClientPoolOrder = {
   orderId: string;
   poolId: string;
-  role: HashpriceRole;
-  kind: 2 | 3;
-  token: PoolTokenSide;
+  days: number;
+  startBlock: number;
+  endBlock: number;
+  side: HashpriceBundleSide;
   action: PoolTradeAction;
   quantity: string;
   unitPriceSats: string;
   totalSats: string;
-  assetId: string;
+  assetIds: [string, string];
   userAddress: string;
   payAddress: string;
   payScriptHex: string;
@@ -96,93 +99,108 @@ export type ClientPoolOrder = {
 
 export type WalletTokenHolding = {
   poolId: string;
-  role: HashpriceRole;
   days: number;
-  expiry: number;
-  strikeCents: number;
-  limitCents: number;
-  unitCollateral: bigint;
+  startBlock: number;
+  endBlock: number;
+  strikeSats: bigint;
+  collateralSats: bigint;
   status: ClientPool["status"];
-  settledPriceCents: bigint | null;
-  longAssetId: string;
-  shortAssetId: string;
-  longUnits: bigint;
-  shortUnits: bigint;
+  settledHashprice: bigint | null;
+  longCallUnits: bigint;
+  shortCallUnits: bigint;
+  longPutUnits: bigint;
+  shortPutUnits: bigint;
+  /** Paired `shortCall + longPut` bundles (Protect revenue). */
+  shortBundles: bigint;
+  /** Paired `longCall + shortPut` bundles (Buy exposure). */
+  longBundles: bigint;
   claimableSats: bigint | null;
 };
 
-const FALLBACK_SATS_PER_PH_DAY = 52_000;
+const FALLBACK_SATS_PER_PH_DAY = 44_000;
+const FALLBACK_BLOCK_HEIGHT = 978_500;
 
-/** Local indicative fallback catalog when the backend `/api/pools` proxy is not running (e.g. standalone static build). */
+function minBig(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
+}
+
+/** Local indicative fallback catalog when `/api/pools` is unreachable (e.g. standalone static build). */
 export function indicativePoolCatalog(
-  spotCents: number,
-  points: SurfacePoint[] | null,
   hashprice: NetworkHashprice | null,
-  now: number,
+  spotCents: number | null,
 ): ClientPoolCatalog {
-  const satsPerPhDay = hashprice?.satsPerPhDay ?? FALLBACK_SATS_PER_PH_DAY;
-  const pools: ClientPool[] = [];
-  for (const role of ["protect", "exposure"] as const) {
-    for (const days of HASHPRICE_TENORS) {
-      const spec = hashpriceSeriesSpec({ role, days, spotCents, satsPerPhDay, now });
-      const q = quotePoolTokens({
-        kind: spec.kind,
-        unitCollateral: spec.unitCollateral,
-        spotCents,
-        strikeCents: spec.strikeCents,
-        limitCents: spec.limitCents,
-        expiry: spec.expiry,
-        now,
-        points,
-      });
-      pools.push({
-        id: spec.id,
-        role: spec.role,
-        kind: spec.kind,
-        days: spec.days,
-        expiry: spec.expiry,
-        strikeCents: spec.strikeCents,
-        limitCents: spec.limitCents,
-        strikeUsdPerPhDay: Number(usdPerPhDayAt(spec.satsPerPhDay, spec.strikeCents).toFixed(2)),
-        limitUsdPerPhDay: Number(usdPerPhDayAt(spec.satsPerPhDay, spec.limitCents).toFixed(2)),
-        unitCollateral: spec.unitCollateral.toString(),
-        minedSatsPerPh: spec.minedSatsPerPh.toString(),
-        satsPerPhDay: spec.satsPerPhDay,
-        live: false,
-        status: "awaiting_float",
-        poolAddress: null,
-        oraclePubkey: CONFIG.oraclePubkey,
-        pulseKey: null,
-        ctrlId: null,
-        longId: null,
-        shortId: null,
-        genesisTxid: null,
-        operatorExitDelay: Number(ACTIVE_PROFILE.exit),
-        potSats: "0",
-        issuedUnits: "0",
-        deskLongUnits: "0",
-        deskShortUnits: "0",
-        settledPriceCents: null,
-        quote: q
-          ? {
-              fairLong: q.fairLong.toString(),
-              fairShort: q.fairShort.toString(),
-              longBid: q.longBid.toString(),
-              longAsk: q.longAsk.toString(),
-              shortBid: q.shortBid.toString(),
-              shortAsk: q.shortAsk.toString(),
-              vol: Number(q.vol.toFixed(4)),
-            }
-          : null,
-      });
-    }
-  }
+  const satsPerPhDay = hashprice?.satsPerPhDay && hashprice.satsPerPhDay > 0
+    ? hashprice.satsPerPhDay
+    : FALLBACK_SATS_PER_PH_DAY;
+  const currentBlock = hashprice?.blockHeight && hashprice.blockHeight > 0
+    ? hashprice.blockHeight
+    : FALLBACK_BLOCK_HEIGHT;
+
+  const pools: ClientPool[] = HASHPRICE_TENORS.map((days) => {
+    const spec = hashpricePositionSpec({ days, currentBlock, satsPerPhDay });
+    const mark = computeHashpriceMark({
+      collateral: spec.collateralSats,
+      strike: spec.strikeSats,
+      startBlock: BigInt(spec.startBlock),
+      endBlock: BigInt(spec.endBlock),
+      currentBlock: BigInt(currentBlock),
+      satsPerPhDay: BigInt(Math.round(satsPerPhDay)),
+    });
+    const q = quoteHashpriceBundles({
+      collateral: spec.collateralSats,
+      estimatedHashprice: mark.estimatedHashprice,
+      spreadBps: HASHPRICE_FORWARD_SPREAD_BPS,
+    });
+    return {
+      id: spec.id,
+      days: spec.days,
+      startBlock: spec.startBlock,
+      endBlock: spec.endBlock,
+      blockCount: spec.blockCount,
+      currentBlock,
+      blocksElapsed: Number(mark.blocksElapsed),
+      blocksLeft: Number(mark.blocksLeft),
+      strikeSats: spec.strikeSats.toString(),
+      collateralSats: spec.collateralSats.toString(),
+      satsPerPhDay: Math.round(satsPerPhDay),
+      accruedHashprice: mark.accruedHashprice.toString(),
+      estimatedHashprice: mark.estimatedHashprice.toString(),
+      live: false,
+      status: "awaiting_float",
+      poolAddress: null,
+      oraclePubkey: CONFIG.oraclePubkey,
+      pulseKey: null,
+      ctrlId: null,
+      longCallId: null,
+      shortCallId: null,
+      longPutId: null,
+      shortPutId: null,
+      genesisTxid: null,
+      operatorExitDelay: Number(ACTIVE_PROFILE.exit),
+      potSats: "0",
+      issuedUnits: "0",
+      deskLongUnits: "0",
+      deskShortUnits: "0",
+      settledHashprice: null,
+      quote: q
+        ? {
+            fairLong: q.fairLong.toString(),
+            fairShort: q.fairShort.toString(),
+            longBid: q.longBid.toString(),
+            longAsk: q.longAsk.toString(),
+            shortBid: q.shortBid.toString(),
+            shortAsk: q.shortAsk.toString(),
+          }
+        : null,
+    };
+  });
+
   return {
     network: CONFIG.network,
     deskPubkey: CONFIG.desks[0]?.pubkey ?? "",
     oraclePubkey: CONFIG.oraclePubkey,
     draining: false,
-    spreadBps: 1000,
+    spreadBps: HASHPRICE_FORWARD_SPREAD_BPS,
     spotCents,
     hashprice,
     pools,
@@ -214,7 +232,7 @@ export async function fetchOracleHashprice(): Promise<NetworkHashprice | null> {
 
 export async function requestPoolOrder(input: {
   poolId: string;
-  token: PoolTokenSide;
+  side: HashpriceBundleSide;
   action: PoolTradeAction;
   quantity: number;
   userAddress: string;
@@ -228,11 +246,11 @@ export async function requestPoolOrder(input: {
     });
     const body = (await res.json().catch(() => ({}))) as { order?: ClientPoolOrder; error?: string };
     if (!res.ok || !body.order) {
-      return { ok: false, error: body.error || "Unable to get a firm token quote right now." };
+      return { ok: false, error: body.error || "Unable to get a firm hashprice quote right now." };
     }
     return { ok: true, order: body.order };
   } catch {
-    return { ok: false, error: "Could not reach the desk for a firm token quote." };
+    return { ok: false, error: "Could not reach the desk for a firm hashprice quote." };
   }
 }
 
@@ -250,36 +268,47 @@ export async function fetchPoolOrders(userAddress: string): Promise<ClientPoolOr
   }
 }
 
-/** Rebuild `TokenizedPool` locally in the browser to verify the pool address and pinned oracle key. */
+/** Rebuild `HashpricePosition` locally in the browser to verify the pool address and pinned oracle key. */
 export function verifyPoolContract(
   pool: ClientPool,
   keys: { serverKey: Uint8Array; emulatorKey: Uint8Array },
 ): { ok: boolean; reason?: string } {
-  if (!pool.live || !pool.poolAddress || !pool.ctrlId || !pool.longId || !pool.shortId || !pool.pulseKey || !pool.oraclePubkey) {
+  if (
+    !pool.live ||
+    !pool.poolAddress ||
+    !pool.ctrlId ||
+    !pool.longCallId ||
+    !pool.shortCallId ||
+    !pool.longPutId ||
+    !pool.shortPutId ||
+    !pool.pulseKey ||
+    !pool.oraclePubkey
+  ) {
     return { ok: false, reason: "Pool is not deployed on Arkade yet." };
   }
   if (CONFIG.oraclePubkey && pool.oraclePubkey.toLowerCase() !== CONFIG.oraclePubkey.toLowerCase()) {
     return { ok: false, reason: "Pool oracle key does not match this page’s pinned oracle." };
   }
   try {
-    const rebuilt = bindTokenizedPool({
-      kind: pool.kind,
-      strike: BigInt(pool.strikeCents),
-      limit: BigInt(pool.limitCents),
-      collateral: BigInt(pool.unitCollateral),
-      expiry: BigInt(pool.expiry),
+    const rebuilt = bindHashpricePosition({
+      startBlock: BigInt(pool.startBlock),
+      endBlock: BigInt(pool.endBlock),
+      collateral: BigInt(pool.collateralSats),
+      strike: BigInt(pool.strikeSats),
       oraclePk: hexToBytes(pool.oraclePubkey),
       pulseKey: hexToBytes(pool.pulseKey),
       ctrlId: pool.ctrlId,
-      longId: pool.longId,
-      shortId: pool.shortId,
+      longCallId: pool.longCallId,
+      shortCallId: pool.shortCallId,
+      longPutId: pool.longPutId,
+      shortPutId: pool.shortPutId,
       operatorExitDelay: BigInt(pool.operatorExitDelay),
       serverKey: keys.serverKey,
       emulatorKey: keys.emulatorKey,
       hrp: ACTIVE_PROFILE.hrp,
     });
     if (rebuilt.poolAddress !== pool.poolAddress) {
-      return { ok: false, reason: "Rebuilt TokenizedPool address does not match the desk’s pool address." };
+      return { ok: false, reason: "Rebuilt HashpricePosition address does not match the desk’s pool address." };
     }
     return { ok: true };
   } catch (err) {
@@ -289,13 +318,13 @@ export function verifyPoolContract(
 
 const indexer = new RestIndexerProvider(ACTIVE_ARK_URL);
 
-/** Read live Arkade VTXOs for `userAddress` to find any held `TokenizedPool` LONG/SHORT tokens. */
+/** Read live Arkade VTXOs for `userAddress` to find any held 4-leg `HashpricePosition` tokens. */
 export async function fetchWalletPoolHoldings(
   userAddress: string,
   pools: readonly ClientPool[],
 ): Promise<WalletTokenHolding[]> {
   if (!userAddress) return [];
-  const livePools = pools.filter((p) => p.live && p.longId && p.shortId);
+  const livePools = pools.filter((p) => p.live && p.longCallId && p.shortCallId && p.longPutId && p.shortPutId);
   if (!livePools.length) return [];
   try {
     const scriptHex = bytesToHex(ArkAddress.decode(userAddress).pkScript);
@@ -303,36 +332,42 @@ export async function fetchWalletPoolHoldings(
     const vtxos = page.vtxos ?? [];
     const out: WalletTokenHolding[] = [];
     for (const pool of livePools) {
-      const longUnits = heldAssetAmount(vtxos, pool.longId!);
-      const shortUnits = heldAssetAmount(vtxos, pool.shortId!);
-      if (longUnits === 0n && shortUnits === 0n) continue;
-      const unitCollateral = BigInt(pool.unitCollateral);
-      const settledPriceCents = pool.settledPriceCents ? BigInt(pool.settledPriceCents) : null;
+      const longCallUnits = heldAssetAmount(vtxos, pool.longCallId!);
+      const shortCallUnits = heldAssetAmount(vtxos, pool.shortCallId!);
+      const longPutUnits = heldAssetAmount(vtxos, pool.longPutId!);
+      const shortPutUnits = heldAssetAmount(vtxos, pool.shortPutId!);
+      if (longCallUnits === 0n && shortCallUnits === 0n && longPutUnits === 0n && shortPutUnits === 0n) continue;
+      const collateralSats = BigInt(pool.collateralSats);
+      const strikeSats = BigInt(pool.strikeSats);
+      const settledHashprice = pool.settledHashprice !== null ? BigInt(pool.settledHashprice) : null;
       let claimableSats: bigint | null = null;
-      if (settledPriceCents !== null) {
-        const { longPay, shortPay } = poolTokenPayoffs({
-          kind: pool.kind,
-          priceCents: settledPriceCents,
-          strikeCents: BigInt(pool.strikeCents),
-          limitCents: BigInt(pool.limitCents),
-          unitCollateral,
+      if (settledHashprice !== null) {
+        const per = hashpriceLegPayoffs({
+          collateral: collateralSats,
+          strike: strikeSats,
+          hashprice: settledHashprice,
         });
-        claimableSats = longUnits * longPay + shortUnits * shortPay;
+        claimableSats =
+          longCallUnits * per.longCall +
+          shortCallUnits * per.shortCall +
+          longPutUnits * per.longPut +
+          shortPutUnits * per.shortPut;
       }
       out.push({
         poolId: pool.id,
-        role: pool.role,
         days: pool.days,
-        expiry: pool.expiry,
-        strikeCents: pool.strikeCents,
-        limitCents: pool.limitCents,
-        unitCollateral,
+        startBlock: pool.startBlock,
+        endBlock: pool.endBlock,
+        strikeSats,
+        collateralSats,
         status: pool.status,
-        settledPriceCents,
-        longAssetId: pool.longId!,
-        shortAssetId: pool.shortId!,
-        longUnits,
-        shortUnits,
+        settledHashprice,
+        longCallUnits,
+        shortCallUnits,
+        longPutUnits,
+        shortPutUnits,
+        shortBundles: minBig(shortCallUnits, longPutUnits),
+        longBundles: minBig(longCallUnits, shortPutUnits),
         claimableSats,
       });
     }
@@ -342,19 +377,17 @@ export async function fetchWalletPoolHoldings(
   }
 }
 
-/** Per-token-side payout in sats for `quantity` PH/s tokens at `priceCents`. */
-export function tokenPayoutAt(
-  pool: Pick<ClientPool, "kind" | "strikeCents" | "limitCents" | "unitCollateral">,
-  token: PoolTokenSide,
+/** Exact integer bundle payout in sats for `quantity` PH/s at a realized block-range `hashpriceSats`. */
+export function bundlePayoutAt(
+  pool: Pick<ClientPool, "collateralSats" | "strikeSats">,
+  side: HashpriceBundleSide,
   quantity: number,
-  priceCents: number,
+  hashpriceSats: bigint,
 ): bigint {
-  const { longPay, shortPay } = poolTokenPayoffs({
-    kind: pool.kind,
-    priceCents: BigInt(Math.max(1, Math.round(priceCents))),
-    strikeCents: BigInt(pool.strikeCents),
-    limitCents: BigInt(pool.limitCents),
-    unitCollateral: BigInt(pool.unitCollateral),
+  const { longPair, shortPair } = hashpriceLegPayoffs({
+    collateral: BigInt(pool.collateralSats),
+    strike: BigInt(pool.strikeSats),
+    hashprice: hashpriceSats < 0n ? 0n : hashpriceSats,
   });
-  return BigInt(quantity) * (token === "long" ? longPay : shortPay);
+  return BigInt(quantity) * (side === "long" ? longPair : shortPair);
 }

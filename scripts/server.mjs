@@ -346,6 +346,30 @@ function startPageServer(siteDir) {
       return;
     }
 
+    if (url.pathname === "/oracle/hashprice/attestation" && req.method === "GET") {
+      const startBlock = url.searchParams.get("startBlock") ?? "";
+      const endBlock = url.searchParams.get("endBlock") ?? "";
+      if (!/^[0-9]{1,9}$/.test(startBlock) || !/^[0-9]{1,9}$/.test(endBlock)) {
+        sendJson(res, 400, { error: "startBlock and endBlock required" });
+        return;
+      }
+      fetch(`${oracleUrl}/api/hashprice/attestation?startBlock=${startBlock}&endBlock=${endBlock}`, {
+        signal: AbortSignal.timeout(10_000),
+      })
+        .then(async (upstream) => {
+          const text = await upstream.text();
+          if (res.headersSent) return;
+          res.writeHead(upstream.status, {
+            ...SECURITY_HEADERS,
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(text);
+        })
+        .catch(() => sendJson(res, 502, { error: "oracle" }));
+      return;
+    }
+
     if (url.pathname === "/api/pools" && req.method === "GET") {
       fetch(`${deskUrl}/pools`, { signal: AbortSignal.timeout(8_000) })
         .then(async (upstream) => {
@@ -514,6 +538,7 @@ async function deskUp(key, oraclePubkey) {
     "DESK_POOLS_ENABLED",
     "DESK_POOL_TENORS",
     "DESK_POOL_MAX_UNITS",
+    "DESK_HASHPRICE_SPREAD_BPS",
     "HASHPRICE_API_URL",
     "DESK_LOG",
   ]) {

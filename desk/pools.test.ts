@@ -7,11 +7,11 @@ import test from "node:test";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 
 import { DUST_SATS, EXIT } from "../protocol/constants.ts";
-import { bindTokenizedPool, payoutVtxo } from "../protocol/contracts.ts";
+import { bindHashpricePosition, payoutVtxo } from "../protocol/contracts.ts";
 import type { NetworkHashprice } from "../protocol/hashprice.ts";
 import { bytesToHex } from "../protocol/hex.ts";
 import { nostrPubkey } from "../protocol/nostr.ts";
-import type { PoolAnnouncement } from "../protocol/pool.ts";
+import type { HashpricePositionAnnouncement } from "../protocol/pool.ts";
 import {
   PoolManager,
   type DeployedPool,
@@ -24,8 +24,8 @@ function priv(seed: number): Uint8Array {
   return b;
 }
 
-test("PoolManager serves indicative previews without float, then bootstraps, quotes, auto-issues, fills, and refunds late deposits", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "sovereign-pools-"));
+test("PoolManager bootstraps 4-leg HashpricePosition, mints all 4 legs, delivers Protect & Exposure bundles, buys back, and refunds late deposits", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "sovereign-hp-pools-"));
   const deskSecret = priv(51);
   const deskPubkey = nostrPubkey(deskSecret);
   const oraclePk = schnorr.getPublicKey(priv(52));
@@ -40,24 +40,24 @@ test("PoolManager serves indicative previews without float, then bootstraps, quo
   const inventory: Record<string, bigint> = {};
   const pots = new Map<string, bigint>();
   const deposits = new Map<string, Array<{ txid: string; vout: number; value: bigint; assets: Array<{ assetId: string; amount: bigint }> }>>();
-  const announced: PoolAnnouncement[] = [];
+  const announced: HashpricePositionAnnouncement[] = [];
   const delegated: string[] = [];
   const issued: Array<{ poolId: string; qty: bigint }> = [];
-  const deliveredTokens: Array<{ to: string; assetId: string; qty: bigint }> = [];
+  const deliveredBundles: Array<{ to: string; assetIds: readonly [string, string]; qty: bigint }> = [];
   const deliveredSats: Array<{ to: string; sats: bigint }> = [];
   const sweeps: Array<{ orderId: string; to: string }> = [];
   let assetSeq = 1;
 
   const hp: NetworkHashprice = {
-    difficulty: 115e12,
-    networkHashrateEh: 823.2,
-    avgBlockRewardSats: 315_000_000,
-    avgFeeSats: 2_500_000,
-    blockHeight: 920_000,
-    satsPerPhDay: 55_000,
-    usdPerPhDay: 38.5,
-    btcSpotCents: 7_000_000,
-    difficultyChangePct: 1.2,
+    difficulty: 145e12,
+    networkHashrateEh: 1038.5,
+    avgBlockRewardSats: 315_200_000,
+    avgFeeSats: 2_700_000,
+    blockHeight: 978_500,
+    satsPerPhDay: 43_711,
+    usdPerPhDay: 26.05,
+    btcSpotCents: 5_959_000,
+    difficultyChangePct: -4.2,
     remainingBlocks: 800,
     estimatedRetargetAt: clock + 400_000,
     updatedAt: clock,
@@ -70,7 +70,7 @@ test("PoolManager serves indicative previews without float, then bootstraps, quo
       return {
         poolCoin: { txid: pool.genesisTxid, vout: 0, value: DUST_SATS + pot },
         potSats: pot,
-        settledPriceCents: null,
+        settledHashprice: null,
       };
     },
     async readDeskInventory(ids) {
@@ -81,41 +81,43 @@ test("PoolManager serves indicative previews without float, then bootstraps, quo
     async bootstrapPool(input): Promise<DeployedPool> {
       const mkId = () => `${String(assetSeq++).padStart(2, "0").repeat(32)}0000`;
       const ctrlId = mkId();
-      const longId = mkId();
-      const shortId = mkId();
-      const pulseKey = bytesToHex(schnorr.getPublicKey(priv(70 + assetSeq)));
-      const bound = bindTokenizedPool({
-        kind: input.kind,
-        strike: BigInt(input.strikeCents),
-        limit: BigInt(input.limitCents),
-        collateral: input.unitCollateral,
-        expiry: BigInt(input.expiry),
+      const longCallId = mkId();
+      const shortCallId = mkId();
+      const longPutId = mkId();
+      const shortPutId = mkId();
+      const pulseKeyBytes = schnorr.getPublicKey(priv(70 + assetSeq));
+      const bound = bindHashpricePosition({
+        startBlock: BigInt(input.startBlock),
+        endBlock: BigInt(input.endBlock),
+        collateral: input.collateralSats,
+        strike: input.strikeSats,
         oraclePk,
-        pulseKey: schnorr.getPublicKey(priv(70 + assetSeq)),
+        pulseKey: pulseKeyBytes,
         ctrlId,
-        longId,
-        shortId,
+        longCallId,
+        shortCallId,
+        longPutId,
+        shortPutId,
         serverKey,
         emulatorKey,
       });
       pots.set(input.id, 0n);
       return {
         id: input.id,
-        role: input.role,
-        kind: input.kind,
         days: input.days,
-        strikeCents: input.strikeCents,
-        limitCents: input.limitCents,
-        unitCollateral: input.unitCollateral.toString(),
-        minedSatsPerPh: input.minedSatsPerPh.toString(),
+        startBlock: input.startBlock,
+        endBlock: input.endBlock,
+        strikeSats: input.strikeSats.toString(),
+        collateralSats: input.collateralSats.toString(),
         satsPerPhDay: input.satsPerPhDay,
-        expiry: input.expiry,
         operatorExitDelay: Number(EXIT),
         oraclePubkey: input.oraclePubkey,
-        pulseKey,
+        pulseKey: bytesToHex(pulseKeyBytes),
         ctrlId,
-        longId,
-        shortId,
+        longCallId,
+        shortCallId,
+        longPutId,
+        shortPutId,
         poolAddress: bound.poolAddress,
         genesisTxid: "99".repeat(32),
         createdAt: clock,
@@ -123,19 +125,21 @@ test("PoolManager serves indicative previews without float, then bootstraps, quo
     },
     async issueUnits(pool, qty) {
       issued.push({ poolId: pool.id, qty });
-      const cost = qty * BigInt(pool.unitCollateral);
+      const cost = qty * BigInt(pool.collateralSats);
       freeSats -= cost;
       pots.set(pool.id, (pots.get(pool.id) ?? 0n) + cost);
-      inventory[pool.longId] = (inventory[pool.longId] ?? 0n) + qty;
-      inventory[pool.shortId] = (inventory[pool.shortId] ?? 0n) + qty;
+      for (const id of [pool.longCallId, pool.shortCallId, pool.longPutId, pool.shortPutId]) {
+        inventory[id] = (inventory[id] ?? 0n) + qty;
+      }
       return "aa".repeat(32);
     },
     async burnUnits() {
       return "bb".repeat(32);
     },
-    async deliverTokens(to, assetId, qty) {
-      inventory[assetId] = (inventory[assetId] ?? 0n) - qty;
-      deliveredTokens.push({ to, assetId, qty });
+    async deliverBundle(to, assetIds, qty) {
+      inventory[assetIds[0]] = (inventory[assetIds[0]] ?? 0n) - qty;
+      inventory[assetIds[1]] = (inventory[assetIds[1]] ?? 0n) - qty;
+      deliveredBundles.push({ to, assetIds, qty });
       return "cc".repeat(32);
     },
     async deliverSats(to, sats) {
@@ -168,10 +172,8 @@ test("PoolManager serves indicative previews without float, then bootstraps, quo
       deskSecret,
       serverKey,
       tenors: [30],
-      volOverride: 0.55,
       getOraclePubkey: () => oraclePubkey,
-      getSpotCents: () => 7_000_000,
-      getSurface: async () => null,
+      getSpotCents: () => 5_959_000,
       getHashprice: async () => hp,
       isDraining: () => false,
       chain,
@@ -179,96 +181,116 @@ test("PoolManager serves indicative previews without float, then bootstraps, quo
     });
     await mgr.open();
 
-    // 1. With 0 float, catalog serves live indicative previews for both Protect revenue and Buy exposure.
+    // 1. With 0 float, catalog serves live indicative BTC-denominated series preview.
     await mgr.maintain();
     const preview = await mgr.catalog();
-    assert.equal(preview.pools.length, 2);
-    assert.equal(preview.pools.every((p) => !p.live && p.status === "awaiting_float" && p.quote !== null), true);
+    assert.equal(preview.pools.length, 1);
+    assert.equal(preview.pools[0]?.live, false);
+    assert.equal(preview.pools[0]?.status, "awaiting_float");
+    assert.equal(preview.pools[0]?.blockCount, 4_320);
+    assert.ok(preview.pools[0]?.quote);
 
-    // 2. Fund desk -> maintain() bootstraps both TokenizedPools, announces on Nostr, and delegates reboard.
+    // 2. Fund desk -> maintain() bootstraps 4-leg HashpricePosition, announces NIP-78, delegates reboard.
     freeSats = 50_000_000n;
     await mgr.maintain();
-    assert.equal(announced.length, 2);
-    assert.equal(delegated.length, 2);
+    assert.equal(announced.length, 1);
+    assert.equal(delegated.length, 1);
     const liveCat = await mgr.catalog();
-    assert.equal(liveCat.pools.every((p) => p.live && p.status === "open" && p.poolAddress?.startsWith("tark1")), true);
+    const pool = liveCat.pools[0]!;
+    assert.equal(pool.live, true);
+    assert.equal(pool.status, "open");
+    assert.ok(pool.poolAddress?.startsWith("tark1"));
 
-    // 3. Buy 2 LONG Protect revenue tokens -> desk auto-issues 2 pairs and delivers 2 LONG tokens!
-    const protPool = liveCat.pools.find((p) => p.role === "protect")!;
-    const created = await mgr.createOrder({
-      poolId: protPool.id,
-      token: "long",
+    // 3. Miner buys 2 PH/s Protect revenue (short bundle = shortCall + longPut) -> auto-issues 2 sets of 4 legs!
+    const buyProtect = await mgr.createOrder({
+      poolId: pool.id,
+      side: "short",
       action: "buy",
       quantity: 2n,
       userAddress,
     });
-    assert.equal(created.ok, true);
-    if (!created.ok) return;
-    assert.ok(created.order.payAddress.startsWith("tark1"));
-    deposits.set(created.order.payScriptHex, [{
+    assert.equal(buyProtect.ok, true);
+    if (!buyProtect.ok) return;
+    assert.deepEqual(buyProtect.order.assetIds, [pool.shortCallId, pool.longPutId]);
+    deposits.set(buyProtect.order.payScriptHex, [{
       txid: "12".repeat(32),
       vout: 0,
-      value: BigInt(created.order.totalSats),
+      value: BigInt(buyProtect.order.totalSats),
       assets: [],
     }]);
     await mgr.processOrders();
     assert.equal(issued.length, 1);
     assert.equal(issued[0]?.qty, 2n);
-    assert.equal(deliveredTokens.length, 1);
-    assert.equal(deliveredTokens[0]?.qty, 2n);
+    assert.equal(deliveredBundles.length, 1);
+    assert.deepEqual(deliveredBundles[0]?.assetIds, [pool.shortCallId, pool.longPutId]);
     assert.equal(mgr.listOrders(userAddress)[0]?.status, "filled");
 
-    // 4. Desk now holds 2 SHORT tokens in inventory -> buying 1 SHORT delivers from inventory with zero new issue()!
-    const buyShort = await mgr.createOrder({
-      poolId: protPool.id,
-      token: "short",
+    // 4. Investor buys 1 PH/s Buy exposure (long bundle = longCall + shortPut) -> filled straight from desk inventory!
+    const buyExposure = await mgr.createOrder({
+      poolId: pool.id,
+      side: "long",
       action: "buy",
       quantity: 1n,
       userAddress,
     });
-    assert.equal(buyShort.ok, true);
-    if (!buyShort.ok) return;
-    deposits.set(buyShort.order.payScriptHex, [{
+    assert.equal(buyExposure.ok, true);
+    if (!buyExposure.ok) return;
+    assert.deepEqual(buyExposure.order.assetIds, [pool.longCallId, pool.shortPutId]);
+    deposits.set(buyExposure.order.payScriptHex, [{
       txid: "34".repeat(32),
       vout: 0,
-      value: BigInt(buyShort.order.totalSats),
+      value: BigInt(buyExposure.order.totalSats),
       assets: [],
     }]);
     await mgr.processOrders();
-    assert.equal(issued.length, 1, "fulfilled from existing SHORT inventory");
-    assert.equal(deliveredTokens.length, 2);
+    assert.equal(issued.length, 1, "fulfilled from existing longCall + shortPut inventory with no extra issue");
+    assert.equal(deliveredBundles.length, 2);
 
-    // 5. Sell 1 LONG token back to the desk -> desk pays BTC directly to userAddress!
-    const sellLong = await mgr.createOrder({
-      poolId: protPool.id,
-      token: "long",
+    // 5. Miner sells 1 PH/s Protect revenue bundle back -> requires BOTH shortCall and longPut deposited!
+    const sellProtect = await mgr.createOrder({
+      poolId: pool.id,
+      side: "short",
       action: "sell",
       quantity: 1n,
       userAddress,
     });
-    assert.equal(sellLong.ok, true);
-    if (!sellLong.ok) return;
-    deposits.set(sellLong.order.payScriptHex, [{
+    assert.equal(sellProtect.ok, true);
+    if (!sellProtect.ok) return;
+    // Partial deposit (only 1 of the 2 legs) must NOT pay out yet.
+    deposits.set(sellProtect.order.payScriptHex, [{
       txid: "56".repeat(32),
       vout: 0,
       value: DUST_SATS,
-      assets: [{ assetId: sellLong.order.assetId, amount: 1n }],
+      assets: [{ assetId: pool.shortCallId!, amount: 1n }],
+    }]);
+    await mgr.processOrders();
+    assert.equal(deliveredSats.length, 0);
+
+    // Once both legs arrive, desk pays BTC to userAddress.
+    deposits.set(sellProtect.order.payScriptHex, [{
+      txid: "56".repeat(32),
+      vout: 0,
+      value: DUST_SATS,
+      assets: [
+        { assetId: pool.shortCallId!, amount: 1n },
+        { assetId: pool.longPutId!, amount: 1n },
+      ],
     }]);
     await mgr.processOrders();
     assert.equal(deliveredSats.length, 1);
-    assert.equal(deliveredSats[0]?.sats, BigInt(sellLong.order.totalSats));
+    assert.equal(deliveredSats[0]?.sats, BigInt(sellProtect.order.totalSats));
 
-    // 6. Late deposit after deadline is automatically refunded back to userAddress!
+    // 6. Late deposit after deadline is automatically refunded back to userAddress.
     const lateOrder = await mgr.createOrder({
-      poolId: protPool.id,
-      token: "long",
+      poolId: pool.id,
+      side: "short",
       action: "buy",
       quantity: 1n,
       userAddress,
     });
     assert.equal(lateOrder.ok, true);
     if (!lateOrder.ok) return;
-    clock += 120; // past deadline + grace
+    clock += 120;
     deposits.set(lateOrder.order.payScriptHex, [{
       txid: "78".repeat(32),
       vout: 0,

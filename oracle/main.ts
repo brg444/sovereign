@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { fetchNetworkHashprice } from "../protocol/hashprice.ts";
+import { fetchNetworkHashprice, fetchRealizedBlockRangeHashprice } from "../protocol/hashprice.ts";
 import { hexToBytes } from "../protocol/hex.ts";
 import { networkProfile } from "../protocol/network.ts";
 import { startDiaFeed } from "./feed.ts";
@@ -52,6 +52,8 @@ const oracle = await createOracle({
   gridS,
   pull: () => feed.latest(),
   pullHashprice: (spotCents) => fetchNetworkHashprice({ apiUrl: hashpriceApiUrl, spotCents }),
+  pullBlockRangeHashprice: (startBlock, endBlock) =>
+    fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl: hashpriceApiUrl }),
   sampleEveryMs: sampleInterval,
 });
 onDiaIntent = (intent) => {

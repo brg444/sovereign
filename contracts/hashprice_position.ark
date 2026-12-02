@@ -1,0 +1,181 @@
+pragma arkade ^0.1.0;
+
+// One BTC-denominated hashprice position (Marco's HashpricePosition design).
+// The pool coin carries the collateral pot and one control-asset unit.
+// The four leg tokens are long call, short call, long put, and short put.
+// One token unit is 1 PH/s over [startBlock, endBlock].
+// - Long pair (longCall + shortPut) pays min(hashprice, collateral) in sats.
+// - Short pair (shortCall + longPut) pays collateral - min(hashprice, collateral) in sats.
+
+contract HashpricePosition(
+  int startBlock,
+  int endBlock,
+  int collateral,
+  int strike,
+  pubkey oraclePk,
+  pubkey pulseKey,
+  AssetId ctrlId,
+  AssetId longCallId,
+  AssetId shortCallId,
+  AssetId longPutId,
+  AssetId shortPutId
+) {
+  const int DUST = 330;
+  const int STATE_PACKET = 32;
+  const int Q_MAX = 1000000;
+  const int SATS_MAX = 1000000000000;
+
+  // Keep the pool coin on output 0: same script, the next satoshi amount, and
+  // the one-unit control asset. The 330-sat carrier stays inside that amount.
+  private function keepPool(int nextValue) {
+    require(this.activeInputIndex == 0, "pool input 0");
+    let poolScript = tx.input.current.script;
+    require(tx.outputs[0].script == poolScript, "pool script");
+    require(tx.outputs[0].value == nextValue, "pool value");
+    require(tx.inputs[0].assets.lookup(ctrlId) == 1, "ctrl in");
+    require(tx.outputs[0].assets.lookup(ctrlId) == 1, "ctrl out");
+    require(tx.outputs[0].assets.length == 1, "ctrl only");
+    require(tx.assetGroups.lookup(ctrlId).delta == 0, "ctrl delta");
+  }
+
+  // Post q times the collateral and mint q of each leg. Refused after settlement.
+  @allow(unsigned-spend-path, "anyone who posts the collateral can mint the four legs, and the operator cosigns this spend")
+  function issue(int q) {
+    require(startBlock >= 0 && endBlock > startBlock, "block range");
+    require(collateral > 0 && collateral <= SATS_MAX, "collateral");
+    require(strike >= 0 && strike <= collateral, "strike");
+    require(q > 0 && q <= Q_MAX, "quantity");
+    require(tx.numInputs >= 2, "inputs");
+    require(!tx.inputs[0].packet.has(STATE_PACKET), "settled in");
+    require(!tx.packet.has(STATE_PACKET), "settled out");
+    keepPool(tx.inputs[0].value + q * collateral);
+    require(tx.assetGroups.lookup(longCallId).delta == q, "long call");
+    require(tx.assetGroups.lookup(shortCallId).delta == q, "short call");
+    require(tx.assetGroups.lookup(longPutId).delta == q, "long put");
+    require(tx.assetGroups.lookup(shortPutId).delta == q, "short put");
+  }
+
+  // Burn q of every leg together and take q times the collateral back.
+  // Burning only two legs is refused. Refused after settlement.
+  @allow(unsigned-spend-path, "anyone who returns all four legs can take the collateral back, and the operator cosigns this spend")
+  function burn(int q) {
+    require(collateral > 0 && collateral <= SATS_MAX, "collateral");
+    require(q > 0 && q <= Q_MAX, "quantity");
+    require(tx.numInputs >= 2, "inputs");
+    require(!tx.inputs[0].packet.has(STATE_PACKET), "settled in");
+    require(!tx.packet.has(STATE_PACKET), "settled out");
+    int poolIn = tx.inputs[0].value;
+    int returned = q * collateral;
+    require(poolIn >= DUST + returned, "pot short");
+    keepPool(poolIn - returned);
+    let longCallGroup = tx.assetGroups.lookup(longCallId);
+    require(longCallGroup.sumInputs == longCallGroup.sumOutputs + q, "burn long call");
+    let shortCallGroup = tx.assetGroups.lookup(shortCallId);
+    require(shortCallGroup.sumInputs == shortCallGroup.sumOutputs + q, "burn short call");
+    let longPutGroup = tx.assetGroups.lookup(longPutId);
+    require(longPutGroup.sumInputs == longPutGroup.sumOutputs + q, "burn long put");
+    let shortPutGroup = tx.assetGroups.lookup(shortPutId);
+    require(shortPutGroup.sumInputs == shortPutGroup.sumOutputs + q, "burn short put");
+  }
+
+  // Lock the oracle hashprice onto the pool coin. Nobody posts new bitcoin.
+  @allow(unsigned-spend-path, "the oracle attestation settles the pool, and the operator cosigns this spend")
+  function settle(int hashprice, signature oracleSig) {
+    require(startBlock >= 0 && endBlock > startBlock, "block range");
+    require(hashprice >= 0 && hashprice <= SATS_MAX, "hashprice");
+    require(tx.numInputs == 1, "one input");
+    require(tx.assetGroups.length == 1, "one group");
+    require(!tx.inputs[0].packet.has(STATE_PACKET), "already settled");
+    bytes encoded = int2bytes(hashprice, 8);
+    bytes32 msgHash = sha256(int2bytes(startBlock, 8) + int2bytes(endBlock, 8) + encoded);
+    require(checkSigFromStack(oracleSig, oraclePk, msgHash), "oracle sig");
+    require(tx.packet(STATE_PACKET) == encoded, "state packet");
+    keepPool(tx.inputs[0].value);
+  }
+
+  // Burn any mix of settled legs and pay each leg from the locked hashprice.
+  @allow(unsigned-spend-path, "a holder burns settled legs against the pool, and the operator cosigns this spend")
+  @allow(repeated-inspection, "an unredeemed leg is checked for presence and then for a zero supply change")
+  function redeem(int qLongCall, int qShortCall, int qLongPut, int qShortPut) {
+    require(collateral > 0 && collateral <= SATS_MAX, "collateral");
+    require(strike >= 0 && strike <= collateral, "strike");
+    require(qLongCall >= 0 && qLongCall <= Q_MAX, "long call qty");
+    require(qShortCall >= 0 && qShortCall <= Q_MAX, "short call qty");
+    require(qLongPut >= 0 && qLongPut <= Q_MAX, "long put qty");
+    require(qShortPut >= 0 && qShortPut <= Q_MAX, "short put qty");
+    require(qLongCall + qShortCall + qLongPut + qShortPut > 0, "empty redeem");
+    require(tx.numInputs >= 2, "inputs");
+    bytes state = tx.inputs[0].packet(STATE_PACKET);
+    require(size(state) == 8, "state size");
+    require(tx.packet(STATE_PACKET) == state, "keep state");
+    int hashprice = bytes2int(state);
+    require(hashprice >= 0 && hashprice <= SATS_MAX, "hashprice");
+
+    int callRoom = collateral - strike;
+    int longCallPay = min(max(hashprice - strike, 0), callRoom);
+    int shortCallPay = callRoom - longCallPay;
+    int longPutPay = min(max(strike - hashprice, 0), strike);
+    int shortPutPay = strike - longPutPay;
+    int payout = qLongCall * longCallPay + qShortCall * shortCallPay + qLongPut * longPutPay + qShortPut * shortPutPay;
+
+    int poolIn = tx.inputs[0].value;
+    require(poolIn >= DUST + payout, "pot short");
+    keepPool(poolIn - payout);
+
+    if (qLongCall > 0) {
+      let longCallGroup = tx.assetGroups.lookup(longCallId);
+      require(longCallGroup.sumInputs == longCallGroup.sumOutputs + qLongCall, "burn long call");
+    } else {
+      if (tx.assetGroups.has(longCallId)) {
+        require(tx.assetGroups.lookup(longCallId).delta == 0, "long call delta");
+      }
+    }
+    if (qShortCall > 0) {
+      let shortCallGroup = tx.assetGroups.lookup(shortCallId);
+      require(shortCallGroup.sumInputs == shortCallGroup.sumOutputs + qShortCall, "burn short call");
+    } else {
+      if (tx.assetGroups.has(shortCallId)) {
+        require(tx.assetGroups.lookup(shortCallId).delta == 0, "short call delta");
+      }
+    }
+    if (qLongPut > 0) {
+      let longPutGroup = tx.assetGroups.lookup(longPutId);
+      require(longPutGroup.sumInputs == longPutGroup.sumOutputs + qLongPut, "burn long put");
+    } else {
+      if (tx.assetGroups.has(longPutId)) {
+        require(tx.assetGroups.lookup(longPutId).delta == 0, "long put delta");
+      }
+    }
+    if (qShortPut > 0) {
+      let shortPutGroup = tx.assetGroups.lookup(shortPutId);
+      require(shortPutGroup.sumInputs == shortPutGroup.sumOutputs + qShortPut, "burn short put");
+    } else {
+      if (tx.assetGroups.has(shortPutId)) {
+        require(tx.assetGroups.lookup(shortPutId).delta == 0, "short put delta");
+      }
+    }
+  }
+
+  @allow(unsigned-spend-path, "permissionless batch reboard/renewal preserving pool script, value, ctrlId, and settled state")
+  function reboard() {
+    require(tx.version == 2, "intent only");
+    bytes intentType = tx.intent.field(bytes("type"));
+    require(intentType == bytes("register") || intentType == bytes("delete"), "intent type");
+    if (intentType == bytes("register")) {
+      require(tx.intent.field(bytes("onchain_output_indexes")) == bytes("[]"), "onchain output");
+    }
+    require(this.activeInputIndex >= 1, "intent input");
+    int outIdx = this.activeInputIndex - 1;
+    require(this.tunnel(outIdx), "same pool");
+    require(tx.outputs[outIdx].assets.lookup(ctrlId) == 1, "ctrl out");
+    if (tx.inputs[this.activeInputIndex].packet.has(STATE_PACKET)) {
+      require(tx.packet(STATE_PACKET) == tx.inputs[this.activeInputIndex].packet(STATE_PACKET), "keep state");
+    }
+  }
+
+  // PULSE exit. The key on this leaf is deleted after the presigned lattice is signed.
+  function exit(signature pulseSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(pulseSig, pulseKey));
+  }
+}

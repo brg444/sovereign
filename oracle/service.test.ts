@@ -10,7 +10,8 @@ import { hex } from "@scure/base";
 
 import { centsOf, intentSigned, SCALE, type DiaIntent } from "../protocol/dia.ts";
 import { btcUsdFixDigest } from "../protocol/fixing.ts";
-import { bytesToHex } from "../protocol/hex.ts";
+import { verifyHashpriceAttestation } from "../protocol/hashprice.ts";
+import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
 import { parseOracleFixing } from "../settle/oracle.ts";
 import { createOracle } from "./service.ts";
 import {
@@ -367,6 +368,48 @@ test("GET /api/hashprice combines latest DIA spot with the hashprice feed", asyn
     assert.equal(seenSpot, Number(centsOf(RECORDED.price)));
     assert.equal(hp.json.satsPerPhDay, 55_100);
     assert.equal(hp.json.btcSpotCents, Number(centsOf(RECORDED.price)));
+  } finally {
+    await oracle.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("GET /api/hashprice/attestation returns 425 before endBlock, then signs and locks one attestation per range", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "sovereign-oracle-hp-att-"));
+  const oracleKey = secret(15);
+  const oraclePk = schnorr.getPublicKey(oracleKey);
+  let blockHeight = 978_500;
+  let reportedSats = 1_310_000n;
+  const oracle = await createOracle({
+    dataDir: dir,
+    oracleKey,
+    finalizeEveryMs: 0,
+    now: () => RECORDED.time,
+    pullBlockRangeHashprice: async () => ({ currentBlock: blockHeight, hashpriceSats: reportedSats }),
+  });
+  try {
+    const early = await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800");
+    assert.equal(early.status, 425);
+
+    blockHeight = 982_805;
+    const first = await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800");
+    assert.equal(first.status, 200);
+    assert.equal(first.json.hashprice, "1310000");
+    assert.equal(
+      verifyHashpriceAttestation(oraclePk, {
+        startBlock: 978_480n,
+        endBlock: 982_800n,
+        hashprice: BigInt(String(first.json.hashprice)),
+        oracleSig: hexToBytes(String(first.json.oracleSig)),
+      }),
+      true,
+    );
+
+    // Anti-equivocation: even if upstream changes its number, the committed SQLite attestation never changes.
+    reportedSats = 999_999n;
+    const second = await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800");
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.json, first.json);
   } finally {
     await oracle.close();
     await rm(dir, { recursive: true, force: true });

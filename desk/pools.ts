@@ -22,66 +22,66 @@ import {
 import { base64 } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
-import tokenizedPoolArtifact from "../contracts/tokenized_pool.artifact.json" with { type: "json" };
+import hashpricePositionArtifact from "../contracts/hashprice_position.artifact.json" with { type: "json" };
 import {
-  DESK_SPREAD_BPS,
   DUST_SATS,
+  HASHPRICE_POSITION_PROGRAM_ID,
   QUOTE_TTL_S,
-  TOKENIZED_POOL_PROGRAM_ID,
-  type OptionKind,
 } from "../protocol/constants.ts";
-import { bindTokenizedPool, payoutVtxo } from "../protocol/contracts.ts";
-import { poolSettledPriceCents } from "../protocol/cospend.ts";
-import type { SurfacePoint } from "../protocol/deribit.ts";
-import { reboardPoolDelegation, reboardPoolTemplate, type Executor } from "../protocol/executor.ts";
+import { bindHashpricePosition, payoutVtxo } from "../protocol/contracts.ts";
+import { hashpriceSettledSats } from "../protocol/cospend.ts";
+import { reboardHashpriceDelegation, reboardHashpriceTemplate, type Executor } from "../protocol/executor.ts";
 import {
-  hashpriceSeriesSpec,
-  quotePoolTokens,
-  usdPerPhDayAt,
-  type HashpriceRole,
+  computeHashpriceMark,
+  HASHPRICE_FORWARD_SPREAD_BPS,
+  hashpricePositionSpec,
+  quoteHashpriceBundles,
+  type HashpriceBundleSide,
   type NetworkHashprice,
-  type PoolTokenSide,
   type PoolTradeAction,
 } from "../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes, xOnly } from "../protocol/hex.ts";
 import {
-  buildPoolBurn,
-  buildPoolIssue,
+  buildHashpriceBurn,
+  buildHashpriceIssue,
   heldAssetAmount,
   POOL_UNITS_MAX,
-  type PoolAnnouncement,
+  type HashpricePositionAnnouncement,
 } from "../protocol/pool.ts";
 import { virtualTxsById } from "../protocol/virtual-txs.ts";
 import { settleEmulatorTx } from "./finalize.ts";
 
 /**
- * Sovereign desk TokenizedPool manager (`contracts/tokenized_pool.ark`):
- * - Maintains 1-PH/s benchmark Hashprice pools across `protect` (kind 2 Put Spread)
- *   and `exposure` (kind 3 Call Spread) for configured tenors (default 30d, 90d).
- * - Bootstraps pools on Arkade automatically once the desk has float, delegates
- *   reboarding to `executord`, and announces deployed pools over Nostr NIP-78.
- * - Quotes live Long/Short bid & ask prices from Deribit IV, accepts firm 60s buy/sell
- *   orders with unique deterministic deposit addresses, auto-issues inventory via
- *   `TokenizedPool.issue(q)`, delivers real Arkade tokens/BTC, and refunds late deposits.
+ * Sovereign desk manager for Marco's BTC-denominated 4-leg `HashpricePosition`
+ * (`contracts/hashprice_position.ark`):
+ * - Maintains one block-range `HashpricePosition` per tenor (default 30d = 4,320 blocks,
+ *   90d = 12,960 blocks). One contract serves BOTH sides:
+ *     - Protect revenue (`short` bundle): `shortCall + longPut` -> pays `collateral - min(hashprice, collateral)`
+ *     - Buy exposure (`long` bundle):     `longCall + shortPut` -> pays `min(hashprice, collateral)`
+ * - Bootstraps the control asset + 4 leg assets on Arkade once the desk has float,
+ *   delegates reboarding to `executord`, and announces over Nostr NIP-78.
+ * - Quotes live Short & Long bundle bid/ask in sats per 1 PH/s, accepts firm 60s
+ *   buy/sell orders with deterministic deposit addresses, auto-issues via
+ *   `HashpricePosition.issue(q)`, delivers both legs of the bundle in one offchain tx,
+ *   and auto-refunds late deposits.
  */
 
 export type DeployedPool = {
   id: string;
-  role: HashpriceRole;
-  kind: 2 | 3;
   days: number;
-  strikeCents: number;
-  limitCents: number;
-  unitCollateral: string;
-  minedSatsPerPh: string;
+  startBlock: number;
+  endBlock: number;
+  strikeSats: string;
+  collateralSats: string;
   satsPerPhDay: number;
-  expiry: number;
   operatorExitDelay: number;
   oraclePubkey: string;
   pulseKey: string;
   ctrlId: string;
-  longId: string;
-  shortId: string;
+  longCallId: string;
+  shortCallId: string;
+  longPutId: string;
+  shortPutId: string;
   poolAddress: string;
   genesisTxid: string;
   createdAt: number;
@@ -94,14 +94,17 @@ export type PoolOrderStatus = "waiting" | "minting" | "filled" | "expired" | "re
 export type PoolOrder = {
   orderId: string;
   poolId: string;
-  role: HashpriceRole;
-  kind: 2 | 3;
-  token: PoolTokenSide;
+  days: number;
+  startBlock: number;
+  endBlock: number;
+  /** `"short"` = Protect revenue (`shortCall + longPut`); `"long"` = Buy exposure (`longCall + shortPut`). */
+  side: HashpriceBundleSide;
   action: PoolTradeAction;
   quantity: string;
   unitPriceSats: string;
   totalSats: string;
-  assetId: string;
+  /** The two leg asset IDs that form this bundle. */
+  assetIds: [string, string];
   userAddress: string;
   payAddress: string;
   payScriptHex: string;
@@ -116,32 +119,35 @@ export type PoolOrder = {
 
 export type PoolSnapshot = {
   id: string;
-  role: HashpriceRole;
-  kind: 2 | 3;
   days: number;
-  expiry: number;
-  strikeCents: number;
-  limitCents: number;
-  strikeUsdPerPhDay: number;
-  limitUsdPerPhDay: number;
-  unitCollateral: string;
-  minedSatsPerPh: string;
+  startBlock: number;
+  endBlock: number;
+  blockCount: number;
+  currentBlock: number;
+  blocksElapsed: number;
+  blocksLeft: number;
+  strikeSats: string;
+  collateralSats: string;
   satsPerPhDay: number;
+  accruedHashprice: string;
+  estimatedHashprice: string;
   live: boolean;
-  status: "awaiting_float" | "open" | "settled" | "expired";
+  status: "awaiting_float" | "open" | "awaiting_attestation" | "settled";
   poolAddress: string | null;
   oraclePubkey: string | null;
   pulseKey: string | null;
   ctrlId: string | null;
-  longId: string | null;
-  shortId: string | null;
+  longCallId: string | null;
+  shortCallId: string | null;
+  longPutId: string | null;
+  shortPutId: string | null;
   genesisTxid: string | null;
   operatorExitDelay: number;
   potSats: string;
   issuedUnits: string;
   deskLongUnits: string;
   deskShortUnits: string;
-  settledPriceCents: string | null;
+  settledHashprice: string | null;
   quote: {
     fairLong: string;
     fairShort: string;
@@ -149,7 +155,6 @@ export type PoolSnapshot = {
     longAsk: string;
     shortBid: string;
     shortAsk: string;
-    vol: number;
   } | null;
 };
 
@@ -164,17 +169,19 @@ export type PoolCatalogResponse = {
   pools: PoolSnapshot[];
 };
 
-const BOOTSTRAP_MIN_SATS = 10_000n;
+const BOOTSTRAP_MIN_SATS = 15_000n;
 const LATE_REFUND_WINDOW_S = 24 * 3600;
 const FILL_GRACE_S = 30;
 const ORDER_RETENTION_S = 7 * 24 * 3600;
 const MAX_OPEN_ORDERS = 200;
+const ROLL_BUFFER_BLOCKS = 288; // ~2 days before endBlock, open next range
+const MIN_TRADE_BLOCKS = 12; // ~2 hours before endBlock, close new orders
 
 /** Deterministic per-order private key derived from the desk key so deposits never collide and survive restarts. */
 export function orderSecret(deskSecret: Uint8Array, orderId: string): Uint8Array {
   return createHash("sha256")
     .update(deskSecret)
-    .update("sovereign-pool-order-v1")
+    .update("sovereign-hashprice-order-v1")
     .update(orderId)
     .digest();
 }
@@ -198,25 +205,34 @@ export function deriveOrderDeposit(input: {
   };
 }
 
-export function announcementOf(pool: DeployedPool, deskPubkey: string): PoolAnnouncement {
+export function bundleAssetIds(
+  pool: Pick<DeployedPool, "longCallId" | "shortCallId" | "longPutId" | "shortPutId">,
+  side: HashpriceBundleSide,
+): [string, string] {
+  return side === "long"
+    ? [pool.longCallId, pool.shortPutId]
+    : [pool.shortCallId, pool.longPutId];
+}
+
+export function announcementOf(pool: DeployedPool, deskPubkey: string): HashpricePositionAnnouncement {
   return {
     v: 1,
-    type: "tokenized_pool",
-    program_id: TOKENIZED_POOL_PROGRAM_ID,
+    type: "hashprice_position",
+    program_id: HASHPRICE_POSITION_PROGRAM_ID,
     pool_id: pool.id,
-    role: pool.role,
-    kind: pool.kind,
     days: pool.days,
-    strike: String(pool.strikeCents),
-    limit: String(pool.limitCents),
-    collateral: pool.unitCollateral,
-    expiry: pool.expiry,
+    start_block: pool.startBlock,
+    end_block: pool.endBlock,
+    collateral: pool.collateralSats,
+    strike: pool.strikeSats,
     operator_exit_delay: pool.operatorExitDelay,
     oracle_pubkey: pool.oraclePubkey,
     pulse_key: pool.pulseKey,
     ctrl_id: pool.ctrlId,
-    long_id: pool.longId,
-    short_id: pool.shortId,
+    long_call_id: pool.longCallId,
+    short_call_id: pool.shortCallId,
+    long_put_id: pool.longPutId,
+    short_put_id: pool.shortPutId,
     pool_address: pool.poolAddress,
     genesis_txid: pool.genesisTxid,
     sats_per_ph_day: pool.satsPerPhDay,
@@ -244,7 +260,7 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
 export type PoolLiveChainState = {
   poolCoin: { txid: string; vout: number; value: bigint; prevTx?: Uint8Array } | null;
   potSats: bigint;
-  settledPriceCents: bigint | null;
+  settledHashprice: bigint | null;
 };
 
 export type PoolChainAdapter = {
@@ -252,20 +268,17 @@ export type PoolChainAdapter = {
   readDeskInventory(assetIds: readonly string[]): Promise<{ freeSats: bigint; balances: Record<string, bigint> }>;
   bootstrapPool(input: {
     id: string;
-    role: HashpriceRole;
-    kind: 2 | 3;
     days: number;
-    strikeCents: number;
-    limitCents: number;
-    unitCollateral: bigint;
-    minedSatsPerPh: bigint;
+    startBlock: number;
+    endBlock: number;
+    strikeSats: bigint;
+    collateralSats: bigint;
     satsPerPhDay: number;
-    expiry: number;
     oraclePubkey: string;
   }): Promise<DeployedPool>;
   issueUnits(pool: DeployedPool, quantity: bigint): Promise<string>;
   burnUnits(pool: DeployedPool, quantity: bigint): Promise<string>;
-  deliverTokens(recipientAddress: string, assetId: string, quantity: bigint): Promise<string>;
+  deliverBundle(recipientAddress: string, assetIds: readonly [string, string], quantity: bigint): Promise<string>;
   deliverSats(recipientAddress: string, sats: bigint): Promise<string>;
   readDepositVtxos(scriptHex: string): Promise<Array<{ txid: string; vout: number; value: bigint; assets: Array<{ assetId: string; amount: bigint }> }>>;
   sweepDeposit(input: {
@@ -273,7 +286,7 @@ export type PoolChainAdapter = {
     toAddress: string;
     vtxos: Array<{ txid: string; vout: number; value: bigint; assets: Array<{ assetId: string; amount: bigint }> }>;
   }): Promise<string>;
-  announcePool(ann: PoolAnnouncement): Promise<void>;
+  announcePool(ann: HashpricePositionAnnouncement): Promise<void>;
   delegateReboard(pool: DeployedPool): Promise<void>;
 };
 
@@ -288,15 +301,17 @@ export type PoolManagerConfig = {
   tenors?: number[];
   maxUnitsPerOrder?: bigint;
   spreadBps?: number;
-  volOverride?: number | null;
   getOraclePubkey: () => string | null;
   getSpotCents: () => number | null;
-  getSurface: () => Promise<SurfacePoint[] | null>;
   getHashprice: () => Promise<NetworkHashprice | null>;
   isDraining: () => boolean;
   chain: PoolChainAdapter;
   now?: () => number;
 };
+
+function minBig(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
+}
 
 export class PoolManager {
   private readonly poolsFile: string;
@@ -304,6 +319,7 @@ export class PoolManager {
   private readonly cfg: PoolManagerConfig;
   private readonly tenors: number[];
   private readonly maxUnits: bigint;
+  private readonly spreadBps: number;
   private pools: DeployedPool[] = [];
   private orders: PoolOrder[] = [];
   private stateCache = new Map<string, { at: number; state: PoolLiveChainState }>();
@@ -313,10 +329,11 @@ export class PoolManager {
 
   constructor(cfg: PoolManagerConfig) {
     this.cfg = cfg;
-    this.poolsFile = path.join(cfg.dataDir, "pools.json");
-    this.ordersFile = path.join(cfg.dataDir, "pool-orders.json");
+    this.poolsFile = path.join(cfg.dataDir, "hashprice-pools.json");
+    this.ordersFile = path.join(cfg.dataDir, "hashprice-orders.json");
     this.tenors = cfg.tenors?.length ? cfg.tenors : [30, 90];
     this.maxUnits = cfg.maxUnitsPerOrder ?? 1000n;
+    this.spreadBps = cfg.spreadBps ?? HASHPRICE_FORWARD_SPREAD_BPS;
   }
 
   private now(): number {
@@ -341,21 +358,23 @@ export class PoolManager {
   }
 
   /**
-   * Ensure all benchmark series (protect & exposure × configured tenors) exist on Arkade
-   * once oracle pubkey, spot, hashprice, and desk float are available.
+   * Ensure one 4-leg BTC-denominated `HashpricePosition` exists on Arkade for each
+   * configured tenor (30d, 90d) once oracle pubkey, live mainnet hashprice/height,
+   * and desk float are available.
    */
   async maintain(): Promise<void> {
     await this.processOrders();
     if (this.bootstrapping || this.cfg.isDraining()) return;
     const oraclePubkey = this.cfg.getOraclePubkey();
-    const spotCents = this.cfg.getSpotCents();
-    if (!oraclePubkey || !spotCents || spotCents <= 0) return;
+    if (!oraclePubkey) return;
 
     const hashprice = await this.cfg.getHashprice().catch(() => null);
-    if (!hashprice || !(hashprice.satsPerPhDay > 0)) return;
+    if (!hashprice || !(hashprice.satsPerPhDay > 0) || !(hashprice.blockHeight > 0)) return;
 
-    const now = this.now();
-    const active = this.pools.filter((p) => p.oraclePubkey === oraclePubkey && p.expiry > now + 2 * 86_400);
+    const currentBlock = hashprice.blockHeight;
+    const active = this.pools.filter(
+      (p) => p.oraclePubkey === oraclePubkey && p.endBlock > currentBlock + ROLL_BUFFER_BLOCKS,
+    );
 
     // Announce & delegate any already-deployed pool that missed announcement.
     let dirty = false;
@@ -381,42 +400,30 @@ export class PoolManager {
     }
     if (dirty) await this.savePools();
 
-    // Determine which benchmark (role, days) slots need a live pool.
-    const missing: Array<{ role: HashpriceRole; days: number }> = [];
-    for (const role of ["protect", "exposure"] as const) {
-      for (const days of this.tenors) {
-        const has = active.some((p) => p.role === role && p.days === days);
-        if (!has) missing.push({ role, days });
-      }
-    }
-    if (!missing.length) return;
+    const missingTenors = this.tenors.filter((days) => !active.some((p) => p.days === days));
+    if (!missingTenors.length) return;
 
     const inv = await this.readInventory(true).catch(() => null);
     if (!inv || inv.freeSats < BOOTSTRAP_MIN_SATS) return;
 
     this.bootstrapping = true;
     try {
-      for (const slot of missing) {
+      for (const days of missingTenors) {
         const check = await this.readInventory(true).catch(() => null);
         if (!check || check.freeSats < BOOTSTRAP_MIN_SATS) break;
-        const spec = hashpriceSeriesSpec({
-          role: slot.role,
-          days: slot.days,
-          spotCents,
+        const spec = hashpricePositionSpec({
+          days,
+          currentBlock,
           satsPerPhDay: hashprice.satsPerPhDay,
-          now: this.now(),
         });
         const deployed = await this.cfg.chain.bootstrapPool({
           id: spec.id,
-          role: spec.role,
-          kind: spec.kind,
           days: spec.days,
-          strikeCents: spec.strikeCents,
-          limitCents: spec.limitCents,
-          unitCollateral: spec.unitCollateral,
-          minedSatsPerPh: spec.minedSatsPerPh,
+          startBlock: spec.startBlock,
+          endBlock: spec.endBlock,
+          strikeSats: spec.strikeSats,
+          collateralSats: spec.collateralSats,
           satsPerPhDay: spec.satsPerPhDay,
-          expiry: spec.expiry,
           oraclePubkey,
         });
         this.pools.push(deployed);
@@ -425,18 +432,18 @@ export class PoolManager {
           await this.cfg.chain.announcePool(announcementOf(deployed, this.cfg.deskPubkey));
           deployed.announced = true;
         } catch {
-          // Will retry in maintain().
+          // Retry in maintain().
         }
         try {
           await this.cfg.chain.delegateReboard(deployed);
           deployed.delegated = true;
         } catch {
-          // Will retry in maintain().
+          // Retry in maintain().
         }
         await this.savePools();
       }
     } catch (err) {
-      console.error("pool bootstrap", err instanceof Error ? err.message : err);
+      console.error("hashprice pool bootstrap", err instanceof Error ? err.message : err);
     } finally {
       this.bootstrapping = false;
     }
@@ -447,7 +454,7 @@ export class PoolManager {
     if (!force && this.inventoryCache && nowMs - this.inventoryCache.at < 8_000) {
       return { freeSats: this.inventoryCache.freeSats, balances: this.inventoryCache.balances };
     }
-    const ids = this.pools.flatMap((p) => [p.longId, p.shortId]);
+    const ids = this.pools.flatMap((p) => [p.longCallId, p.shortCallId, p.longPutId, p.shortPutId]);
     const fresh = await this.cfg.chain.readDeskInventory(ids);
     this.inventoryCache = { at: nowMs, ...fresh };
     return fresh;
@@ -463,143 +470,96 @@ export class PoolManager {
   }
 
   async catalog(): Promise<PoolCatalogResponse> {
-    const now = this.now();
     const oraclePubkey = this.cfg.getOraclePubkey();
     const spotCents = this.cfg.getSpotCents();
-    const [hashprice, points, inv] = await Promise.all([
+    const [hashprice, inv] = await Promise.all([
       this.cfg.getHashprice().catch(() => null),
-      this.cfg.getSurface().catch(() => null),
       this.readInventory().catch(() => ({ freeSats: 0n, balances: {} as Record<string, bigint> })),
     ]);
 
-    const satsPerPhDay = hashprice?.satsPerPhDay ?? 50_000;
-    const activeBySlot = new Map<string, DeployedPool>();
+    const satsPerPhDay = hashprice?.satsPerPhDay ?? 44_000;
+    const currentBlock = hashprice?.blockHeight && hashprice.blockHeight > 0 ? hashprice.blockHeight : 978_000;
+
+    const activeByDays = new Map<number, DeployedPool>();
     for (const pool of this.pools) {
       if (oraclePubkey && pool.oraclePubkey !== oraclePubkey) continue;
-      if (pool.expiry > now - 7 * 86_400) {
-        const key = `${pool.role}:${pool.days}`;
-        const prev = activeBySlot.get(key);
-        if (!prev || pool.expiry > prev.expiry) activeBySlot.set(key, pool);
+      if (pool.endBlock > currentBlock - 2016) {
+        const prev = activeByDays.get(pool.days);
+        if (!prev || pool.endBlock > prev.endBlock) activeByDays.set(pool.days, pool);
       }
     }
 
     const snapshots: PoolSnapshot[] = [];
-    for (const role of ["protect", "exposure"] as const) {
-      for (const days of this.tenors) {
-        const deployed = activeBySlot.get(`${role}:${days}`);
-        if (deployed) {
-          const chainState = await this.readPoolState(deployed).catch(() => ({
-            poolCoin: null,
-            potSats: 0n,
-            settledPriceCents: null,
-          }));
-          const unitCol = BigInt(deployed.unitCollateral);
-          const issuedUnits = unitCol > 0n ? chainState.potSats / unitCol : 0n;
-          const status: PoolSnapshot["status"] = chainState.settledPriceCents !== null
-            ? "settled"
-            : deployed.expiry <= now
-              ? "expired"
-              : "open";
-          const q = status === "open" && spotCents
-            ? quotePoolTokens({
-                kind: deployed.kind,
-                unitCollateral: unitCol,
-                spotCents,
-                strikeCents: deployed.strikeCents,
-                limitCents: deployed.limitCents,
-                expiry: deployed.expiry,
-                now,
-                points,
-                vol: this.cfg.volOverride,
-                spreadBps: this.cfg.spreadBps,
-              })
-            : null;
-          snapshots.push({
-            id: deployed.id,
-            role: deployed.role,
-            kind: deployed.kind,
-            days: deployed.days,
-            expiry: deployed.expiry,
-            strikeCents: deployed.strikeCents,
-            limitCents: deployed.limitCents,
-            strikeUsdPerPhDay: Number(usdPerPhDayAt(deployed.satsPerPhDay, deployed.strikeCents).toFixed(2)),
-            limitUsdPerPhDay: Number(usdPerPhDayAt(deployed.satsPerPhDay, deployed.limitCents).toFixed(2)),
-            unitCollateral: deployed.unitCollateral,
-            minedSatsPerPh: deployed.minedSatsPerPh,
-            satsPerPhDay: deployed.satsPerPhDay,
-            live: true,
-            status,
-            poolAddress: deployed.poolAddress,
-            oraclePubkey: deployed.oraclePubkey,
-            pulseKey: deployed.pulseKey,
-            ctrlId: deployed.ctrlId,
-            longId: deployed.longId,
-            shortId: deployed.shortId,
-            genesisTxid: deployed.genesisTxid,
-            operatorExitDelay: deployed.operatorExitDelay,
-            potSats: chainState.potSats.toString(),
-            issuedUnits: issuedUnits.toString(),
-            deskLongUnits: (inv.balances[deployed.longId] ?? 0n).toString(),
-            deskShortUnits: (inv.balances[deployed.shortId] ?? 0n).toString(),
-            settledPriceCents: chainState.settledPriceCents !== null ? chainState.settledPriceCents.toString() : null,
-            quote: q
-              ? {
-                  fairLong: q.fairLong.toString(),
-                  fairShort: q.fairShort.toString(),
-                  longBid: q.longBid.toString(),
-                  longAsk: q.longAsk.toString(),
-                  shortBid: q.shortBid.toString(),
-                  shortAsk: q.shortAsk.toString(),
-                  vol: Number(q.vol.toFixed(4)),
-                }
-              : null,
-          });
-          continue;
-        }
-
-        // Not deployed on Arkade yet (e.g. awaiting desk float): serve live indicative series preview.
-        if (!spotCents) continue;
-        const spec = hashpriceSeriesSpec({ role, days, spotCents, satsPerPhDay, now });
-        const q = quotePoolTokens({
-          kind: spec.kind,
-          unitCollateral: spec.unitCollateral,
-          spotCents,
-          strikeCents: spec.strikeCents,
-          limitCents: spec.limitCents,
-          expiry: spec.expiry,
-          now,
-          points,
-          vol: this.cfg.volOverride,
-          spreadBps: this.cfg.spreadBps,
+    for (const days of this.tenors) {
+      const deployed = activeByDays.get(days);
+      if (deployed) {
+        const chainState = await this.readPoolState(deployed).catch(() => ({
+          poolCoin: null,
+          potSats: 0n,
+          settledHashprice: null,
+        }));
+        const collateral = BigInt(deployed.collateralSats);
+        const strike = BigInt(deployed.strikeSats);
+        const issuedUnits = collateral > 0n ? chainState.potSats / collateral : 0n;
+        const mark = computeHashpriceMark({
+          collateral,
+          strike,
+          startBlock: BigInt(deployed.startBlock),
+          endBlock: BigInt(deployed.endBlock),
+          currentBlock: BigInt(currentBlock),
+          satsPerPhDay: BigInt(Math.round(satsPerPhDay)),
         });
+        const status: PoolSnapshot["status"] = chainState.settledHashprice !== null
+          ? "settled"
+          : currentBlock >= deployed.endBlock
+            ? "awaiting_attestation"
+            : "open";
+        const q = status === "open"
+          ? quoteHashpriceBundles({
+              collateral,
+              estimatedHashprice: mark.estimatedHashprice,
+              spreadBps: this.spreadBps,
+            })
+          : null;
+        const deskLongUnits = minBig(
+          inv.balances[deployed.longCallId] ?? 0n,
+          inv.balances[deployed.shortPutId] ?? 0n,
+        );
+        const deskShortUnits = minBig(
+          inv.balances[deployed.shortCallId] ?? 0n,
+          inv.balances[deployed.longPutId] ?? 0n,
+        );
         snapshots.push({
-          id: spec.id,
-          role: spec.role,
-          kind: spec.kind,
-          days: spec.days,
-          expiry: spec.expiry,
-          strikeCents: spec.strikeCents,
-          limitCents: spec.limitCents,
-          strikeUsdPerPhDay: Number(usdPerPhDayAt(spec.satsPerPhDay, spec.strikeCents).toFixed(2)),
-          limitUsdPerPhDay: Number(usdPerPhDayAt(spec.satsPerPhDay, spec.limitCents).toFixed(2)),
-          unitCollateral: spec.unitCollateral.toString(),
-          minedSatsPerPh: spec.minedSatsPerPh.toString(),
-          satsPerPhDay: spec.satsPerPhDay,
-          live: false,
-          status: "awaiting_float",
-          poolAddress: null,
-          oraclePubkey,
-          pulseKey: null,
-          ctrlId: null,
-          longId: null,
-          shortId: null,
-          genesisTxid: null,
-          operatorExitDelay: Number(this.cfg.exit),
-          potSats: "0",
-          issuedUnits: "0",
-          deskLongUnits: "0",
-          deskShortUnits: "0",
-          settledPriceCents: null,
+          id: deployed.id,
+          days: deployed.days,
+          startBlock: deployed.startBlock,
+          endBlock: deployed.endBlock,
+          blockCount: deployed.endBlock - deployed.startBlock,
+          currentBlock,
+          blocksElapsed: Number(mark.blocksElapsed),
+          blocksLeft: Number(mark.blocksLeft),
+          strikeSats: deployed.strikeSats,
+          collateralSats: deployed.collateralSats,
+          satsPerPhDay: Math.round(satsPerPhDay),
+          accruedHashprice: mark.accruedHashprice.toString(),
+          estimatedHashprice: mark.estimatedHashprice.toString(),
+          live: true,
+          status,
+          poolAddress: deployed.poolAddress,
+          oraclePubkey: deployed.oraclePubkey,
+          pulseKey: deployed.pulseKey,
+          ctrlId: deployed.ctrlId,
+          longCallId: deployed.longCallId,
+          shortCallId: deployed.shortCallId,
+          longPutId: deployed.longPutId,
+          shortPutId: deployed.shortPutId,
+          genesisTxid: deployed.genesisTxid,
+          operatorExitDelay: deployed.operatorExitDelay,
+          potSats: chainState.potSats.toString(),
+          issuedUnits: issuedUnits.toString(),
+          deskLongUnits: deskLongUnits.toString(),
+          deskShortUnits: deskShortUnits.toString(),
+          settledHashprice: chainState.settledHashprice !== null ? chainState.settledHashprice.toString() : null,
           quote: q
             ? {
                 fairLong: q.fairLong.toString(),
@@ -608,11 +568,69 @@ export class PoolManager {
                 longAsk: q.longAsk.toString(),
                 shortBid: q.shortBid.toString(),
                 shortAsk: q.shortAsk.toString(),
-                vol: Number(q.vol.toFixed(4)),
               }
             : null,
         });
+        continue;
       }
+
+      // Indicative preview while the desk awaits float.
+      const spec = hashpricePositionSpec({ days, currentBlock, satsPerPhDay });
+      const mark = computeHashpriceMark({
+        collateral: spec.collateralSats,
+        strike: spec.strikeSats,
+        startBlock: BigInt(spec.startBlock),
+        endBlock: BigInt(spec.endBlock),
+        currentBlock: BigInt(currentBlock),
+        satsPerPhDay: BigInt(Math.round(satsPerPhDay)),
+      });
+      const q = quoteHashpriceBundles({
+        collateral: spec.collateralSats,
+        estimatedHashprice: mark.estimatedHashprice,
+        spreadBps: this.spreadBps,
+      });
+      snapshots.push({
+        id: spec.id,
+        days: spec.days,
+        startBlock: spec.startBlock,
+        endBlock: spec.endBlock,
+        blockCount: spec.blockCount,
+        currentBlock,
+        blocksElapsed: Number(mark.blocksElapsed),
+        blocksLeft: Number(mark.blocksLeft),
+        strikeSats: spec.strikeSats.toString(),
+        collateralSats: spec.collateralSats.toString(),
+        satsPerPhDay: Math.round(satsPerPhDay),
+        accruedHashprice: mark.accruedHashprice.toString(),
+        estimatedHashprice: mark.estimatedHashprice.toString(),
+        live: false,
+        status: "awaiting_float",
+        poolAddress: null,
+        oraclePubkey,
+        pulseKey: null,
+        ctrlId: null,
+        longCallId: null,
+        shortCallId: null,
+        longPutId: null,
+        shortPutId: null,
+        genesisTxid: null,
+        operatorExitDelay: Number(this.cfg.exit),
+        potSats: "0",
+        issuedUnits: "0",
+        deskLongUnits: "0",
+        deskShortUnits: "0",
+        settledHashprice: null,
+        quote: q
+          ? {
+              fairLong: q.fairLong.toString(),
+              fairShort: q.fairShort.toString(),
+              longBid: q.longBid.toString(),
+              longAsk: q.longAsk.toString(),
+              shortBid: q.shortBid.toString(),
+              shortAsk: q.shortAsk.toString(),
+            }
+          : null,
+      });
     }
 
     return {
@@ -620,17 +638,17 @@ export class PoolManager {
       deskPubkey: this.cfg.deskPubkey,
       oraclePubkey,
       draining: this.cfg.isDraining(),
-      spreadBps: this.cfg.spreadBps ?? DESK_SPREAD_BPS,
+      spreadBps: this.spreadBps,
       spotCents,
       hashprice,
       pools: snapshots,
     };
   }
 
-  /** Create a 60-second firm token Buy or Sell order with a unique deterministic deposit address. */
+  /** Create a 60-second firm Buy or Sell order for a Short (`shortCall + longPut`) or Long (`longCall + shortPut`) bundle. */
   async createOrder(input: {
     poolId: string;
-    token: PoolTokenSide;
+    side: HashpriceBundleSide;
     action: PoolTradeAction;
     quantity: bigint;
     userAddress: string;
@@ -638,7 +656,7 @@ export class PoolManager {
     if (this.cfg.isDraining()) return { ok: false, status: 503, error: "Desk is currently draining." };
     const now = this.now();
     const openCount = this.orders.filter((o) => o.status === "waiting" && o.deadline > now).length;
-    if (openCount >= MAX_OPEN_ORDERS) return { ok: false, status: 429, error: "Too many open pool quotes. Try again shortly." };
+    if (openCount >= MAX_OPEN_ORDERS) return { ok: false, status: 429, error: "Too many open quotes. Try again shortly." };
 
     if (input.quantity <= 0n || input.quantity > this.maxUnits || input.quantity > POOL_UNITS_MAX) {
       return { ok: false, status: 400, error: `Quantity must be between 1 and ${this.maxUnits} PH/s.` };
@@ -654,32 +672,39 @@ export class PoolManager {
     }
     const pool = this.pools.find((p) => p.id === input.poolId);
     if (!pool) {
-      return { ok: false, status: 409, error: "This pool is awaiting desk funding before live token trading opens." };
+      return { ok: false, status: 409, error: "This pool is awaiting desk funding before live trading opens." };
     }
-    if (pool.expiry <= now + 300) return { ok: false, status: 409, error: "This pool has expired." };
+
+    const hashprice = await this.cfg.getHashprice().catch(() => null);
+    if (!hashprice || !(hashprice.satsPerPhDay > 0) || !(hashprice.blockHeight > 0)) {
+      return { ok: false, status: 503, error: "Bitcoin hashprice feed unavailable." };
+    }
+    if (hashprice.blockHeight >= pool.endBlock - MIN_TRADE_BLOCKS) {
+      return { ok: false, status: 409, error: "This block range is closing for settlement." };
+    }
+
     const state = await this.readPoolState(pool, true).catch(() => null);
     if (!state?.poolCoin) return { ok: false, status: 503, error: "Pool coin unavailable on indexer." };
-    if (state.settledPriceCents !== null) return { ok: false, status: 409, error: "This pool is already settled." };
+    if (state.settledHashprice !== null) return { ok: false, status: 409, error: "This pool is already settled." };
 
-    const spotCents = this.cfg.getSpotCents();
-    const points = await this.cfg.getSurface().catch(() => null);
-    if (!spotCents) return { ok: false, status: 503, error: "Bitcoin spot price unavailable." };
-    const unitCollateral = BigInt(pool.unitCollateral);
-    const quote = quotePoolTokens({
-      kind: pool.kind,
-      unitCollateral,
-      spotCents,
-      strikeCents: pool.strikeCents,
-      limitCents: pool.limitCents,
-      expiry: pool.expiry,
-      now,
-      points,
-      vol: this.cfg.volOverride,
-      spreadBps: this.cfg.spreadBps,
+    const collateral = BigInt(pool.collateralSats);
+    const strike = BigInt(pool.strikeSats);
+    const mark = computeHashpriceMark({
+      collateral,
+      strike,
+      startBlock: BigInt(pool.startBlock),
+      endBlock: BigInt(pool.endBlock),
+      currentBlock: BigInt(hashprice.blockHeight),
+      satsPerPhDay: BigInt(Math.round(hashprice.satsPerPhDay)),
+    });
+    const quote = quoteHashpriceBundles({
+      collateral,
+      estimatedHashprice: mark.estimatedHashprice,
+      spreadBps: this.spreadBps,
     });
     if (!quote) return { ok: false, status: 503, error: "Unable to price this pool right now." };
 
-    const unitPrice = input.token === "long"
+    const unitPrice = input.side === "long"
       ? (input.action === "buy" ? quote.longAsk : quote.longBid)
       : (input.action === "buy" ? quote.shortAsk : quote.shortBid);
     const totalSats = unitPrice * input.quantity;
@@ -687,21 +712,19 @@ export class PoolManager {
       return { ok: false, status: 400, error: "Order total is below the 330-sat minimum." };
     }
 
-    const assetId = input.token === "long" ? pool.longId : pool.shortId;
+    const assetIds = bundleAssetIds(pool, input.side);
     const inv = await this.readInventory(true).catch(() => null);
     if (!inv) return { ok: false, status: 503, error: "Desk inventory unavailable." };
 
     if (input.action === "buy") {
-      const haveTokens = inv.balances[assetId] ?? 0n;
-      const needMint = input.quantity > haveTokens ? input.quantity - haveTokens : 0n;
-      const needFloat = needMint * unitCollateral + (needMint > 0n ? DUST_SATS * 2n : DUST_SATS);
+      const haveBundles = minBig(inv.balances[assetIds[0]] ?? 0n, inv.balances[assetIds[1]] ?? 0n);
+      const needMint = input.quantity > haveBundles ? input.quantity - haveBundles : 0n;
+      const needFloat = needMint * collateral + (needMint > 0n ? DUST_SATS * 2n : DUST_SATS);
       if (inv.freeSats < needFloat) {
-        return { ok: false, status: 503, error: "Desk float is currently insufficient to mint these tokens." };
+        return { ok: false, status: 503, error: "Desk float is currently insufficient to mint these units." };
       }
-    } else {
-      if (inv.freeSats < totalSats) {
-        return { ok: false, status: 503, error: "Desk float is currently insufficient to buy back these tokens." };
-      }
+    } else if (inv.freeSats < totalSats) {
+      return { ok: false, status: 503, error: "Desk float is currently insufficient to buy back these units." };
     }
 
     const orderId = randomBytes(16).toString("hex");
@@ -716,14 +739,15 @@ export class PoolManager {
     const order: PoolOrder = {
       orderId,
       poolId: pool.id,
-      role: pool.role,
-      kind: pool.kind,
-      token: input.token,
+      days: pool.days,
+      startBlock: pool.startBlock,
+      endBlock: pool.endBlock,
+      side: input.side,
       action: input.action,
       quantity: input.quantity.toString(),
       unitPriceSats: unitPrice.toString(),
       totalSats: totalSats.toString(),
-      assetId,
+      assetIds,
       userAddress: decoded.encode(),
       payAddress: deposit.address,
       payScriptHex: deposit.scriptHex,
@@ -755,7 +779,8 @@ export class PoolManager {
 
         const vtxos = await this.cfg.chain.readDepositVtxos(order.payScriptHex).catch(() => []);
         const totalDepositSats = vtxos.reduce((s, c) => s + c.value, 0n);
-        const totalDepositAsset = heldAssetAmount(vtxos, order.assetId);
+        const leg0Amt = heldAssetAmount(vtxos, order.assetIds[0]);
+        const leg1Amt = heldAssetAmount(vtxos, order.assetIds[1]);
 
         if (order.status === "waiting" && now <= order.deadline + FILL_GRACE_S) {
           const qty = BigInt(order.quantity);
@@ -766,8 +791,10 @@ export class PoolManager {
           if (order.action === "buy" && totalDepositSats >= totalSats) {
             order.depositTxid = vtxos[0]?.txid;
             const inv = await this.readInventory(true).catch(() => null);
-            const have = inv?.balances[order.assetId] ?? 0n;
-            const needMint = qty > have ? qty - have : 0n;
+            const haveBundles = inv
+              ? minBig(inv.balances[order.assetIds[0]] ?? 0n, inv.balances[order.assetIds[1]] ?? 0n)
+              : 0n;
+            const needMint = qty > haveBundles ? qty - haveBundles : 0n;
             if (needMint > 0n) {
               order.status = "minting";
               changed = true;
@@ -782,19 +809,18 @@ export class PoolManager {
               }
             }
             try {
-              const fillTxid = await this.cfg.chain.deliverTokens(order.userAddress, order.assetId, qty);
+              const fillTxid = await this.cfg.chain.deliverBundle(order.userAddress, order.assetIds, qty);
               order.status = "filled";
               order.fillTxid = fillTxid;
               order.note = undefined;
               changed = true;
               await this.saveOrders();
-              // Sweep user's BTC payment into desk float (best-effort; retried if needed).
               void this.cfg.chain.sweepDeposit({ orderId: order.orderId, toAddress: "", vtxos }).catch(() => undefined);
             } catch (err) {
               order.note = err instanceof Error ? err.message : "delivery failed";
               changed = true;
             }
-          } else if (order.action === "sell" && totalDepositAsset >= qty) {
+          } else if (order.action === "sell" && leg0Amt >= qty && leg1Amt >= qty) {
             order.depositTxid = vtxos[0]?.txid;
             try {
               const fillTxid = await this.cfg.chain.deliverSats(order.userAddress, totalSats);
@@ -817,8 +843,7 @@ export class PoolManager {
           changed = true;
         }
 
-        // Refund any late or unfillable deposit straight back to the user.
-        if (order.status === "expired" && now <= order.deadline + LATE_REFUND_WINDOW_S && vtxos.length > 0 && totalDepositSats > DUST_SATS) {
+        if (order.status === "expired" && now <= order.deadline + LATE_REFUND_WINDOW_S && vtxos.length > 0 && totalDepositSats >= DUST_SATS) {
           try {
             const refundTxid = await this.cfg.chain.sweepDeposit({
               orderId: order.orderId,
@@ -878,23 +903,24 @@ export function createArkadePoolAdapter(deps: {
   deskScript: DefaultVtxo.Script;
   hrp: string;
   exit: bigint;
-  announcePool: (ann: PoolAnnouncement) => Promise<void>;
+  announcePool: (ann: HashpricePositionAnnouncement) => Promise<void>;
   getExecutor: () => Promise<Executor | undefined>;
 }): PoolChainAdapter {
   const { wallet, client, ark, indexer, emulator, checkpoint, identity, deskSecret, deskAddress, deskScript, hrp, exit } = deps;
 
   function boundOf(pool: DeployedPool) {
-    return bindTokenizedPool({
-      kind: pool.kind as OptionKind,
-      strike: BigInt(pool.strikeCents),
-      limit: BigInt(pool.limitCents),
-      collateral: BigInt(pool.unitCollateral),
-      expiry: BigInt(pool.expiry),
+    return bindHashpricePosition({
+      startBlock: BigInt(pool.startBlock),
+      endBlock: BigInt(pool.endBlock),
+      collateral: BigInt(pool.collateralSats),
+      strike: BigInt(pool.strikeSats),
       oraclePk: hexToBytes(pool.oraclePubkey),
       pulseKey: hexToBytes(pool.pulseKey),
       ctrlId: pool.ctrlId,
-      longId: pool.longId,
-      shortId: pool.shortId,
+      longCallId: pool.longCallId,
+      shortCallId: pool.shortCallId,
+      longPutId: pool.longPutId,
+      shortPutId: pool.shortPutId,
       operatorExitDelay: BigInt(pool.operatorExitDelay),
       serverKey: client.serverKey,
       emulatorKey: client.emulatorKey!,
@@ -926,11 +952,11 @@ export function createArkadePoolAdapter(deps: {
       const scriptHex = bytesToHex(bound.poolPkScript);
       const live = await indexer.getVtxos({ scripts: [scriptHex], spendableOnly: true });
       const poolCoin = (live.vtxos ?? []).find((c) => heldAssetAmount([c], pool.ctrlId) === 1n);
-      if (!poolCoin) return { poolCoin: null, potSats: 0n, settledPriceCents: null };
+      if (!poolCoin) return { poolCoin: null, potSats: 0n, settledHashprice: null };
       const page = await indexer.getVirtualTxs([poolCoin.txid]);
       const raw = virtualTxsById(page.txs ?? []).get(poolCoin.txid.toLowerCase());
       const prev = raw ? Transaction.fromPSBT(base64.decode(raw)) : undefined;
-      const settledPriceCents = prev ? poolSettledPriceCents(prev) : null;
+      const settledHashprice = prev ? hashpriceSettledSats(prev) : null;
       const val = BigInt(poolCoin.value);
       return {
         poolCoin: {
@@ -940,7 +966,7 @@ export function createArkadePoolAdapter(deps: {
           prevTx: prev ? prev.toBytes(true, true) : undefined,
         },
         potSats: val > DUST_SATS ? val - DUST_SATS : 0n,
-        settledPriceCents,
+        settledHashprice,
       };
     },
 
@@ -961,31 +987,32 @@ export function createArkadePoolAdapter(deps: {
       const ctrl = await wallet.assetManager.issue({ amount: 1n });
       await waitForAsset(ctrl.assetId, 1n);
 
-      const longIssued = await wallet.assetManager.issue({ amount: 1n, controlAssetId: ctrl.assetId });
-      await waitForAsset(longIssued.assetId, 1n);
-      await wallet.assetManager.burn({ assetId: longIssued.assetId, amount: 1n });
-      await waitForBurned(longIssued.assetId, ctrl.assetId);
-
-      const shortIssued = await wallet.assetManager.issue({ amount: 1n, controlAssetId: ctrl.assetId });
-      await waitForAsset(shortIssued.assetId, 1n);
-      await wallet.assetManager.burn({ assetId: shortIssued.assetId, amount: 1n });
-      await waitForBurned(shortIssued.assetId, ctrl.assetId);
+      const legs: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const issued = await wallet.assetManager.issue({ amount: 1n, controlAssetId: ctrl.assetId });
+        await waitForAsset(issued.assetId, 1n);
+        await wallet.assetManager.burn({ assetId: issued.assetId, amount: 1n });
+        await waitForBurned(issued.assetId, ctrl.assetId);
+        legs.push(issued.assetId);
+      }
+      const [longCallId, shortCallId, longPutId, shortPutId] = legs as [string, string, string, string];
 
       // Fresh PULSE key: public key committed into the contract, secret never stored.
       const pulseKeyBytes = schnorr.getPublicKey(randomBytes(32));
       const pulseKeyHex = bytesToHex(pulseKeyBytes);
 
-      const bound = bindTokenizedPool({
-        kind: input.kind,
-        strike: BigInt(input.strikeCents),
-        limit: BigInt(input.limitCents),
-        collateral: input.unitCollateral,
-        expiry: BigInt(input.expiry),
+      const bound = bindHashpricePosition({
+        startBlock: BigInt(input.startBlock),
+        endBlock: BigInt(input.endBlock),
+        collateral: input.collateralSats,
+        strike: input.strikeSats,
         oraclePk: hexToBytes(input.oraclePubkey),
         pulseKey: pulseKeyBytes,
         ctrlId: ctrl.assetId,
-        longId: longIssued.assetId,
-        shortId: shortIssued.assetId,
+        longCallId,
+        shortCallId,
+        longPutId,
+        shortPutId,
         operatorExitDelay: exit,
         serverKey: client.serverKey,
         emulatorKey: client.emulatorKey!,
@@ -1003,21 +1030,20 @@ export function createArkadePoolAdapter(deps: {
 
       return {
         id: input.id,
-        role: input.role,
-        kind: input.kind,
         days: input.days,
-        strikeCents: input.strikeCents,
-        limitCents: input.limitCents,
-        unitCollateral: input.unitCollateral.toString(),
-        minedSatsPerPh: input.minedSatsPerPh.toString(),
+        startBlock: input.startBlock,
+        endBlock: input.endBlock,
+        strikeSats: input.strikeSats.toString(),
+        collateralSats: input.collateralSats.toString(),
         satsPerPhDay: input.satsPerPhDay,
-        expiry: input.expiry,
         operatorExitDelay: Number(exit),
         oraclePubkey: input.oraclePubkey,
         pulseKey: pulseKeyHex,
         ctrlId: ctrl.assetId,
-        longId: longIssued.assetId,
-        shortId: shortIssued.assetId,
+        longCallId,
+        shortCallId,
+        longPutId,
+        shortPutId,
         poolAddress: bound.poolAddress,
         genesisTxid,
         createdAt: Math.floor(Date.now() / 1000),
@@ -1027,9 +1053,9 @@ export function createArkadePoolAdapter(deps: {
     async issueUnits(pool: DeployedPool, quantity: bigint): Promise<string> {
       const state = await this.readPoolState(pool);
       if (!state.poolCoin?.prevTx) throw new Error("pool coin unavailable");
-      if (state.settledPriceCents !== null) throw new Error("pool already settled");
-      const unitCollateral = BigInt(pool.unitCollateral);
-      const needed = quantity * unitCollateral + DUST_SATS;
+      if (state.settledHashprice !== null) throw new Error("pool already settled");
+      const collateral = BigInt(pool.collateralSats);
+      const needed = quantity * collateral + DUST_SATS;
       const spendable = (await wallet.getSpendableVtxos()).filter((c) => (c.assets ?? []).length === 0);
       const sorted = [...spendable].sort((a, b) => b.value - a.value);
       const picked: ExtendedVirtualCoin[] = [];
@@ -1055,15 +1081,17 @@ export function createArkadePoolAdapter(deps: {
       });
 
       const bound = boundOf(pool);
-      const built = buildPoolIssue({
+      const built = buildHashpriceIssue({
         pool: {
           script: bound.poolScript,
           coin: { txid: state.poolCoin.txid, vout: state.poolCoin.vout, value: state.poolCoin.value, prevTx: state.poolCoin.prevTx },
         },
         ctrlId: pool.ctrlId,
-        longId: pool.longId,
-        shortId: pool.shortId,
-        unitCollateral,
+        longCallId: pool.longCallId,
+        shortCallId: pool.shortCallId,
+        longPutId: pool.longPutId,
+        shortPutId: pool.shortPutId,
+        collateral,
         quantity,
         funding,
         recipientScript: deskScript.pkScript,
@@ -1096,12 +1124,11 @@ export function createArkadePoolAdapter(deps: {
     async burnUnits(pool: DeployedPool, quantity: bigint): Promise<string> {
       const state = await this.readPoolState(pool);
       if (!state.poolCoin?.prevTx) throw new Error("pool coin unavailable");
+      const legIds = [pool.longCallId, pool.shortCallId, pool.longPutId, pool.shortPutId];
       const coins = await wallet.getSpendableVtxos();
-      const picked = coins.filter(
-        (c) => heldAssetAmount([c], pool.longId) > 0n || heldAssetAmount([c], pool.shortId) > 0n,
-      );
-      if (heldAssetAmount(picked, pool.longId) < quantity || heldAssetAmount(picked, pool.shortId) < quantity) {
-        throw new Error("insufficient paired tokens to burn");
+      const picked = coins.filter((c) => legIds.some((id) => heldAssetAmount([c], id) > 0n));
+      for (const id of legIds) {
+        if (heldAssetAmount(picked, id) < quantity) throw new Error("insufficient 4-leg tokens to burn");
       }
       const txPage = await indexer.getVirtualTxs(picked.map((c) => c.txid));
       const prevTxs = virtualTxsById(txPage.txs ?? []);
@@ -1117,15 +1144,17 @@ export function createArkadePoolAdapter(deps: {
         };
       });
       const bound = boundOf(pool);
-      const built = buildPoolBurn({
+      const built = buildHashpriceBurn({
         pool: {
           script: bound.poolScript,
           coin: { txid: state.poolCoin.txid, vout: state.poolCoin.vout, value: state.poolCoin.value, prevTx: state.poolCoin.prevTx },
         },
         ctrlId: pool.ctrlId,
-        longId: pool.longId,
-        shortId: pool.shortId,
-        unitCollateral: BigInt(pool.unitCollateral),
+        longCallId: pool.longCallId,
+        shortCallId: pool.shortCallId,
+        longPutId: pool.longPutId,
+        shortPutId: pool.shortPutId,
+        collateral: BigInt(pool.collateralSats),
         quantity,
         tokenSpends,
         recipientScript: deskScript.pkScript,
@@ -1154,12 +1183,15 @@ export function createArkadePoolAdapter(deps: {
       return txid;
     },
 
-    async deliverTokens(recipientAddress: string, assetId: string, quantity: bigint): Promise<string> {
+    async deliverBundle(recipientAddress: string, assetIds: readonly [string, string], quantity: bigint): Promise<string> {
       return wallet.send({
         recipients: [{
           address: recipientAddress,
           amount: Number(DUST_SATS),
-          assets: [{ assetId, amount: quantity }],
+          assets: [
+            { assetId: assetIds[0], amount: quantity },
+            { assetId: assetIds[1], amount: quantity },
+          ],
         }],
       });
     },
@@ -1255,7 +1287,7 @@ export function createArkadePoolAdapter(deps: {
       return submitted.arkTxid;
     },
 
-    async announcePool(ann: PoolAnnouncement): Promise<void> {
+    async announcePool(ann: HashpricePositionAnnouncement): Promise<void> {
       await deps.announcePool(ann);
     },
 
@@ -1263,8 +1295,12 @@ export function createArkadePoolAdapter(deps: {
       const exec = await deps.getExecutor();
       if (!exec) return;
       const bound = boundOf(pool);
-      const tplId = await exec.ensureTemplate("reboard_pool", tokenizedPoolArtifact as arkade.ContractArtifact, reboardPoolTemplate);
-      if (tplId) await exec.delegate(reboardPoolDelegation(tplId, bound));
+      const tplId = await exec.ensureTemplate(
+        "reboard_hashprice",
+        hashpricePositionArtifact as arkade.ContractArtifact,
+        reboardHashpriceTemplate,
+      );
+      if (tplId) await exec.delegate(reboardHashpriceDelegation(tplId, bound));
     },
   };
 }

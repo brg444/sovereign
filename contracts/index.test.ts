@@ -8,12 +8,15 @@ import { compileContract } from "./compile.mjs";
 
 import {
   bindContracts as bindContractsFromProtocol,
+  bindHashpricePosition as bindHashpricePositionFromProtocol,
   bindTokenizedPool as bindTokenizedPoolFromProtocol,
 } from "../protocol/contracts.ts";
 import {
+  buildHashpriceSettle as buildHashpriceSettleFromProtocol,
   buildOptionRefund as buildOptionRefundFromProtocol,
   buildOptionSettle as buildOptionSettleFromProtocol,
   buildPoolSettle as buildPoolSettleFromProtocol,
+  hashpriceSettledSats as hashpriceSettledSatsFromProtocol,
   optionSettlePriceCents as optionSettlePriceCentsFromProtocol,
   poolSettledPriceCents as poolSettledPriceCentsFromProtocol,
   submit as submitFromProtocol,
@@ -21,17 +24,23 @@ import {
 import { btcUsdFixDigest as btcUsdFixDigestFromProtocol } from "../protocol/fixing.ts";
 import { settlePayouts as settlePayoutsFromProtocol } from "../protocol/payoff.ts";
 import {
+  hashpricePositionProgram as hashpricePositionProgramFromProtocol,
   intentProgram as intentProgramFromProtocol,
   optionVaultProgram as optionVaultProgramFromProtocol,
   tokenizedPoolProgram as tokenizedPoolProgramFromProtocol,
 } from "../protocol/programs.ts";
 import {
   bindContracts,
+  bindHashpricePosition,
   bindTokenizedPool,
   btcUsdFixDigest,
+  buildHashpriceSettle,
   buildOptionRefund,
   buildOptionSettle,
   buildPoolSettle,
+  hashpricePositionArtifact,
+  hashpricePositionProgram,
+  hashpriceSettledSats,
   intentProgram,
   optionIntentArtifact,
   optionSettlePriceCents,
@@ -140,21 +149,50 @@ test("the three artifacts publish OptionVault, OptionIntent, and TokenizedPool f
       { name: "exit", inputs: ["pulseSig"] },
     ],
   });
+  assert.deepEqual(api(hashpricePositionArtifact as Artifact), {
+    name: "HashpricePosition",
+    constructor: [
+      "startBlock",
+      "endBlock",
+      "collateral",
+      "strike",
+      "oraclePk",
+      "pulseKey",
+      "ctrlId",
+      "longCallId",
+      "shortCallId",
+      "longPutId",
+      "shortPutId",
+      "operatorExitDelay",
+    ],
+    functions: [
+      { name: "issue", inputs: ["q"] },
+      { name: "burn", inputs: ["q"] },
+      { name: "settle", inputs: ["hashprice", "oracleSig"] },
+      { name: "redeem", inputs: ["qLongCall", "qShortCall", "qLongPut", "qShortPut"] },
+      { name: "reboard", inputs: [] },
+      { name: "exit", inputs: ["pulseSig"] },
+    ],
+  });
 });
 
-test("the import surface exposes OptionVault, OptionIntent, and TokenizedPool helpers", () => {
+test("the import surface exposes OptionVault, OptionIntent, TokenizedPool, and HashpricePosition helpers", () => {
   assert.equal(bindContracts, bindContractsFromProtocol);
   assert.equal(bindTokenizedPool, bindTokenizedPoolFromProtocol);
+  assert.equal(bindHashpricePosition, bindHashpricePositionFromProtocol);
   assert.equal(btcUsdFixDigest, btcUsdFixDigestFromProtocol);
   assert.equal(buildOptionSettle, buildOptionSettleFromProtocol);
   assert.equal(buildOptionRefund, buildOptionRefundFromProtocol);
   assert.equal(buildPoolSettle, buildPoolSettleFromProtocol);
+  assert.equal(buildHashpriceSettle, buildHashpriceSettleFromProtocol);
   assert.equal(optionSettlePriceCents, optionSettlePriceCentsFromProtocol);
   assert.equal(poolSettledPriceCents, poolSettledPriceCentsFromProtocol);
+  assert.equal(hashpriceSettledSats, hashpriceSettledSatsFromProtocol);
   assert.equal(submit, submitFromProtocol);
   assert.equal(intentProgram, intentProgramFromProtocol);
   assert.equal(optionVaultProgram, optionVaultProgramFromProtocol);
   assert.equal(tokenizedPoolProgram, tokenizedPoolProgramFromProtocol);
+  assert.equal(hashpricePositionProgram, hashpricePositionProgramFromProtocol);
   assert.equal(settlePayouts, settlePayoutsFromProtocol);
   assert.deepEqual(Object.keys(intentProgram().functions).sort(), ["cancel", "cancelCltv", "finalize", "unilateral"]);
   assert.deepEqual(
@@ -165,6 +203,10 @@ test("the import surface exposes OptionVault, OptionIntent, and TokenizedPool he
     Object.keys(tokenizedPoolProgram().functions).sort(),
     ["burn", "exit", "issue", "reboard", "redeem", "settle"],
   );
+  assert.deepEqual(
+    Object.keys(hashpricePositionProgram().functions).sort(),
+    ["burn", "exit", "issue", "reboard", "redeem", "settle"],
+  );
 });
 
 test("committed contract artifacts match compiled .ark sources", async () => {
@@ -172,6 +214,7 @@ test("committed contract artifacts match compiled .ark sources", async () => {
   const entries = readdirSync(dir).sort();
   const artifactFiles = entries.filter((name) => name.endsWith(".artifact.json"));
   assert.deepEqual(artifactFiles, [
+    "hashprice_position.artifact.json",
     "option_intent.artifact.json",
     "option_vault.artifact.json",
     "tokenized_pool.artifact.json",

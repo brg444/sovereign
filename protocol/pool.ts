@@ -8,6 +8,7 @@ import {
 import {
   DUST_SATS,
   EXPIRY_GRID_S,
+  HASHPRICE_POSITION_PROGRAM_ID,
   PRICE_MAX,
   Q_MAX,
   TOKENIZED_POOL_PROGRAM_ID,
@@ -21,7 +22,11 @@ import {
   type SignedSpend,
 } from "./cospend.ts";
 import { num2bin } from "./fixing.ts";
-import type { HashpriceRole } from "./hashprice.ts";
+import {
+  HASHPRICE_MAX,
+  hashpriceLegPayoffs,
+  type HashpriceRole,
+} from "./hashprice.ts";
 import { holderPayoff } from "./payoff.ts";
 
 /**
@@ -418,6 +423,328 @@ export function buildPoolRedeem(input: {
         script: input.pool.script,
         fn: "redeem",
         callArgs: { qLong: input.qLong, qShort: input.qShort },
+        coin: input.pool.coin,
+      },
+      ...input.tokenSpends,
+    ],
+    [
+      { script: input.pool.script.pkScript, amount: poolIn - payout },
+      { script: input.recipientScript, amount: fundTotal + payout },
+    ],
+    [asset.Packet.create(groups), statePacket],
+    input.checkpoint,
+  );
+  return { built, payout };
+}
+
+// ---------------------------------------------------------------------------
+// Marco's BTC-denominated 4-leg HashpricePosition helpers
+// ---------------------------------------------------------------------------
+
+export type HashpricePositionAnnouncement = {
+  v: 1;
+  type: "hashprice_position";
+  program_id: typeof HASHPRICE_POSITION_PROGRAM_ID;
+  pool_id: string;
+  days: number;
+  start_block: number;
+  end_block: number;
+  collateral: string;
+  strike: string;
+  operator_exit_delay: number;
+  oracle_pubkey: string;
+  pulse_key: string;
+  ctrl_id: string;
+  long_call_id: string;
+  short_call_id: string;
+  long_put_id: string;
+  short_put_id: string;
+  pool_address: string;
+  genesis_txid: string;
+  sats_per_ph_day: number;
+  desk_pubkey: string;
+};
+
+export function parseHashpriceAnnouncement(value: unknown): HashpricePositionAnnouncement | null {
+  const b = asRecord(value);
+  if (!b || b.v !== 1 || b.type !== "hashprice_position") return null;
+  if (b.program_id !== HASHPRICE_POSITION_PROGRAM_ID) return null;
+  if (typeof b.pool_id !== "string" || !/^[a-z0-9-]{4,80}$/.test(b.pool_id)) return null;
+  if (typeof b.days !== "number" || !Number.isInteger(b.days) || b.days < 1 || b.days > 180) return null;
+  if (typeof b.start_block !== "number" || !Number.isSafeInteger(b.start_block) || b.start_block < 0) return null;
+  if (typeof b.end_block !== "number" || !Number.isSafeInteger(b.end_block) || b.end_block <= b.start_block) return null;
+  if (typeof b.collateral !== "string" || !AMOUNT.test(b.collateral)) return null;
+  if (typeof b.strike !== "string" || (b.strike !== "0" && !AMOUNT.test(b.strike))) return null;
+  const collateral = BigInt(b.collateral);
+  const strike = BigInt(b.strike);
+  if (collateral <= DUST_SATS || collateral > HASHPRICE_MAX) return null;
+  if (strike < 0n || strike > collateral) return null;
+  if (typeof b.operator_exit_delay !== "number" || !Number.isSafeInteger(b.operator_exit_delay) || b.operator_exit_delay <= 0 || b.operator_exit_delay % 512 !== 0) {
+    return null;
+  }
+  if (typeof b.oracle_pubkey !== "string" || !HEX64.test(b.oracle_pubkey)) return null;
+  if (typeof b.pulse_key !== "string" || !HEX64.test(b.pulse_key)) return null;
+  if (typeof b.desk_pubkey !== "string" || !HEX64.test(b.desk_pubkey)) return null;
+  const assetIds = [b.ctrl_id, b.long_call_id, b.short_call_id, b.long_put_id, b.short_put_id];
+  if (assetIds.some((id) => typeof id !== "string" || !ASSET_ID_HEX.test(id))) return null;
+  if (new Set(assetIds as string[]).size !== 5) return null;
+  if (typeof b.pool_address !== "string" || !ADDRESS.test(b.pool_address)) return null;
+  if (typeof b.genesis_txid !== "string" || !HEX64.test(b.genesis_txid)) return null;
+  if (typeof b.sats_per_ph_day !== "number" || !Number.isFinite(b.sats_per_ph_day) || b.sats_per_ph_day <= 0) return null;
+
+  return {
+    v: 1,
+    type: "hashprice_position",
+    program_id: HASHPRICE_POSITION_PROGRAM_ID,
+    pool_id: b.pool_id,
+    days: b.days,
+    start_block: b.start_block,
+    end_block: b.end_block,
+    collateral: b.collateral,
+    strike: b.strike,
+    operator_exit_delay: b.operator_exit_delay,
+    oracle_pubkey: b.oracle_pubkey,
+    pulse_key: b.pulse_key,
+    ctrl_id: b.ctrl_id as string,
+    long_call_id: b.long_call_id as string,
+    short_call_id: b.short_call_id as string,
+    long_put_id: b.long_put_id as string,
+    short_put_id: b.short_put_id as string,
+    pool_address: b.pool_address,
+    genesis_txid: b.genesis_txid,
+    sats_per_ph_day: b.sats_per_ph_day,
+    desk_pubkey: b.desk_pubkey,
+  };
+}
+
+/**
+ * Build `HashpricePosition.issue(q)`:
+ *   in 0: pool coin (`ctrlId`, value `poolIn`)
+ *   in 1..: funding BTC inputs (`sum >= q * collateral + DUST_SATS`)
+ *   out 0: pool continuation (`poolIn + q * collateral`, 1 `ctrlId`)
+ *   out 1: minted tokens recipient (`DUST_SATS` carrier, `q` of all 4 legs)
+ *   out 2 (optional): BTC change back to funder when `change > DUST_SATS`
+ */
+export function buildHashpriceIssue(input: {
+  pool: { script: ProgramScript; coin: Coin };
+  ctrlId: string;
+  longCallId: string;
+  shortCallId: string;
+  longPutId: string;
+  shortPutId: string;
+  collateral: bigint;
+  quantity: bigint;
+  funding: SignedSpend[];
+  recipientScript: Uint8Array;
+  changeScript?: Uint8Array;
+  checkpoint: CSVMultisigTapscript.Type;
+}): Built {
+  if (input.quantity <= 0n || input.quantity > POOL_UNITS_MAX) throw new Error("invalid quantity");
+  if (input.funding.length === 0) throw new Error("funding inputs required");
+  const added = input.quantity * input.collateral;
+  const fundTotal = input.funding.reduce((s, f) => s + BigInt(f.coin.value), 0n);
+  if (fundTotal < added + DUST_SATS) throw new Error("funding short");
+  const change = fundTotal - added - DUST_SATS;
+  const poolOut = BigInt(input.pool.coin.value) + added;
+
+  const outputs: { script: Uint8Array; amount: bigint }[] = change > DUST_SATS
+    ? [
+        { script: input.pool.script.pkScript, amount: poolOut },
+        { script: input.recipientScript, amount: DUST_SATS },
+        { script: input.changeScript ?? input.recipientScript, amount: change },
+      ]
+    : [
+        { script: input.pool.script.pkScript, amount: poolOut },
+        { script: input.recipientScript, amount: DUST_SATS + change },
+      ];
+
+  const groups = [
+    asset.AssetGroup.create(
+      asset.AssetId.fromString(input.ctrlId),
+      null,
+      [asset.AssetInput.create(0, 1n)],
+      [asset.AssetOutput.create(0, 1n)],
+      [],
+    ),
+    ...[input.longCallId, input.shortCallId, input.longPutId, input.shortPutId].map((legId) =>
+      asset.AssetGroup.create(
+        asset.AssetId.fromString(legId),
+        null,
+        [],
+        [asset.AssetOutput.create(1, input.quantity)],
+        [],
+      ),
+    ),
+  ];
+
+  return build(
+    [
+      {
+        script: input.pool.script,
+        fn: "issue",
+        callArgs: { q: input.quantity },
+        coin: input.pool.coin,
+      },
+      ...input.funding,
+    ],
+    outputs,
+    [asset.Packet.create(groups)],
+    input.checkpoint,
+  );
+}
+
+/**
+ * Build `HashpricePosition.burn(q)`: burns `q` of all 4 legs and returns `q * collateral` sats.
+ */
+export function buildHashpriceBurn(input: {
+  pool: { script: ProgramScript; coin: Coin };
+  ctrlId: string;
+  longCallId: string;
+  shortCallId: string;
+  longPutId: string;
+  shortPutId: string;
+  collateral: bigint;
+  quantity: bigint;
+  tokenSpends: SignedAssetSpend[];
+  recipientScript: Uint8Array;
+  checkpoint: CSVMultisigTapscript.Type;
+}): Built {
+  if (input.quantity <= 0n || input.quantity > POOL_UNITS_MAX) throw new Error("invalid quantity");
+  if (input.tokenSpends.length === 0) throw new Error("token inputs required");
+  const returned = input.quantity * input.collateral;
+  const poolIn = BigInt(input.pool.coin.value);
+  if (poolIn < DUST_SATS + returned) throw new Error("pool pot short");
+  const fundTotal = input.tokenSpends.reduce((s, f) => s + BigInt(f.coin.value), 0n);
+
+  const legIds = [input.longCallId, input.shortCallId, input.longPutId, input.shortPutId];
+  const groups: ReturnType<typeof asset.AssetGroup.create>[] = [
+    asset.AssetGroup.create(
+      asset.AssetId.fromString(input.ctrlId),
+      null,
+      [asset.AssetInput.create(0, 1n)],
+      [asset.AssetOutput.create(0, 1n)],
+      [],
+    ),
+  ];
+
+  for (const legId of legIds) {
+    const found = assetInputsFor(input.tokenSpends, legId, 1);
+    if (found.sum < input.quantity) throw new Error(`insufficient leg tokens for ${legId}`);
+    const keep = found.sum - input.quantity;
+    groups.push(asset.AssetGroup.create(
+      asset.AssetId.fromString(legId),
+      null,
+      found.inputs,
+      keep > 0n ? [asset.AssetOutput.create(1, keep)] : [],
+      [],
+    ));
+  }
+
+  return build(
+    [
+      {
+        script: input.pool.script,
+        fn: "burn",
+        callArgs: { q: input.quantity },
+        coin: input.pool.coin,
+      },
+      ...input.tokenSpends,
+    ],
+    [
+      { script: input.pool.script.pkScript, amount: poolIn - returned },
+      { script: input.recipientScript, amount: fundTotal + returned },
+    ],
+    [asset.Packet.create(groups)],
+    input.checkpoint,
+  );
+}
+
+/**
+ * Build `HashpricePosition.redeem(qLongCall, qShortCall, qLongPut, qShortPut)` against a
+ * settled pool coin carrying `STATE_PACKET (32)`.
+ */
+export function buildHashpriceRedeem(input: {
+  pool: { script: ProgramScript; coin: Coin };
+  collateral: bigint;
+  strike: bigint;
+  settledHashprice: bigint;
+  ctrlId: string;
+  longCallId: string;
+  shortCallId: string;
+  longPutId: string;
+  shortPutId: string;
+  qLongCall: bigint;
+  qShortCall: bigint;
+  qLongPut: bigint;
+  qShortPut: bigint;
+  tokenSpends: SignedAssetSpend[];
+  recipientScript: Uint8Array;
+  checkpoint: CSVMultisigTapscript.Type;
+}): { built: Built; payout: bigint } {
+  const qs = [input.qLongCall, input.qShortCall, input.qLongPut, input.qShortPut];
+  if (qs.some((q) => q < 0n || q > POOL_UNITS_MAX)) throw new Error("invalid leg quantity");
+  if (input.qLongCall + input.qShortCall + input.qLongPut + input.qShortPut <= 0n) throw new Error("empty redeem");
+  if (input.tokenSpends.length === 0) throw new Error("token inputs required");
+
+  const per = hashpriceLegPayoffs({
+    collateral: input.collateral,
+    strike: input.strike,
+    hashprice: input.settledHashprice,
+  });
+  const payout =
+    input.qLongCall * per.longCall +
+    input.qShortCall * per.shortCall +
+    input.qLongPut * per.longPut +
+    input.qShortPut * per.shortPut;
+
+  const poolIn = BigInt(input.pool.coin.value);
+  if (poolIn < DUST_SATS + payout) throw new Error("pool pot short");
+  const fundTotal = input.tokenSpends.reduce((s, f) => s + BigInt(f.coin.value), 0n);
+
+  const pairs: Array<[string, bigint]> = [
+    [input.longCallId, input.qLongCall],
+    [input.shortCallId, input.qShortCall],
+    [input.longPutId, input.qLongPut],
+    [input.shortPutId, input.qShortPut],
+  ];
+
+  const groups: ReturnType<typeof asset.AssetGroup.create>[] = [
+    asset.AssetGroup.create(
+      asset.AssetId.fromString(input.ctrlId),
+      null,
+      [asset.AssetInput.create(0, 1n)],
+      [asset.AssetOutput.create(0, 1n)],
+      [],
+    ),
+  ];
+
+  for (const [legId, burnQty] of pairs) {
+    const found = assetInputsFor(input.tokenSpends, legId, 1);
+    if (found.sum < burnQty) throw new Error(`insufficient leg tokens for ${legId}`);
+    if (found.sum > 0n) {
+      const keep = found.sum - burnQty;
+      groups.push(asset.AssetGroup.create(
+        asset.AssetId.fromString(legId),
+        null,
+        found.inputs,
+        keep > 0n ? [asset.AssetOutput.create(1, keep)] : [],
+        [],
+      ));
+    }
+  }
+
+  const statePacket = new UnknownPacket(POOL_STATE_PACKET_TYPE, num2bin(input.settledHashprice, 8));
+  const built = build(
+    [
+      {
+        script: input.pool.script,
+        fn: "redeem",
+        callArgs: {
+          qLongCall: input.qLongCall,
+          qShortCall: input.qShortCall,
+          qLongPut: input.qLongPut,
+          qShortPut: input.qShortPut,
+        },
         coin: input.pool.coin,
       },
       ...input.tokenSpends,

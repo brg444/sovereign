@@ -7,7 +7,11 @@ import { SingleKey } from "@arkade-os/sdk";
 import { PRICE_MAX } from "../protocol/constants.ts";
 import { centsOf, intentSigned, type DiaIntent } from "../protocol/dia.ts";
 import { btcUsdFixDigest, FIX_DOMAIN, FIX_EXPIRY_LAG, FIX_GRID_S } from "../protocol/fixing.ts";
-import type { NetworkHashprice } from "../protocol/hashprice.ts";
+import {
+  HASHPRICE_MAX,
+  hashpriceAttestationDigest,
+  type NetworkHashprice,
+} from "../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
 import {
   FIXING_GRACE_S,
@@ -47,6 +51,11 @@ export type OracleDeps = {
   pull?: () => Promise<DiaIntent | null>;
   /** Latest Bitcoin network hashprice snapshot, combined with the oracle's DIA spot. */
   pullHashprice?: (spotCents: number | null) => Promise<NetworkHashprice | null>;
+  /** Compute realized BTC hashprice (sats/PH) over `[startBlock, endBlock]` once `currentBlock >= endBlock`. */
+  pullBlockRangeHashprice?: (
+    startBlock: number,
+    endBlock: number,
+  ) => Promise<{ currentBlock: number; hashpriceSats: bigint } | null>;
   /** How often to sample. Unset means the process only records prices it is given. */
   sampleEveryMs?: number;
   /** How often the background finalizer checks for settled close windows. Default 1000ms (0 disables). */
@@ -296,6 +305,62 @@ export async function createOracle(deps: OracleDeps) {
     throw new HttpError(404, "no sample");
   }
 
+  /**
+   * Look up or finalize a BIP340 Schnorr hashprice attestation for `[startBlock, endBlock]`.
+   * Persists atomically under `PRIMARY KEY (start_block, end_block)` so one range never gets two signatures.
+   */
+  async function getHashpriceAttestation(startParam: string | null, endParam: string | null) {
+    if (!deps.oracleKey || !oraclePkHex) throw new HttpError(400, "ORACLE_KEY is required");
+    if (!startParam || !endParam || !/^[0-9]{1,9}$/.test(startParam) || !/^[0-9]{1,9}$/.test(endParam)) {
+      throw new HttpError(400, "startBlock and endBlock required");
+    }
+    const startBlock = Number(startParam);
+    const endBlock = Number(endParam);
+    if (!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || startBlock < 0 || endBlock <= startBlock) {
+      throw new HttpError(400, "block range");
+    }
+    if (endBlock - startBlock > 100_000) throw new HttpError(400, "block range too wide");
+
+    const existing = store.getHashpriceAttestation(startBlock, endBlock);
+    if (existing) {
+      return {
+        startBlock: existing.startBlock,
+        endBlock: existing.endBlock,
+        hashprice: existing.hashprice,
+        oracleSig: existing.oracleSig,
+        oraclePk: oraclePkHex,
+        attestedAt: existing.attestedAt,
+      };
+    }
+
+    if (!deps.pullBlockRangeHashprice) throw new HttpError(404, "disabled");
+    const realized = await deps.pullBlockRangeHashprice(startBlock, endBlock).catch(() => null);
+    if (!realized) throw new HttpError(503, "hashprice unavailable");
+    if (realized.currentBlock < endBlock) {
+      throw new HttpError(425, `block range not yet mined (at ${realized.currentBlock}, need ${endBlock})`);
+    }
+    if (realized.hashpriceSats < 0n || realized.hashpriceSats > HASHPRICE_MAX) {
+      throw new HttpError(503, "hashprice out of range");
+    }
+    const digest = hashpriceAttestationDigest(BigInt(startBlock), BigInt(endBlock), realized.hashpriceSats);
+    const oracleSig = bytesToHex(schnorr.sign(digest, deps.oracleKey));
+    const saved = store.insertHashpriceAttestation({
+      startBlock,
+      endBlock,
+      hashprice: realized.hashpriceSats.toString(),
+      oracleSig,
+      attestedAt: now(),
+    });
+    return {
+      startBlock: saved.startBlock,
+      endBlock: saved.endBlock,
+      hashprice: saved.hashprice,
+      oracleSig: saved.oracleSig,
+      oraclePk: oraclePkHex,
+      attestedAt: saved.attestedAt,
+    };
+  }
+
   finalizeDue();
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -322,6 +387,13 @@ export async function createOracle(deps: OracleDeps) {
           if (err instanceof HttpError) throw err;
           throw new HttpError(503, "hashprice unavailable");
         }
+      }
+      if (req.method === "GET" && url === "/api/hashprice/attestation") {
+        return sendJson(
+          res,
+          200,
+          await getHashpriceAttestation(parsed.searchParams.get("startBlock"), parsed.searchParams.get("endBlock")),
+        );
       }
       if (req.method === "GET" && url === "/api/fixing") return sendJson(res, 200, getFixing(parsed.searchParams.get("expiry")));
       if (req.method === "POST" && url === "/api/intent") {

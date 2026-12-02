@@ -2,6 +2,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 
 import { centsOf, intentSigned } from "../protocol/dia.ts";
 import { btcUsdFixDigest, FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
+import { verifyHashpriceAttestation } from "../protocol/hashprice.ts";
 import { bytesToHex } from "../protocol/hex.ts";
 
 /**
@@ -158,4 +159,55 @@ export async function fetchOracleFixing(
   const fixing = parseOracleFixing(raw, expectedOraclePkHex);
   if (!fixing) return { status: 502, fixing: null, error: "invalid fixing signature" };
   return { status: 200, fixing };
+}
+
+export type HashpriceAttestation = {
+  startBlock: number;
+  endBlock: number;
+  hashprice: bigint;
+  oracleSig: Uint8Array;
+  oraclePk: Uint8Array;
+  oraclePkHex: string;
+};
+
+/** Parse and cryptographically verify a block-range hashprice attestation from `GET /api/hashprice/attestation`. */
+export function parseHashpriceAttestation(body: unknown, expectedOraclePkHex?: string): HashpriceAttestation | null {
+  const root = record(body);
+  if (!root) return null;
+  const startBlock = typeof root.startBlock === "number" && Number.isSafeInteger(root.startBlock) && root.startBlock >= 0 ? root.startBlock : null;
+  const endBlock = typeof root.endBlock === "number" && Number.isSafeInteger(root.endBlock) ? root.endBlock : null;
+  const hashprice = whole(root.hashprice);
+  const oracleSig = hexBytes(root.oracleSig, 64);
+  const oraclePk = hexBytes(root.oraclePk, 32);
+  if (startBlock == null || endBlock == null || endBlock <= startBlock || hashprice == null || !oracleSig || !oraclePk) {
+    return null;
+  }
+  const oraclePkHex = bytesToHex(oraclePk);
+  if (expectedOraclePkHex && oraclePkHex !== expectedOraclePkHex.trim().toLowerCase()) return null;
+  if (!verifyHashpriceAttestation(oraclePk, {
+    startBlock: BigInt(startBlock),
+    endBlock: BigInt(endBlock),
+    hashprice,
+    oracleSig,
+  })) {
+    return null;
+  }
+  return { startBlock, endBlock, hashprice, oracleSig, oraclePk, oraclePkHex };
+}
+
+/** Fetch and verify the oracle's signed hashprice attestation for `[startBlock, endBlock]`. */
+export async function fetchHashpriceAttestation(
+  origin: string,
+  startBlock: number,
+  endBlock: number,
+  expectedOraclePkHex?: string,
+  signal?: AbortSignal,
+): Promise<{ status: number; attestation: HashpriceAttestation | null; error?: string }> {
+  const endpoint = `${origin.replace(/\/+$/, "")}/api/hashprice/attestation?startBlock=${startBlock}&endBlock=${endBlock}`;
+  const res = await fetch(endpoint, { signal });
+  const raw = await res.json().catch(() => null) as { error?: string } | null;
+  if (!res.ok) return { status: res.status, attestation: null, error: raw?.error ?? `oracle hashprice attestation ${res.status}` };
+  const attestation = parseHashpriceAttestation(raw, expectedOraclePkHex);
+  if (!attestation) return { status: 502, attestation: null, error: "invalid hashprice attestation signature" };
+  return { status: 200, attestation };
 }

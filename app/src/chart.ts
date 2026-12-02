@@ -1,5 +1,8 @@
-import type { PoolTokenSide, PoolTradeAction } from "../../protocol/hashprice.ts";
-import { poolTokenPayoffs } from "../../protocol/pool.ts";
+import {
+  hashpriceLegPayoffs,
+  type HashpriceBundleSide,
+  type PoolTradeAction,
+} from "../../protocol/hashprice.ts";
 import { valueAt, type OptionTerms } from "./terms.ts";
 
 // One plot for both products: Bitcoin's price on the date along the x axis, the
@@ -121,63 +124,69 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
 }
 
 export type PoolChartInput = {
-  kind: 2 | 3;
-  token: PoolTokenSide;
+  side: HashpriceBundleSide;
   action: PoolTradeAction;
-  strikeCents: number;
-  limitCents: number;
-  unitCollateral: bigint;
-  minedSatsPerPh: bigint;
+  strikeSats: bigint;
+  collateralSats: bigint;
+  estimatedHashprice: bigint;
   quantity: number;
   unitPriceSats: bigint;
   width: number;
   height: number;
-  spotCents: number;
-  fixCents?: number;
+  settledHashprice?: bigint;
 };
 
+function btcTick(btcVal: number): string {
+  const sign = btcVal < 0 ? "−" : "";
+  const a = Math.abs(btcVal);
+  if (a === 0) return "₿0";
+  if (a >= 10) return `${sign}₿${a.toFixed(1)}`;
+  if (a >= 1) return `${sign}₿${a.toFixed(2).replace(/\.?0+$/, "")}`;
+  if (a >= 0.01) return `${sign}₿${a.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
+  return `${sign}₿${a.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}`;
+}
+
 /**
- * Dollar-value payoff chart for a Hashprice TokenizedPool leg (LONG or SHORT, Buy or Sell).
- * - Protect revenue · LONG (Buy): compares protected vs unprotected USD mining revenue.
- * - All other legs (Buy): compares net dollar P&L of the tokens against not trading ($0).
- * - Sell: compares holding the tokens to settlement against taking today's cash bid.
+ * Bitcoin-denominated payoff chart for Marco's 4-leg `HashpricePosition` bundles:
+ * - X-axis: realized hashprice over the block range (`₿/PH` earned over `[startBlock, endBlock]`).
+ * - Y-axis: Bitcoin (`₿`) outcome.
+ * - Protect revenue (`short` bundle, Buy): compares flat protected mining BTC vs unhedged mining BTC.
+ * - Buy exposure (`long` bundle, Buy): compares net BTC result after cost vs not trading (`₿0`).
+ * - Sell: compares holding the bundle to the end block vs taking today's BTC bid.
  */
 export function poolValueChart(input: PoolChartInput): string {
-  const { kind, token, action, strikeCents, limitCents, unitCollateral, minedSatsPerPh, quantity, unitPriceSats, width, height, spotCents } = input;
-  const x0 = kind === 2
-    ? Math.min(spotCents, limitCents) * 0.72
-    : Math.min(spotCents, strikeCents) * 0.8;
-  const x1 = kind === 2
-    ? Math.max(spotCents, strikeCents) * 1.22
-    : Math.max(spotCents, limitCents) * 1.2;
+  const { side, action, strikeSats, collateralSats, estimatedHashprice, quantity, unitPriceSats, width, height } = input;
+  const colN = Number(collateralSats);
+  const strikeN = Number(strikeSats);
+  const estN = Number(estimatedHashprice);
+  const x0 = 0;
+  const x1 = Math.max(colN * 1.15, estN * 1.1, 1);
 
   const xs = Array.from({ length: SAMPLES + 1 }, (_, i) => x0 + ((x1 - x0) * i) / SAMPLES);
-  for (const knot of [strikeCents, limitCents, spotCents]) if (knot > x0 && knot < x1) xs.push(knot);
+  for (const knot of [strikeN, colN, estN]) if (knot > x0 && knot < x1) xs.push(knot);
   xs.sort((a, b) => a - b);
 
   const qty = BigInt(quantity);
   const costSats = unitPriceSats * qty;
-  const costUsdToday = (Number(costSats) / 1e8) * (spotCents / 100);
-  const minedTotalBtc = (Number(minedSatsPerPh) * quantity) / 1e8;
+  const costBtc = Number(costSats) / 1e8;
 
-  const evalAt = (cents: number): { with: number; without: number } => {
-    const { longPay, shortPay } = poolTokenPayoffs({
-      kind,
-      priceCents: BigInt(Math.max(1, Math.round(cents))),
-      strikeCents: BigInt(strikeCents),
-      limitCents: BigInt(limitCents),
-      unitCollateral,
+  const evalAt = (hpSatsNum: number): { with: number; without: number } => {
+    const h = BigInt(Math.max(0, Math.round(hpSatsNum)));
+    const { longPair, shortPair } = hashpriceLegPayoffs({
+      collateral: collateralSats,
+      strike: strikeSats,
+      hashprice: h,
     });
-    const paySats = qty * (token === "long" ? longPay : shortPay);
-    const payUsd = (Number(paySats) / 1e8) * (cents / 100);
+    const paySats = qty * (side === "long" ? longPair : shortPair);
+    const payBtc = Number(paySats) / 1e8;
     if (action === "sell") {
-      return { with: payUsd, without: costUsdToday };
+      return { with: payBtc, without: costBtc };
     }
-    if (kind === 2 && token === "long") {
-      const revUsd = minedTotalBtc * (cents / 100);
-      return { with: revUsd + payUsd - costUsdToday, without: revUsd };
+    if (side === "short") {
+      const minedBtc = Number(qty * h) / 1e8;
+      return { with: minedBtc + payBtc - costBtc, without: minedBtc };
     }
-    return { with: payUsd - costUsdToday, without: 0 };
+    return { with: payBtc - costBtc, without: 0 };
   };
 
   const points = xs.map((x) => ({ x, ...evalAt(x) }));
@@ -185,58 +194,61 @@ export function poolValueChart(input: PoolChartInput): string {
   const lo = Math.min(...ys);
   const hi = Math.max(...ys);
   const room = Math.max(2, Math.min(5, Math.floor((height - 48) / 30)));
-  let step = niceStep(hi - lo || 1, room);
+  let step = niceStep(hi - lo || 0.001, room);
   while (Math.ceil(hi / step) - Math.floor(lo / step) > room) step *= 2;
   const yMin = Math.floor(lo / step) * step;
   const yMax = Math.ceil(hi / step) * step;
 
-  const left = width < 420 ? 50 : 58;
+  const left = width < 420 ? 54 : 62;
   const right = 14;
   const top = 18;
   const bottom = 30;
-  const X = (cents: number) => +(left + ((cents - x0) / (x1 - x0)) * (width - left - right)).toFixed(1);
+  const X = (sats: number) => +(left + ((sats - x0) / (x1 - x0)) * (width - left - right)).toFixed(1);
   const Y = (v: number) => +(top + ((yMax - v) / (yMax - yMin || 1)) * (height - top - bottom)).toFixed(1);
   const baseY = height - bottom;
   const parts: string[] = [];
 
-  const a = X(Math.max(x0, Math.min(limitCents, strikeCents)));
-  const b = X(Math.min(x1, Math.max(limitCents, strikeCents)));
-  parts.push(`<rect class="band" x="${a}" y="${top}" width="${(b - a).toFixed(1)}" height="${baseY - top}"></rect>`);
+  // Shaded active range from 0 up to the collateral cap.
+  const capX = X(Math.min(x1, colN));
+  parts.push(`<rect class="band" x="${left}" y="${top}" width="${(capX - left).toFixed(1)}" height="${baseY - top}"></rect>`);
 
   for (let v = yMin; v <= yMax + step / 2; v += step) {
-    parts.push(`<line class="grid" x1="${left}" x2="${width - right}" y1="${Y(v)}" y2="${Y(v)}"></line>`);
-    parts.push(`<text class="tick" x="${left - 8}" y="${Y(v) + 4}" text-anchor="end">${k(v)}</text>`);
+    const clean = Math.abs(v) < step * 1e-6 ? 0 : v;
+    parts.push(`<line class="grid" x1="${left}" x2="${width - right}" y1="${Y(clean)}" y2="${Y(clean)}"></line>`);
+    parts.push(`<text class="tick" x="${left - 8}" y="${Y(clean) + 4}" text-anchor="end">${btcTick(clean)}</text>`);
   }
   parts.push(`<line class="axis" x1="${left}" x2="${width - right}" y1="${baseY}" y2="${baseY}"></line>`);
-  parts.push(`<line class="today" x1="${X(spotCents)}" x2="${X(spotCents)}" y1="${top}" y2="${baseY}"></line>`);
-  parts.push(`<text class="todaylabel" x="${X(spotCents)}" y="${top - 6}" text-anchor="middle">Today</text>`);
-  parts.push(`<line class="strike" x1="${X(strikeCents)}" x2="${X(strikeCents)}" y1="${top}" y2="${baseY}"></line>`);
-  parts.push(`<line class="limit" x1="${X(limitCents)}" x2="${X(limitCents)}" y1="${top}" y2="${baseY}"></line>`);
+  const estX = X(Math.min(x1, Math.max(x0, estN)));
+  parts.push(`<line class="today" x1="${estX}" x2="${estX}" y1="${top}" y2="${baseY}"></line>`);
+  parts.push(`<text class="todaylabel" x="${estX}" y="${top - 6}" text-anchor="middle">Est.</text>`);
+  parts.push(`<line class="strike" x1="${X(strikeN)}" x2="${X(strikeN)}" y1="${top}" y2="${baseY}"></line>`);
+  parts.push(`<line class="limit" x1="${capX}" x2="${capX}" y1="${top}" y2="${baseY}"></line>`);
 
   const path = (key: "with" | "without") => points.map((p, i) => `${i ? "L" : "M"}${X(p.x)} ${Y(p[key])}`).join(" ");
   parts.push(`<path class="unprot" d="${path("without")}"></path>`);
   parts.push(`<path class="prot" d="${path("with")}"></path>`);
 
-  if (input.fixCents !== undefined) {
-    const fx = X(Math.min(x1, Math.max(x0, input.fixCents)));
-    const fy = Y(evalAt(input.fixCents).with);
+  if (input.settledHashprice !== undefined) {
+    const sN = Number(input.settledHashprice);
+    const fx = X(Math.min(x1, Math.max(x0, sN)));
+    const fy = Y(evalAt(sN).with);
     parts.push(`<line class="fix" x1="${fx}" x2="${fx}" y1="${fy}" y2="${baseY}"></line>`);
     parts.push(`<circle class="fixdot" cx="${fx}" cy="${fy}" r="6"></circle>`);
-    parts.push(`<text class="fixlabel" x="${fx}" y="${Math.max(12, fy - 14)}" text-anchor="middle">Fixed ${k(input.fixCents / 100)}</text>`);
+    parts.push(`<text class="fixlabel" x="${fx}" y="${Math.max(12, fy - 14)}" text-anchor="middle">Settled ${btcTick(sN / 1e8)}</text>`);
   }
 
-  const labels: Array<{ cents: number; text: string; cls: string }> = [
-    { cents: strikeCents, text: k(strikeCents / 100), cls: "tick t" },
-    { cents: limitCents, text: k(limitCents / 100), cls: "tick t" },
-    { cents: spotCents, text: k(spotCents / 100), cls: "tick" },
+  const labels: Array<{ sats: number; text: string; cls: string }> = [
+    { sats: strikeN, text: btcTick(strikeN / 1e8), cls: "tick t" },
+    { sats: colN, text: btcTick(colN / 1e8), cls: "tick t" },
+    { sats: estN, text: btcTick(estN / 1e8), cls: "tick" },
   ];
   const placed: number[] = [];
   for (const label of labels) {
-    const at = X(label.cents);
-    if (placed.some((p) => Math.abs(p - at) < 48)) continue;
+    const at = X(label.sats);
+    if (placed.some((p) => Math.abs(p - at) < 52)) continue;
     placed.push(at);
     parts.push(`<text class="${label.cls}" x="${at}" y="${baseY + 18}" text-anchor="middle">${label.text}</text>`);
   }
-  const desc = `${kind === 2 ? "Protect revenue" : "Buy exposure"} ${token.toUpperCase()} token payoff by Bitcoin's price`;
+  const desc = `${side === "short" ? "Protect revenue" : "Buy exposure"} Bitcoin payoff by realized block-range hashprice`;
   return `<svg class="ch" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${desc}">${parts.join("")}</svg>`;
 }

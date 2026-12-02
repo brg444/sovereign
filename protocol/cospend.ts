@@ -294,6 +294,63 @@ export function poolSettledPriceCents(tx: Transaction): bigint | null {
 }
 
 /**
+ * Settle Marco's `HashpricePosition`: 1 input (pool), preserving pool script, value,
+ * and control asset at output 0 while attaching the 8-byte LE settled hashprice (sats/PH)
+ * into `STATE_PACKET (32)`.
+ */
+export function buildHashpriceSettle(input: {
+  pool: { script: ProgramScript; coin: Coin };
+  ctrlId: string;
+  hashprice: bigint;
+  oracleSig: Uint8Array;
+  checkpoint: CSVMultisigTapscript.Type;
+}): Built {
+  if (input.hashprice < 0n || input.hashprice > 1_000_000_000_000n) throw new Error("hashprice out of range");
+  if (input.oracleSig.length !== 64) throw new Error("oracle signature");
+  const ctrlAsset = asset.AssetId.fromString(input.ctrlId);
+  const ctrlGroup = asset.AssetGroup.create(
+    ctrlAsset,
+    null,
+    [asset.AssetInput.create(0, 1n)],
+    [asset.AssetOutput.create(0, 1n)],
+    [],
+  );
+  const assetPacket = asset.Packet.create([ctrlGroup]);
+  const statePacket = new UnknownPacket(POOL_STATE_PACKET_TYPE, num2bin(input.hashprice, 8));
+  return build(
+    [{
+      script: input.pool.script,
+      fn: "settle",
+      callArgs: {
+        hashprice: input.hashprice,
+        oracleSig: input.oracleSig,
+      },
+      coin: input.pool.coin,
+    }],
+    [{ script: input.pool.script.pkScript, amount: BigInt(input.pool.coin.value) }],
+    [assetPacket, statePacket],
+    input.checkpoint,
+  );
+}
+
+/**
+ * Extract the 8-byte settled hashprice (sats/PH, including `0n`) from a `HashpricePosition`
+ * transaction's `STATE_PACKET (32)`.
+ */
+export function hashpriceSettledSats(tx: Transaction): bigint | null {
+  try {
+    const packet = Extension.fromTx(tx).getPacketByType(POOL_STATE_PACKET_TYPE);
+    if (!packet) return null;
+    const data = packet.serialize();
+    if (data.length !== 8 || (data[7]! & 0x80) !== 0) return null;
+    const value = bin2num(data);
+    return value >= 0n ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Post-void-window refund outputs matching `OptionVault.refund`:
  * returns `premium` to `holderScript` and `locked - premium` to `writerScript`,
  * making both side 0 (Covered Call) and side 1 (Option Buyer) whole.

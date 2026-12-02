@@ -45,6 +45,16 @@ export type StoredFixing = {
   oracleSig: string;
 };
 
+export type StoredHashpriceAttestation = {
+  startBlock: number;
+  endBlock: number;
+  /** Realized sats earned per 1 PH/s across `[startBlock, endBlock]`. */
+  hashprice: string;
+  /** 64-byte BIP340 Schnorr signature from `oraclePk` over `hashpriceAttestationDigest`. */
+  oracleSig: string;
+  attestedAt: number;
+};
+
 /**
  * The canonical sample for an expiry: the newest print strictly inside `[expiry, expiry + expiryLag]`.
  * Both `OptionVault` and `TokenizedPool` reject any sample outside this window.
@@ -140,6 +150,14 @@ type FixingRow = {
   oracle_sig: string;
 };
 
+type HashpriceAttestationRow = {
+  start_block: number;
+  end_block: number;
+  hashprice: string;
+  oracle_sig: string;
+  attested_at: number;
+};
+
 function rowToSample(row: SampleRow): StoredSample {
   return {
     price: row.price,
@@ -161,6 +179,16 @@ function rowToFixing(row: FixingRow): StoredFixing {
     intentExpiry: row.intent_expiry,
     sig: row.sig,
     oracleSig: row.oracle_sig,
+  };
+}
+
+function rowToHashpriceAttestation(row: HashpriceAttestationRow): StoredHashpriceAttestation {
+  return {
+    startBlock: row.start_block,
+    endBlock: row.end_block,
+    hashprice: row.hashprice,
+    oracleSig: row.oracle_sig,
+    attestedAt: row.attested_at,
   };
 }
 
@@ -186,6 +214,8 @@ export class OracleStore {
   private readonly stmtFixingCount: StatementSync;
   private readonly stmtPruneSamples: StatementSync;
   private readonly stmtPruneFixings: StatementSync;
+  private readonly stmtGetHpAttestation: StatementSync;
+  private readonly stmtInsertHpAttestation: StatementSync;
 
   constructor(file: string) {
     this.file = file;
@@ -216,6 +246,15 @@ export class OracleStore {
         intent_expiry INTEGER NOT NULL,
         sig TEXT NOT NULL,
         oracle_sig TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS hashprice_attestations (
+        start_block INTEGER NOT NULL,
+        end_block INTEGER NOT NULL,
+        hashprice TEXT NOT NULL,
+        oracle_sig TEXT NOT NULL,
+        attested_at INTEGER NOT NULL,
+        PRIMARY KEY (start_block, end_block)
       );
     `);
 
@@ -277,6 +316,15 @@ export class OracleStore {
     this.stmtFixingCount = this.db.prepare(`SELECT COUNT(*) AS count FROM fixings`);
     this.stmtPruneSamples = this.db.prepare(`DELETE FROM samples WHERE time < ?`);
     this.stmtPruneFixings = this.db.prepare(`DELETE FROM fixings WHERE expiry < ?`);
+    this.stmtGetHpAttestation = this.db.prepare(
+      `SELECT start_block, end_block, hashprice, oracle_sig, attested_at
+       FROM hashprice_attestations
+       WHERE start_block = ? AND end_block = ?`,
+    );
+    this.stmtInsertHpAttestation = this.db.prepare(
+      `INSERT OR IGNORE INTO hashprice_attestations (start_block, end_block, hashprice, oracle_sig, attested_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
   }
 
   journalMode(): string {
@@ -373,6 +421,35 @@ export class OracleStore {
   fixingCount(): number {
     const row = this.stmtFixingCount.get() as { count?: number } | undefined;
     return Number(row?.count ?? 0);
+  }
+
+  getHashpriceAttestation(startBlock: number, endBlock: number): StoredHashpriceAttestation | null {
+    const row = this.stmtGetHpAttestation.get(startBlock, endBlock) as unknown as HashpriceAttestationRow | undefined;
+    return row ? rowToHashpriceAttestation(row) : null;
+  }
+
+  /**
+   * Atomically persist a block-range hashprice attestation under `PRIMARY KEY (start_block, end_block)`.
+   * Once signed, an existing attestation is never overwritten (anti-equivocation).
+   */
+  insertHashpriceAttestation(row: StoredHashpriceAttestation): StoredHashpriceAttestation {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.stmtInsertHpAttestation.run(
+        row.startBlock,
+        row.endBlock,
+        row.hashprice,
+        row.oracleSig,
+        row.attestedAt,
+      );
+      const committed = this.getHashpriceAttestation(row.startBlock, row.endBlock);
+      this.db.exec("COMMIT");
+      if (!committed) throw new Error(`failed to persist hashprice attestation ${row.startBlock}..${row.endBlock}`);
+      return committed;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   prune(now: number): void {

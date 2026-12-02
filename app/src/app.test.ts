@@ -16,7 +16,7 @@ import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle
 import { clock } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
 import { NAV_ICON, navHtml, navItems, parseRoute, positionsListHtml } from "./routes.ts";
-import { indicativePoolCatalog, tokenPayoutAt, verifyPoolContract } from "./hashprice.ts";
+import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
 import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
 import { clientAt, clientBitcoinAt, earnTerms, expiryFor, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
@@ -536,14 +536,15 @@ test("route mapping resolves Earn modes, Hashprice modes, and Upside, and the na
   assert.equal(capHtml.includes("#/upside"), false);
 });
 
-test("indicativePoolCatalog builds Protect revenue and Buy exposure pools and token payouts conserve collateral", () => {
-  const cat = indicativePoolCatalog(7_000_000, null, null, NOW);
-  assert.equal(cat.pools.length, 4);
+test("indicativePoolCatalog builds 30d and 90d BTC-denominated HashpricePosition pools and bundle payouts conserve collateral", () => {
+  const cat = indicativePoolCatalog(null, 6_000_000);
+  assert.equal(cat.pools.length, 2);
   for (const pool of cat.pools) {
-    const col = BigInt(pool.unitCollateral);
-    for (const px of [4_000_000, pool.limitCents, (pool.strikeCents + pool.limitCents) / 2, pool.strikeCents, 10_000_000]) {
-      const longPay = tokenPayoutAt(pool, "long", 5, px);
-      const shortPay = tokenPayoutAt(pool, "short", 5, px);
+    const col = BigInt(pool.collateralSats);
+    const strike = BigInt(pool.strikeSats);
+    for (const hp of [0n, strike / 2n, strike, (strike + col) / 2n, col, col + 500_000n]) {
+      const longPay = bundlePayoutAt(pool, "long", 5, hp);
+      const shortPay = bundlePayoutAt(pool, "short", 5, hp);
       assert.equal(longPay + shortPay, 5n * col);
     }
     assert.equal(verifyPoolContract(pool, { serverKey, emulatorKey }).ok, false, "un-deployed preview pool is not verified live");

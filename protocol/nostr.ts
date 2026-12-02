@@ -1,9 +1,14 @@
 import { finalizeEvent, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { getConversationKey, encrypt, decrypt } from "nostr-tools/nip44";
 
-import { POOL_TAG, POSITION_KIND, POSITION_TAG, RFQ_KIND } from "./constants.ts";
+import { HASHPRICE_POOL_TAG, POOL_TAG, POSITION_KIND, POSITION_TAG, RFQ_KIND } from "./constants.ts";
 import { parsePosition, parseWire, type OptionPosition, type Wire } from "./messages.ts";
-import { parsePoolAnnouncement, type PoolAnnouncement } from "./pool.ts";
+import {
+  parseHashpriceAnnouncement,
+  parsePoolAnnouncement,
+  type HashpricePositionAnnouncement,
+  type PoolAnnouncement,
+} from "./pool.ts";
 
 const ARKADE_RELAY = "wss://nostr.arkade.sh";
 
@@ -61,6 +66,8 @@ export type Transport = {
   publishPosition(position: OptionPosition): Promise<void>;
   /** Public, stored record of a deployed TokenizedPool. Settlers and clients discover it here. */
   publishPool(pool: PoolAnnouncement): Promise<void>;
+  /** Public, stored record of a deployed BTC-denominated HashpricePosition. */
+  publishHashpricePool(pool: HashpricePositionAnnouncement): Promise<void>;
   close(): void;
 };
 
@@ -91,6 +98,44 @@ export function readPoolAnnouncement(event: Sealed): PoolAnnouncement | null {
     return null;
   }
   const pool = parsePoolAnnouncement(body);
+  if (!pool) return null;
+  if (pool.desk_pubkey !== event.pubkey) return null;
+  const id = event.tags.find((tag) => tag[0] === "d")?.[1];
+  if (id !== pool.pool_id) return null;
+  return pool;
+}
+
+/** Signed NIP-78 event for a 4-leg BTC-denominated HashpricePosition series. */
+export function hashpricePoolEvent(
+  secretKey: Uint8Array,
+  pool: HashpricePositionAnnouncement,
+  now = Math.floor(Date.now() / 1000),
+): Sealed {
+  return finalizeEvent({
+    kind: POSITION_KIND,
+    created_at: now,
+    tags: [["d", pool.pool_id], ["t", HASHPRICE_POOL_TAG]],
+    content: JSON.stringify(pool),
+  }, secretKey);
+}
+
+/** A verified public HashpricePosition announcement signed by the announcing desk. */
+export function readHashpricePoolAnnouncement(event: Sealed): HashpricePositionAnnouncement | null {
+  if (event.kind !== POSITION_KIND) return null;
+  if (!event.tags.some((tag) => tag[0] === "t" && tag[1] === HASHPRICE_POOL_TAG)) return null;
+  if (!event.tags.some((tag) => tag[0] === "d" && tag[1])) return null;
+  try {
+    if (!verifyEvent(event)) return null;
+  } catch {
+    return null;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(event.content);
+  } catch {
+    return null;
+  }
+  const pool = parseHashpriceAnnouncement(body);
   if (!pool) return null;
   if (pool.desk_pubkey !== event.pubkey) return null;
   const id = event.tags.find((tag) => tag[0] === "d")?.[1];
@@ -278,6 +323,7 @@ export function connectTransport(opts: {
     publish: (recipientPubkey, payload) => sub.send(seal(opts.secretKey, recipientPubkey, payload)),
     publishPosition: (position) => sub.send(positionEvent(opts.secretKey, position)),
     publishPool: (pool) => sub.send(poolEvent(opts.secretKey, pool)),
+    publishHashpricePool: (pool) => sub.send(hashpricePoolEvent(opts.secretKey, pool)),
     close: () => sub.close(),
   };
 }
@@ -420,6 +466,25 @@ export function watchPools(opts: {
     { kinds: [POSITION_KIND], "#t": [POOL_TAG] },
     (event) => {
       const pool = readPoolAnnouncement(event);
+      if (pool) opts.onPool(pool);
+    },
+  );
+  return { close: () => sub.close() };
+}
+
+/**
+ * Stored 4-leg HashpricePosition announcements on nostr.arkade.sh.
+ */
+export function watchHashpricePools(opts: {
+  relays: string[];
+  onPool: (pool: HashpricePositionAnnouncement) => void;
+}): { close(): void } {
+  const sub = subscribeRelay(
+    quoteRelay(opts.relays),
+    "hashprice-pools",
+    { kinds: [POSITION_KIND], "#t": [HASHPRICE_POOL_TAG] },
+    (event) => {
+      const pool = readHashpricePoolAnnouncement(event);
       if (pool) opts.onPool(pool);
     },
   );

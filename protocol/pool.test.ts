@@ -4,17 +4,23 @@ import test from "node:test";
 import { CSVMultisigTapscript, DefaultVtxo, Extension, Transaction } from "@arkade-os/sdk";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 
-import { DUST_SATS, EXIT, TOKENIZED_POOL_PROGRAM_ID } from "./constants.ts";
-import { bindTokenizedPool } from "./contracts.ts";
-import { poolSettledPriceCents } from "./cospend.ts";
+import { DUST_SATS, EXIT, HASHPRICE_POSITION_PROGRAM_ID, TOKENIZED_POOL_PROGRAM_ID } from "./constants.ts";
+import { bindHashpricePosition, bindTokenizedPool } from "./contracts.ts";
+import { buildHashpriceSettle, hashpriceSettledSats, poolSettledPriceCents } from "./cospend.ts";
+import { hashpriceAttestationDigest, hashpriceLegPayoffs } from "./hashprice.ts";
 import { bytesToHex } from "./hex.ts";
-import { nostrPubkey, poolEvent, readPoolAnnouncement } from "./nostr.ts";
+import { hashpricePoolEvent, nostrPubkey, poolEvent, readHashpricePoolAnnouncement, readPoolAnnouncement } from "./nostr.ts";
 import {
+  buildHashpriceBurn,
+  buildHashpriceIssue,
+  buildHashpriceRedeem,
   buildPoolBurn,
   buildPoolIssue,
   buildPoolRedeem,
+  parseHashpriceAnnouncement,
   parsePoolAnnouncement,
   poolTokenPayoffs,
+  type HashpricePositionAnnouncement,
   type PoolAnnouncement,
 } from "./pool.ts";
 
@@ -185,4 +191,182 @@ test("buildPoolIssue, buildPoolBurn, and buildPoolRedeem build valid TokenizedPo
   // Forged event signed by another key is rejected
   const forged = poolEvent(priv(99), ann, 1_795_000_000);
   assert.equal(readPoolAnnouncement(forged), null);
+});
+
+test("HashpricePosition builders issue, burn, settle, redeem all 4 legs and round-trip NIP-78 announcements", () => {
+  const oraclePriv = priv(41);
+  const oraclePk = pubX(41);
+  const pulseKey = pubX(42);
+  const deskPriv = priv(43);
+  const deskPk = pubX(43);
+  const serverKey = pubX(44);
+  const emulatorKey = pubCompressed(45);
+
+  const ctrlId = `${"11".repeat(32)}0000`;
+  const longCallId = `${"22".repeat(32)}0000`;
+  const shortCallId = `${"33".repeat(32)}0000`;
+  const longPutId = `${"44".repeat(32)}0000`;
+  const shortPutId = `${"55".repeat(32)}0000`;
+  const startBlock = 978_480n;
+  const endBlock = 982_800n;
+  const collateral = 2_340_000n;
+  const strike = 1_110_000n;
+
+  const bound = bindHashpricePosition({
+    startBlock,
+    endBlock,
+    collateral,
+    strike,
+    oraclePk,
+    pulseKey,
+    ctrlId,
+    longCallId,
+    shortCallId,
+    longPutId,
+    shortPutId,
+    serverKey,
+    emulatorKey,
+  });
+
+  const deskVtxo = new DefaultVtxo.Script({
+    pubKey: deskPk,
+    serverPubKey: serverKey,
+    csvTimelock: { type: "seconds", value: EXIT },
+  });
+  const checkpoint = CSVMultisigTapscript.encode({
+    pubkeys: [serverKey],
+    timelock: { type: "seconds", value: EXIT },
+  });
+  const prevTx = new Transaction().toBytes();
+
+  // 1. Issue q = 3 PH/s
+  const issued = buildHashpriceIssue({
+    pool: { script: bound.poolScript, coin: { txid: "aa".repeat(32), vout: 0, value: DUST_SATS, prevTx } },
+    ctrlId,
+    longCallId,
+    shortCallId,
+    longPutId,
+    shortPutId,
+    collateral,
+    quantity: 3n,
+    funding: [{
+      coin: { txid: "bb".repeat(32), vout: 0, value: 10_000_000n, prevTx },
+      tapLeafScript: deskVtxo.forfeit(),
+      tapTree: deskVtxo.encode(),
+    }],
+    recipientScript: deskVtxo.pkScript,
+    checkpoint,
+  });
+  assert.equal(issued.arkTx.getOutput(0)?.amount, DUST_SATS + 3n * collateral);
+  assert.equal(Extension.fromTx(issued.arkTx).getAssetPacket()?.groups.length, 5);
+
+  // 2. Burn q = 1 PH/s across all 4 legs
+  const burned = buildHashpriceBurn({
+    pool: { script: bound.poolScript, coin: { txid: "cc".repeat(32), vout: 0, value: DUST_SATS + 3n * collateral, prevTx } },
+    ctrlId,
+    longCallId,
+    shortCallId,
+    longPutId,
+    shortPutId,
+    collateral,
+    quantity: 1n,
+    tokenSpends: [{
+      coin: { txid: "dd".repeat(32), vout: 1, value: DUST_SATS, prevTx },
+      tapLeafScript: deskVtxo.forfeit(),
+      tapTree: deskVtxo.encode(),
+      assets: [
+        { assetId: longCallId, amount: 3n },
+        { assetId: shortCallId, amount: 3n },
+        { assetId: longPutId, amount: 3n },
+        { assetId: shortPutId, amount: 3n },
+      ],
+    }],
+    recipientScript: deskVtxo.pkScript,
+    checkpoint,
+  });
+  assert.equal(burned.arkTx.getOutput(0)?.amount, DUST_SATS + 2n * collateral);
+  assert.equal(burned.arkTx.getOutput(1)?.amount, DUST_SATS + collateral);
+
+  // 3. Settle at hashprice = 900,000 sats/PH (difficulty up) AND verify zero hashprice parsing too
+  const settledHp = 900_000n;
+  const oracleSig = schnorr.sign(hashpriceAttestationDigest(startBlock, endBlock, settledHp), oraclePriv);
+  const settled = buildHashpriceSettle({
+    pool: { script: bound.poolScript, coin: { txid: "ee".repeat(32), vout: 0, value: DUST_SATS + 2n * collateral, prevTx } },
+    ctrlId,
+    hashprice: settledHp,
+    oracleSig,
+    checkpoint,
+  });
+  assert.equal(hashpriceSettledSats(settled.arkTx), settledHp);
+
+  const zeroSig = schnorr.sign(hashpriceAttestationDigest(startBlock, endBlock, 0n), oraclePriv);
+  const settledZero = buildHashpriceSettle({
+    pool: { script: bound.poolScript, coin: { txid: "ee".repeat(32), vout: 0, value: DUST_SATS + 2n * collateral, prevTx } },
+    ctrlId,
+    hashprice: 0n,
+    oracleSig: zeroSig,
+    checkpoint,
+  });
+  assert.equal(hashpriceSettledSats(settledZero.arkTx), 0n);
+
+  // 4. Redeem short bundle (2 shortCall + 2 longPut) at 900,000 sats/PH -> pays 2 * (1,230,000 + 210,000) = 2,880,000 sats
+  const per = hashpriceLegPayoffs({ collateral, strike, hashprice: settledHp });
+  const { built: redeemed, payout } = buildHashpriceRedeem({
+    pool: { script: bound.poolScript, coin: { txid: "ff".repeat(32), vout: 0, value: DUST_SATS + 2n * collateral, prevTx } },
+    collateral,
+    strike,
+    settledHashprice: settledHp,
+    ctrlId,
+    longCallId,
+    shortCallId,
+    longPutId,
+    shortPutId,
+    qLongCall: 0n,
+    qShortCall: 2n,
+    qLongPut: 2n,
+    qShortPut: 0n,
+    tokenSpends: [{
+      coin: { txid: "12".repeat(32), vout: 1, value: DUST_SATS, prevTx },
+      tapLeafScript: deskVtxo.forfeit(),
+      tapTree: deskVtxo.encode(),
+      assets: [
+        { assetId: shortCallId, amount: 2n },
+        { assetId: longPutId, amount: 2n },
+      ],
+    }],
+    recipientScript: deskVtxo.pkScript,
+    checkpoint,
+  });
+  assert.equal(payout, 2n * per.shortPair);
+  assert.equal(payout, 2_880_000n);
+  assert.equal(hashpriceSettledSats(redeemed.arkTx), settledHp);
+
+  // 5. NIP-78 HashpricePositionAnnouncement round-trip
+  const ann: HashpricePositionAnnouncement = {
+    v: 1,
+    type: "hashprice_position",
+    program_id: HASHPRICE_POSITION_PROGRAM_ID,
+    pool_id: `hp-30d-${startBlock}-${endBlock}`,
+    days: 30,
+    start_block: Number(startBlock),
+    end_block: Number(endBlock),
+    collateral: collateral.toString(),
+    strike: strike.toString(),
+    operator_exit_delay: Number(EXIT),
+    oracle_pubkey: bytesToHex(oraclePk),
+    pulse_key: bytesToHex(pulseKey),
+    ctrl_id: ctrlId,
+    long_call_id: longCallId,
+    short_call_id: shortCallId,
+    long_put_id: longPutId,
+    short_put_id: shortPutId,
+    pool_address: bound.poolAddress,
+    genesis_txid: "99".repeat(32),
+    sats_per_ph_day: 43_711,
+    desk_pubkey: nostrPubkey(deskPriv),
+  };
+  assert.deepEqual(parseHashpriceAnnouncement(ann), ann);
+  const ev = hashpricePoolEvent(deskPriv, ann, 1_795_000_000);
+  assert.deepEqual(readHashpricePoolAnnouncement(ev), ann);
+  assert.equal(readHashpricePoolAnnouncement(hashpricePoolEvent(priv(98), ann, 1_795_000_000)), null);
 });

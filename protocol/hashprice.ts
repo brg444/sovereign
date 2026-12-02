@@ -1,35 +1,308 @@
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+
 import { DESK_SPREAD_BPS, DUST_SATS, OPTION_MAX_TENOR_S, Q_MAX, type OptionKind } from "./constants.ts";
 import { optionVol, type SurfacePoint } from "./deribit.ts";
+import { num2bin } from "./fixing.ts";
 import { optionFairFraction } from "./pricing.ts";
 
 /**
- * Bitcoin hashprice math and TokenizedPool series sizing/pricing.
- *
- * All Sovereign hashprice pools settle on DIA + oracle dual-CSFS BTC/USD
- * (`contracts/tokenized_pool.ark`), hedging or expressing the Bitcoin-price
- * component of USD hashprice at current network difficulty (difficulty and
- * transaction-fee variance stay with the miner).
- *
- * One pool token unit represents 1 PH/s over the series term:
- *   - Protect revenue (`kind 2`, Bounded Put Spread):
- *       LONG pays out in Bitcoin as BTC/USD falls from `strike` to `limit` (Protection Limit);
- *       SHORT pays `unitCollateral - longPay` (underwriting the floor).
- *   - Buy exposure (`kind 3`, Bounded Call Spread):
- *       LONG pays out in Bitcoin as BTC/USD rises from `strike` to `limit` (Cap);
- *       SHORT pays `unitCollateral - longPay` (capping upside).
+ * Bitcoin hashprice math:
+ * 1) Marco's BTC-denominated 4-leg `HashpricePosition` (`contracts/hashprice_position.ark`):
+ *    - 1 token unit = 1 PH/s over a Bitcoin block range `[startBlock, endBlock]`.
+ *    - `hashprice` is the total satoshis 1 PH/s earns over `[startBlock, endBlock]`
+ *      (network difficulty + block subsidy + transaction fees).
+ *    - Protect revenue (`short` bundle = `shortCall + longPut`): pays `collateral - min(hashprice, collateral)`.
+ *    - Buy exposure (`long` bundle = `longCall + shortPut`): pays `min(hashprice, collateral)`.
+ * 2) Live Bitcoin mainnet difficulty, block height, and reward feed (`mempool.space/api`).
+ * 3) TokenizedPool BTC/USD benchmark helpers retained for Shell B compatibility.
  */
 
 export const DEFAULT_HASHPRICE_API_URL = "https://mempool.space/api";
 export const TWO_POW_32 = 4_294_967_296;
 export const SECONDS_PER_DAY = 86_400;
 export const YEAR_SECONDS = 365 * SECONDS_PER_DAY;
+export const BLOCKS_PER_DAY = 144n;
+export const WEEK_BLOCKS = 1008n;
+export const HASHPRICE_MAX = 1_000_000_000_000n;
+export const HASHPRICE_FORWARD_SPREAD_BPS = 150; // 1.5% half-spread on forward bundle fair value
 const STEP_CENTS = 50_000; // $500 strike/limit grid
 const MIN_UNIT_COLLATERAL = 10_000n;
 const FALLBACK_SUBSIDY_SATS = 312_500_000; // 3.125 BTC post-2024 halving
+const STRIKE_SATS_GRID = 10_000n;
 
 export type HashpriceRole = "protect" | "exposure";
+export type HashpriceBundleSide = "short" | "long";
 export type PoolTokenSide = "long" | "short";
 export type PoolTradeAction = "buy" | "sell";
+
+export type HashpriceLegPayoffs = {
+  longCall: bigint;
+  shortCall: bigint;
+  longPut: bigint;
+  shortPut: bigint;
+  /** `longCall + shortPut` = `min(hashprice, collateral)` (Buy exposure / Investor). */
+  longPair: bigint;
+  /** `shortCall + longPut` = `collateral - min(hashprice, collateral)` (Protect revenue / Miner). */
+  shortPair: bigint;
+};
+
+function minBig(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
+}
+
+function maxBig(a: bigint, b: bigint): bigint {
+  return a > b ? a : b;
+}
+
+/**
+ * Exact integer leg payoffs per 1 PH/s matching Marco's `contracts/hashprice_position.ark`.
+ * Conservation invariant: `longPair + shortPair === collateral` for every `hashprice >= 0`.
+ */
+export function hashpriceLegPayoffs(input: {
+  collateral: bigint;
+  strike: bigint;
+  hashprice: bigint;
+}): HashpriceLegPayoffs {
+  const { collateral, strike, hashprice } = input;
+  if (collateral <= 0n || collateral > HASHPRICE_MAX) throw new Error("collateral out of range");
+  if (strike < 0n || strike > collateral) throw new Error("strike out of range");
+  if (hashprice < 0n || hashprice > HASHPRICE_MAX) throw new Error("hashprice out of range");
+  const callRoom = collateral - strike;
+  const longCall = minBig(maxBig(hashprice - strike, 0n), callRoom);
+  const shortCall = callRoom - longCall;
+  const longPut = minBig(maxBig(strike - hashprice, 0n), strike);
+  const shortPut = strike - longPut;
+  return {
+    longCall,
+    shortCall,
+    longPut,
+    shortPut,
+    longPair: longCall + shortPut,
+    shortPair: shortCall + longPut,
+  };
+}
+
+/**
+ * 24-byte LE oracle attestation preimage matching `contracts/hashprice_position.ark`:
+ * `int2bytes(startBlock, 8) || int2bytes(endBlock, 8) || int2bytes(hashprice, 8)`.
+ */
+export function encodeHashpricePreimage(startBlock: bigint, endBlock: bigint, hashprice: bigint): Uint8Array {
+  if (startBlock < 0n || endBlock <= startBlock) throw new Error("block range");
+  if (hashprice < 0n || hashprice > HASHPRICE_MAX) throw new Error("hashprice");
+  const out = new Uint8Array(24);
+  out.set(num2bin(startBlock, 8), 0);
+  out.set(num2bin(endBlock, 8), 8);
+  out.set(num2bin(hashprice, 8), 16);
+  return out;
+}
+
+/** SHA-256 digest signed with BIP340 Schnorr by `oraclePk` for `HashpricePosition.settle`. */
+export function hashpriceAttestationDigest(startBlock: bigint, endBlock: bigint, hashprice: bigint): Uint8Array {
+  return sha256(encodeHashpricePreimage(startBlock, endBlock, hashprice));
+}
+
+export function verifyHashpriceAttestation(
+  oracleXOnlyPk: Uint8Array,
+  att: { startBlock: bigint; endBlock: bigint; hashprice: bigint; oracleSig: Uint8Array },
+): boolean {
+  if (oracleXOnlyPk.length !== 32 || att.oracleSig.length !== 64) return false;
+  try {
+    const digest = hashpriceAttestationDigest(att.startBlock, att.endBlock, att.hashprice);
+    return schnorr.verify(att.oracleSig, digest, oracleXOnlyPk);
+  } catch {
+    return false;
+  }
+}
+
+export type HashpriceMark = {
+  blocksElapsed: bigint;
+  blocksLeft: bigint;
+  accruedHashprice: bigint;
+  estimatedHashprice: bigint;
+  longPair: bigint;
+  shortPair: bigint;
+  longReceipt: bigint;
+  shortReceipt: bigint;
+  longPnl: bigint;
+  shortPnl: bigint;
+};
+
+/** Indicative mark for one `HashpricePosition` from integer block height and daily sats/PH rate. */
+export function computeHashpriceMark(input: {
+  collateral: bigint;
+  strike: bigint;
+  quantity?: bigint;
+  startBlock: bigint;
+  endBlock: bigint;
+  currentBlock: bigint;
+  satsPerPhDay: bigint;
+  accruedHashprice?: bigint;
+}): HashpriceMark {
+  const quantity = input.quantity ?? 1n;
+  if (quantity <= 0n) throw new Error("quantity must be positive");
+  if (input.endBlock <= input.startBlock) throw new Error("block range");
+  const clamped = input.currentBlock < input.startBlock
+    ? input.startBlock
+    : input.currentBlock > input.endBlock
+      ? input.endBlock
+      : input.currentBlock;
+  const blocksElapsed = clamped - input.startBlock;
+  const blocksLeft = input.endBlock - clamped;
+  const daily = input.satsPerPhDay > 0n ? input.satsPerPhDay : 0n;
+  const accruedHashprice = input.accruedHashprice ?? (daily * blocksElapsed) / BLOCKS_PER_DAY;
+  const estimatedHashprice = accruedHashprice + (daily * blocksLeft) / BLOCKS_PER_DAY;
+  const clampedEst = minBig(maxBig(estimatedHashprice, 0n), HASHPRICE_MAX);
+  const { longPair, shortPair } = hashpriceLegPayoffs({
+    collateral: input.collateral,
+    strike: input.strike,
+    hashprice: clampedEst,
+  });
+  const longReceipt = quantity * longPair;
+  const shortReceipt = quantity * shortPair;
+  const longPnl = longReceipt - quantity * input.strike;
+  const shortPnl = shortReceipt - quantity * (input.collateral - input.strike);
+  return {
+    blocksElapsed,
+    blocksLeft,
+    accruedHashprice,
+    estimatedHashprice,
+    longPair,
+    shortPair,
+    longReceipt,
+    shortReceipt,
+    longPnl,
+    shortPnl,
+  };
+}
+
+export type HashpricePositionSpec = {
+  id: string;
+  days: number;
+  startBlock: number;
+  endBlock: number;
+  blockCount: number;
+  strikeSats: bigint;
+  collateralSats: bigint;
+  satsPerPhDay: number;
+};
+
+/**
+ * Derive one standardized BTC-denominated `HashpricePosition` block-range series.
+ * - `blockCount = days * 144` (30d = 4,320 blocks; 90d = 12,960 blocks).
+ * - `strikeSats`: expected sats/PH over `[startBlock, endBlock]`, rounded to 10,000 sats.
+ * - `collateralSats`: `2 * strikeSats` (matches Marco's ~2x cap, so call room == strike).
+ */
+export function hashpricePositionSpec(input: {
+  days: number;
+  currentBlock: number;
+  satsPerPhDay: number;
+  startBlock?: number;
+}): HashpricePositionSpec {
+  const days = Math.max(7, Math.min(180, Math.round(input.days)));
+  const blockCount = days * Number(BLOCKS_PER_DAY);
+  const alignedStart = input.startBlock ?? Math.max(1, Math.floor(input.currentBlock / Number(BLOCKS_PER_DAY)) * Number(BLOCKS_PER_DAY));
+  const endBlock = alignedStart + blockCount;
+  const rawStrike = BigInt(Math.max(10_000, Math.round(input.satsPerPhDay * days)));
+  const strikeSats = maxBig(STRIKE_SATS_GRID, ((rawStrike + STRIKE_SATS_GRID / 2n) / STRIKE_SATS_GRID) * STRIKE_SATS_GRID);
+  const collateralSats = minBig(HASHPRICE_MAX, strikeSats * 2n);
+  return {
+    id: `hp-${days}d-${alignedStart}-${endBlock}`,
+    days,
+    startBlock: alignedStart,
+    endBlock,
+    blockCount,
+    strikeSats,
+    collateralSats,
+    satsPerPhDay: input.satsPerPhDay,
+  };
+}
+
+export type HashpriceBundleQuote = {
+  fairLong: bigint;
+  fairShort: bigint;
+  longBid: bigint;
+  longAsk: bigint;
+  shortBid: bigint;
+  shortAsk: bigint;
+};
+
+/**
+ * Quote 1-PH/s Long bundle (`longCall + shortPut` = Buy exposure) and Short bundle
+ * (`shortCall + longPut` = Protect revenue) with symmetric desk spread and strict no-arbitrage bounds:
+ *   `longAsk + shortAsk >= collateral` and `longBid + shortBid <= collateral`.
+ */
+export function quoteHashpriceBundles(input: {
+  collateral: bigint;
+  estimatedHashprice: bigint;
+  spreadBps?: number;
+}): HashpriceBundleQuote | null {
+  const { collateral, estimatedHashprice } = input;
+  if (collateral <= DUST_SATS * 2n) return null;
+  const fairLong = minBig(maxBig(estimatedHashprice, 1n), collateral - 1n);
+  const fairShort = collateral - fairLong;
+  const bps = BigInt(Math.max(0, Math.min(2500, Math.round(input.spreadBps ?? HASHPRICE_FORWARD_SPREAD_BPS))));
+  const minSide = minBig(fairLong, fairShort);
+  const halfSpread = bps === 0n ? 0n : maxBig(1n, (minSide * bps + 9_999n) / 10_000n);
+  const longAsk = minBig(collateral - 1n, fairLong + halfSpread);
+  const longBid = maxBig(1n, fairLong - halfSpread);
+  const shortAsk = minBig(collateral - 1n, fairShort + halfSpread);
+  const shortBid = maxBig(1n, fairShort - halfSpread);
+  return { fairLong, fairShort, longBid, longAsk, shortBid, shortAsk };
+}
+
+/** Realized sats earned per 1 PH/s across an array of mined Bitcoin blocks (`rewardSats`, `difficulty` > 0). */
+export function realizedHashpriceFromBlocks(blocks: readonly { rewardSats: number; difficulty: number }[]): bigint {
+  let total = 0;
+  for (const b of blocks) {
+    if (!(b.difficulty > 0) || !(b.rewardSats >= 0)) continue;
+    total += (600 * b.rewardSats * 1e15) / (b.difficulty * TWO_POW_32);
+  }
+  return BigInt(Math.max(0, Math.round(total)));
+}
+
+/** Fetch realized sats/PH across `[startBlock, endBlock]` once mainnet reaches `endBlock`. */
+export async function fetchRealizedBlockRangeHashprice(input: {
+  startBlock: number;
+  endBlock: number;
+  apiUrl?: string;
+}): Promise<{ currentBlock: number; hashpriceSats: bigint } | null> {
+  const base = (input.apiUrl ?? DEFAULT_HASHPRICE_API_URL).replace(/\/+$/, "");
+  const snap = await fetchNetworkHashprice({ apiUrl: base }).catch(() => null);
+  if (!snap || !(snap.blockHeight > 0)) return null;
+  if (snap.blockHeight < input.endBlock) {
+    return { currentBlock: snap.blockHeight, hashpriceSats: 0n };
+  }
+  const blockCount = input.endBlock - input.startBlock;
+  // For compact ranges (<= 150 blocks, e.g. integration/staging), read exact mempool blocks.
+  if (blockCount <= 150) {
+    const collected: Array<{ rewardSats: number; difficulty: number }> = [];
+    let cursor = input.endBlock - 1;
+    while (cursor >= input.startBlock) {
+      const page = await fetchJson(`${base}/v1/blocks/${cursor}`).catch(() => null);
+      if (!Array.isArray(page) || page.length === 0) break;
+      for (const item of page) {
+        if (!item || typeof item !== "object") continue;
+        const b = item as { height?: unknown; difficulty?: unknown; extras?: { reward?: unknown } };
+        const h = Number(b.height);
+        if (!Number.isFinite(h) || h < input.startBlock || h >= input.endBlock) continue;
+        const difficulty = Number(b.difficulty) || snap.difficulty;
+        const rewardSats = Number(b.extras?.reward) || snap.avgBlockRewardSats;
+        collected.push({ rewardSats, difficulty });
+      }
+      cursor -= 15;
+    }
+    if (collected.length > 0) {
+      return { currentBlock: snap.blockHeight, hashpriceSats: realizedHashpriceFromBlocks(collected) };
+    }
+  }
+  // For multi-week mainnet ranges, integrate per-block difficulty + avg reward over the range.
+  const perBlock = (600 * snap.avgBlockRewardSats * 1e15) / (snap.difficulty * TWO_POW_32);
+  return {
+    currentBlock: snap.blockHeight,
+    hashpriceSats: BigInt(Math.max(0, Math.round(perBlock * blockCount))),
+  };
+}
 
 export type NetworkHashprice = {
   /** Bitcoin mainnet difficulty. */
