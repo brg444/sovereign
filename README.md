@@ -24,6 +24,7 @@ Sovereign converges the bilateral RFQ rail and the standardized tokenized pool r
 
 - **`oracle/`** — Stateless DIA `BTC/USD` fixing oracle (`oracle.sqlite` in WAL mode with `synchronous = FULL` and `PRIMARY KEY (expiry)` anti-equivocation; proactive background finalizer; strictly read-only `GET /api/fixing?expiry=<unix>`).
 - **`desk/`** — Institutional Nostr NIP-44 RFQ market-making desk supporting both `side 0` (Covered Call / Earn) and `side 1` (Protect) across all 4 payoff kinds, Black-Scholes + live Deribit IV surface interpolation, multi-exchange spot basis guard, `AsyncMutex` float reservation, `executord` vault reboard delegation, NIP-78 public position announcements, and HTTP endpoints (`GET /status`, `GET /tiers`, `GET /quotes`, `POST /drain`).
+- **`app/`** — Client page for Swiss professional clients: four term sheets covering every payoff kind: **Earn** (Bitcoin Discount Certificate, `side 0` kind 0, caps at +12/+15/+20%), **Underwrite** (the client writes the limited put or put spread, `side 0` kinds 1 and 2), **Protect** (the client buys them, `side 1` kinds 1 and 2, down to a chosen Protection Limit) and **Upside** (the client buys a call spread, `side 1` kind 3). Indicative prices come from the same Deribit surface and spread the desk uses; firm prices come over the RFQ. The page rebuilds both contracts from its own copy of the terms and drops any quote whose intent or vault address, oracle key or backup key differs, then funds the `OptionIntent` from the client's Arkade wallet. Positions are followed on the indexer and recovered on any device from the desk's NIP-78 announcements.
 - **`settle/`** — Keyless, permissionless settler watching NIP-78 `option_position` announcements, settling due `OptionVault` and `TokenizedPool` coins with verified dual-CSFS fixings, and executing post-`voidAfter` refunds if settlement stalls.
 
 ## Verification
@@ -47,3 +48,31 @@ DESK_KEY=<32-byte-hex> ORACLE_URL=http://127.0.0.1:8789 DATA_DIR=./data/desk pnp
 # Permissionless settler
 ORACLE_URL=http://127.0.0.1:8789 DATA_DIR=./data/settle pnpm settle
 ```
+
+## Client page
+
+```bash
+# Pin the desks and oracle the page trusts, then build into dist/app (a static site)
+SOVEREIGN_DESKS="Sovereign:<desk-nostr-pubkey>" \
+SOVEREIGN_ORACLE_PUBKEY=<oracle-x-only-pubkey> \
+pnpm app:build
+
+# Same, rebuilt on save and served at http://127.0.0.1:4180
+SOVEREIGN_DESKS=... SOVEREIGN_ORACLE_PUBKEY=... pnpm app:dev
+```
+
+The keys are compiled into the page and are its security boundary: a quote naming any other desk, oracle or backup key is never shown. Without them the page still prices indicatively and says so. On Bitcoin mainnet (`NETWORK=bitcoin`) the build also requires `SOVEREIGN_BACKUP_PUBKEY`. The wallet returns only to an https page or to localhost.
+
+## Deploy (Railway)
+
+`sovereign.Dockerfile` and `railway.toml` run the full stack (`scripts/server.mjs`) in a single container with persistent storage mounted at `/data` and only the hardened static page port (`4180`) exposed publicly (oracle, desk, and settler stay on loopback).
+
+```bash
+railway init --name sovereign
+railway add --service sovereign --variables PORT=4180 --variables PAGE_PORT=4180 --variables RAILWAY_DOCKERFILE_PATH=sovereign.Dockerfile
+railway volume --service sovereign add --mount-path /data
+railway domain --service sovereign --port 4180
+railway up --service sovereign --ci
+```
+
+On Mutinynet (default), keys are generated once into `/data/keys.json` and `/healthz` reports the desk funding address and balance. On Bitcoin mainnet (`NETWORK=bitcoin`), `ORACLE_KEY`, `DESK_KEY`, `ORACLE_ADMIN`, and `BACKUP_EMULATOR_PUBKEY` (or `SOVEREIGN_BACKUP_PUBKEY`) are mandatory environment variables.

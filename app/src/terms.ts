@@ -1,0 +1,214 @@
+import { DESK_SPREAD_BPS, OPTION_MAX_TENOR_S, type OptionKind, type OptionSide } from "../../protocol/constants.ts";
+import { deribitOptionQuote, type SurfacePoint } from "../../protocol/deribit.ts";
+import { holderPayoff, settlementOutputs } from "../../protocol/payoff.ts";
+
+/**
+ * The two client products, as the contract sees them.
+ *
+ * Earn is the Bitcoin Discount Certificate: the client writes a covered call
+ * (side 0, kind 0), locks Bitcoin and is paid the premium today. Above the cap
+ * the client receives the cap's dollar value in Bitcoin instead of the full amount.
+ *
+ * Protect buys a put from the desk (side 1). Protection starts at the strike
+ * and stops at the Protection Limit. At half the strike that is the limited
+ * inverse put (kind 1), which pays the exact dollar fall per Bitcoin protected;
+ * higher limits use the put spread (kind 2), which pays in a straight line, in
+ * Bitcoin, from nothing at the strike to the full amount locked at the limit.
+ *
+ * Underwrite writes the put instead (side 0, kind 1 or 2): the client locks
+ * Bitcoin and is paid today, and the desk takes Bitcoin from the vault as the
+ * price falls below the strike, all of it at half the strike (kind 1) or at the
+ * chosen limit (kind 2). Above the strike all the Bitcoin comes back.
+ *
+ * Upside buys a call spread from the desk (side 1, kind 3): it pays in a
+ * straight line, in Bitcoin, from nothing at the strike to the full amount
+ * locked at the cap, and holds that amount above it.
+ */
+
+export const AMOUNTS: bigint[] = [1_000_000n, 10_000_000n, 50_000_000n, 100_000_000n];
+export const TENORS = [7, 30, 90];
+/** Cap above today's price, as in the desk's flagship tiers (protocol/pricing.ts coveredCallTiers). */
+export const CAPS = [12, 15, 20];
+/** Where protection starts, below today's price. */
+export const STRIKES = [0, 5, 10];
+/** Where protection stops, below the strike. 50 is the limited put's own limit. */
+export const LIMITS = [20, 30, 50];
+/** Where Underwrite starts losing, below today's price. */
+export const UW_STRIKES = [5, 10, 15];
+/** Where Upside starts paying, above today's price. */
+export const UP_STRIKES = [0, 5, 10];
+/** Where Upside stops growing, above its strike. */
+export const UP_CAPS = [20, 30, 50];
+
+const DAY = 86_400;
+/** Strikes and limits sit on $500, like the desk's tiers. */
+const STEP_CENTS = 50_000;
+
+export type OptionTerms = {
+  side: OptionSide;
+  kind: OptionKind;
+  strike: number;
+  /** The value the contract carries: 0 for kinds 0 and 1, the Protection Limit for kind 2, the cap for kind 3. */
+  limit: number;
+  /** Where a put or spread's payout stops growing, for display: half the strike for kind 1, else the limit; 0 for kind 0. */
+  floor: number;
+  /** Sats locked in the vault: the client's Bitcoin for Earn, the desk's for Protect. */
+  collateral: bigint;
+  /** The client's Bitcoin the terms are about. */
+  notional: bigint;
+  expiry: number;
+};
+
+export function roundStrike(cents: number): number {
+  return Math.max(STEP_CENTS, Math.round(cents / STEP_CENTS) * STEP_CENTS);
+}
+
+/**
+ * Deribit lists Bitcoin options for Fridays at 08:00 UTC, so the page offers
+ * the Friday closest to the chosen term, never sooner than two days away.
+ * The result sits on the desk's 300-second expiry grid.
+ */
+export function expiryFor(days: number, now: number): number {
+  const target = now + days * DAY;
+  const d = new Date(target * 1000);
+  const base = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 8) / 1000;
+  const dow = new Date(base * 1000).getUTCDay();
+  let friday = base + ((5 - dow + 7) % 7) * DAY;
+  if (friday - target > 3.5 * DAY) friday -= 7 * DAY;
+  while (friday < now + 2 * DAY) friday += 7 * DAY;
+  while (friday > now + OPTION_MAX_TENOR_S) friday -= 7 * DAY;
+  return friday;
+}
+
+export function earnTerms(input: { collateral: bigint; days: number; capPct: number; spotCents: number; now: number }): OptionTerms {
+  const strike = roundStrike(input.spotCents * (1 + input.capPct / 100));
+  return {
+    side: 0,
+    kind: 0,
+    strike,
+    limit: 0,
+    floor: 0,
+    collateral: input.collateral,
+    notional: input.collateral,
+    expiry: expiryFor(input.days, input.now),
+  };
+}
+
+export function protectTerms(input: {
+  notional: bigint;
+  days: number;
+  strikePct: number;
+  limitPct: number;
+  spotCents: number;
+  now: number;
+}): OptionTerms {
+  const strike = roundStrike(input.spotCents * (1 - input.strikePct / 100));
+  const expiry = expiryFor(input.days, input.now);
+  if (input.limitPct >= 50) {
+    return { side: 1, kind: 1, strike, limit: 0, floor: Math.round(strike / 2), collateral: input.notional, notional: input.notional, expiry };
+  }
+  const limit = Math.min(strike - STEP_CENTS, roundStrike(strike * (1 - input.limitPct / 100)));
+  // Sized so the payout at the limit is worth the dollar fall on the Bitcoin protected.
+  const num = input.notional * BigInt(strike - limit);
+  const collateral = (num + BigInt(limit) - 1n) / BigInt(limit);
+  return { side: 1, kind: 2, strike, limit, floor: limit, collateral, notional: input.notional, expiry };
+}
+
+export function upsideTerms(input: {
+  notional: bigint;
+  days: number;
+  strikePct: number;
+  capPct: number;
+  spotCents: number;
+  now: number;
+}): OptionTerms {
+  const strike = roundStrike(input.spotCents * (1 + input.strikePct / 100));
+  const limit = Math.max(strike + STEP_CENTS, roundStrike(strike * (1 + input.capPct / 100)));
+  // Sized so the payout at the cap is worth the dollar rise on the Bitcoin chosen.
+  const num = input.notional * BigInt(limit - strike);
+  const collateral = (num + BigInt(limit) - 1n) / BigInt(limit);
+  return { side: 1, kind: 3, strike, limit, floor: limit, collateral, notional: input.notional, expiry: expiryFor(input.days, input.now) };
+}
+
+export function underwriteTerms(input: {
+  collateral: bigint;
+  days: number;
+  strikePct: number;
+  limitPct: number;
+  spotCents: number;
+  now: number;
+}): OptionTerms {
+  const strike = roundStrike(input.spotCents * (1 - input.strikePct / 100));
+  const expiry = expiryFor(input.days, input.now);
+  if (input.limitPct >= 50) {
+    return { side: 0, kind: 1, strike, limit: 0, floor: Math.round(strike / 2), collateral: input.collateral, notional: input.collateral, expiry };
+  }
+  const limit = Math.min(strike - STEP_CENTS, roundStrike(strike * (1 - input.limitPct / 100)));
+  return { side: 0, kind: 2, strike, limit, floor: limit, collateral: input.collateral, notional: input.collateral, expiry };
+}
+
+/** The desk's price before it is asked: the same Deribit surface and spread the desk uses. */
+export function indicativePremium(
+  terms: OptionTerms,
+  spotCents: number,
+  points: SurfacePoint[],
+  now: number,
+  spreadBps = DESK_SPREAD_BPS,
+): { premium: bigint; vol: number } | null {
+  const quoted = deribitOptionQuote({
+    kind: terms.kind,
+    side: terms.side,
+    collateral: terms.collateral,
+    strikeCents: terms.strike,
+    limitCents: terms.limit,
+    expiry: terms.expiry,
+    now,
+    spotCents,
+    points,
+    spreadBps,
+  });
+  return quoted ? { premium: quoted.premiumSats, vol: quoted.vol } : null;
+}
+
+/** The vault's payout to the option holder at a fixing. */
+export function holderAt(terms: OptionTerms, priceCents: number): bigint {
+  const price = BigInt(Math.max(1, Math.round(priceCents)));
+  return holderPayoff({ kind: terms.kind, price, strike: BigInt(terms.strike), limit: BigInt(terms.limit), collateral: terms.collateral });
+}
+
+/** Sats the vault pays the client at a fixing, folded for dust the way OptionVault.settle folds it. */
+export function clientAt(terms: OptionTerms, priceCents: number): bigint {
+  const split = settlementOutputs(holderAt(terms, priceCents), terms.collateral);
+  return terms.side === 0 ? split.writer : split.holder;
+}
+
+/**
+ * The client's Bitcoin at expiry, with the premium counted: Earn keeps what the
+ * vault returns plus the premium it was paid; Protect keeps its own Bitcoin plus
+ * the payout, less the premium it paid; Upside nets the payout against the premium.
+ */
+export function clientBitcoinAt(terms: OptionTerms, premium: bigint, priceCents: number): bigint {
+  const fromVault = clientAt(terms, priceCents);
+  if (terms.side === 0) return fromVault + premium;
+  if (terms.kind === 3) return fromVault - premium;
+  return terms.notional + fromVault - premium;
+}
+
+/**
+ * Dollar value at expiry of the client's position, and of not trading. Upside
+ * is a result against nothing, so its comparison line is zero.
+ */
+export function valueAt(terms: OptionTerms, premium: bigint, priceCents: number): { with: number; without: number } {
+  const dollars = priceCents / 100;
+  return {
+    with: (Number(clientBitcoinAt(terms, premium, priceCents)) / 1e8) * dollars,
+    without: terms.kind === 3 ? 0 : (Number(terms.notional) / 1e8) * dollars,
+  };
+}
+
+/** Premium as a share of the client's Bitcoin, for the term and a year. */
+export function premiumRate(terms: OptionTerms, premium: bigint, now: number): { term: number; year: number; days: number } {
+  const share = (Number(premium) / Number(terms.notional)) * 100;
+  const days = Math.max(1, Math.round((terms.expiry - now) / DAY));
+  return { term: share, year: share * (365 / days), days };
+}
