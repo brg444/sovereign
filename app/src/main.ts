@@ -821,7 +821,7 @@ function howView(): string {
     <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn and Underwrite return your Bitcoin less the premium you already received, and Protect and Upside return your premium.</p></section>
     <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
   </div>
-  <p class="how-note">Offered only to professional clients within Sovereign’s Swiss perimeter. Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
+  <p class="how-note">Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
 </section>`;
 }
 
