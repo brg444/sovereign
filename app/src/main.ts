@@ -1376,32 +1376,78 @@ function chartHeight(host: HTMLElement, W: number): number {
     const level = main ? main.offsetHeight - rest : 260;
     const onScreen = vh - bar - 24 - rest;
     // Level with the term sheet and its scenarios, never past the screen, never a sliver.
-    return Math.round(Math.max(vh < 760 ? 90 : 120, Math.min(level, onScreen, W * 0.9)));
+    return Math.round(Math.max(vh < 760 ? 90 : 120, Math.min(level, onScreen, W * 1.1)));
   }
   if (W < 520) return Math.round(Math.max(150, Math.min(W * 0.55, vh * 0.28)));
   return Math.round(Math.max(170, Math.min(W * 0.36, vh * 0.3, 260)));
 }
 
 /**
- * On desktop the term sheets must fit the screen. After layout, if the page
- * still runs past the bottom, secondary lines give way one step at a time:
- * first the row that repeats the premium and the first row's description,
- * then the dollar values under the scenarios and the chart's legend.
+ * On desktop the term sheet fills the screen without running past it. It
+ * starts with every line shown; while the page is too tall, lines give way
+ * one at a time (the lede first, since the title's helper repeats it, then
+ * the row notes from the bottom up), then the rows close up, then the tight
+ * levels. Whatever height
+ * is left over goes back into the rows as air, so a tall window gets a
+ * roomier sheet and a taller chart rather than an empty band at the bottom.
  */
 function fitTermSheet(): void {
   const main = document.getElementById("main");
-  if (!main || !document.querySelector(".ts-col") || !matchMedia("(min-width: 1101px)").matches) return;
-  main.classList.remove("tight-1", "tight-2");
+  if (!main || !document.querySelector(".ts-col") || !matchMedia("(min-width: 1101px)").matches) {
+    main?.classList.remove("fitting", "snug", "tight-1", "tight-2");
+    main?.style.removeProperty("--air");
+    for (const el of main?.querySelectorAll(".gone") ?? []) el.classList.remove("gone");
+    drawChartsOnce();
+    return;
+  }
+  main.classList.remove("tight-1", "tight-2", "snug");
+  main.classList.add("fitting");
+  main.style.removeProperty("--air");
+  for (const el of main.querySelectorAll(".gone")) el.classList.remove("gone");
+  const fits = () => document.documentElement.scrollHeight <= window.innerHeight;
   drawChartsOnce();
-  for (const level of ["tight-1", "tight-2"]) {
-    if (document.documentElement.scrollHeight <= window.innerHeight) return;
-    main.classList.add(level);
+  const [lede, ...notes] = main.querySelectorAll<HTMLElement>(".home-head .lede, .ts-row:not(.first) p.ts-d");
+  const lines = [lede, ...notes.reverse()].filter(Boolean);
+  const steps: Array<() => void> = [
+    ...lines.map((el) => () => el.classList.add("gone")),
+    () => main.classList.add("snug"),
+    () => main.classList.add("tight-1"),
+    () => main.classList.add("tight-2"),
+  ];
+  for (const step of steps) {
+    if (fits()) break;
+    step();
     drawChartsOnce();
   }
+  if (!fits()) return;
+  // A late step can free more than it needed to: bring lines back, the most useful first.
+  for (const el of lines.filter((l) => l.classList.contains("gone")).reverse()) {
+    el.classList.remove("gone");
+    drawChartsOnce();
+    if (!fits()) {
+      el.classList.add("gone");
+      drawChartsOnce();
+    }
+  }
+  // Leftover height goes back into the rows, as long as the chart can stay level with them.
+  const col = main.querySelector<HTMLElement>(".ts-col");
+  const side = main.querySelector<HTMLElement>(".split-side.fit");
+  if (!col || !side) return;
+  const gap = () => col.getBoundingClientRect().bottom - side.getBoundingClientRect().bottom;
+  const gap0 = Math.max(2, gap());
+  const rows = main.querySelectorAll(".ts-row").length;
+  const spare = window.innerHeight - col.getBoundingClientRect().bottom - Math.max(16, parseFloat(getComputedStyle(main).paddingBottom));
+  for (let air = Math.min(14, Math.floor(spare / (2 * rows))); air > 0; air -= 1) {
+    main.style.setProperty("--air", `${air}px`);
+    drawChartsOnce();
+    if (fits() && gap() <= gap0) return;
+  }
+  main.style.removeProperty("--air");
+  drawChartsOnce();
 }
 
 function drawCharts(): void {
-  if (document.querySelector(".ts-col") && matchMedia("(min-width: 1101px)").matches) fitTermSheet();
+  if (document.querySelector(".ts-col")) fitTermSheet();
   else drawChartsOnce();
 }
 

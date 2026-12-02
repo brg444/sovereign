@@ -490,9 +490,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .ts-keep b { color: var(--term); font-weight: 600; }
 /* short laptop screens keep the price line, the callout and the legend;
    the term sheet's descriptions give way instead */
-@media (min-width: 701px) and (max-height: 940px) {
-  .ts-row:not(.first) .ts-d { display: none; }
-}
 @media (min-width: 701px) and (max-height: 820px) {
   .split-side.fit > .sub { font-size: 13.5px; margin-top: 2px; }
   .split-side.fit .legend { margin-top: 4px; font-size: 12px; }
@@ -585,7 +582,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .hero { font-size: 30px; }
   .split-side.fit .label { font-size: 15px; }
   .split-side.fit .btn.wide { height: 46px; margin-top: 12px; }
-  .ts-row { padding-top: 7px; padding-bottom: 7px; }
 }
 @media (max-width: 700px) {
   .sc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -617,6 +613,15 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .tight-1 .ts-row.dup, .tight-1 .ts-row.first .ts-d { display: none; }
 .tight-2 .sc-v span, .tight-2 .split-side.fit .legend, .tight-2 .sc-row .ts-k small { display: none; }
 .tight-2 .ts-row { padding-top: 5px; padding-bottom: 5px; }
+/* fitTermSheet() shows every line first and removes them one at a time,
+   so on a fitted desktop page the height rules above don't apply */
+.fitting .home-head .lede { display: block; }
+.fitting .gone { display: none !important; }
+.fitting { --pad: clamp(9px, 1.6vh, 17px); --scpad: clamp(6px, 1vh, 9px); }
+.fitting.snug { --pad: 7px; --scpad: 6px; }
+.fitting .ts-row { padding-top: calc(var(--pad) + var(--air, 0px)); padding-bottom: calc(var(--pad) + var(--air, 0px)); }
+.fitting .sc { padding-top: calc(var(--scpad) + var(--air, 0px) / 2); padding-bottom: calc(var(--scpad) + var(--air, 0px) / 2); }
+.fitting.tight-2 .ts-row { padding-top: 5px; padding-bottom: 5px; }
 .tight-2 .split-side.fit .ts-keep { margin-top: 4px; }
 .how-roles .card { transition: box-shadow 400ms ease; }
 .how-roles .card.lit { box-shadow: inset 0 0 0 1.5px var(--term); }
