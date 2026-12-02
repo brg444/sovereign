@@ -54,10 +54,35 @@ export function limitedPutFairFractionBtc(spot: number, strike: number, years: n
 }
 
 /**
- * Fair value fraction (of collateral) for linear bounded spreads (kinds 2 and 3)
- * under Black-Scholes USD measure:
- *   kind 2 (Put Spread K -> F):  (Put(K) - Put(F)) / (K - F)
- *   kind 3 (Call Spread K -> C): (Call(K) - Call(C)) / (C - K)
+ * BTC-measure expectations (`r = 0`, where numeraire change `dQ_BTC/dQ_USD = S_T/S_0`
+ * gives `S_T = S_0 * exp(+0.5 * s^2 + s * W)` with `s = vol * sqrt(years)`):
+ *   E^{Q_BTC}[max(K - S_T, 0)] = K * N(-d1) - S_0 * exp(s^2) * N(-(d1 + s))
+ *   E^{Q_BTC}[max(S_T - K, 0)] = S_0 * exp(s^2) * N(d1 + s) - K * N(d1)
+ */
+function putExpectationQbtc(spot: number, strike: number, years: number, vol: number): number {
+  if (!(spot > 0) || !(strike > 0)) return 0;
+  if (years <= 0 || vol <= 0) return Math.max(0, strike - spot);
+  const s = vol * Math.sqrt(years);
+  const d1 = (Math.log(spot / strike) + 0.5 * s * s) / s;
+  const fwd = spot * Math.exp(s * s);
+  return Math.max(0, strike * normCdf(-d1) - fwd * normCdf(-(d1 + s)));
+}
+
+function callExpectationQbtc(spot: number, strike: number, years: number, vol: number): number {
+  if (!(spot > 0) || !(strike > 0)) return 0;
+  if (years <= 0 || vol <= 0) return Math.max(0, spot - strike);
+  const s = vol * Math.sqrt(years);
+  const d1 = (Math.log(spot / strike) + 0.5 * s * s) / s;
+  const fwd = spot * Math.exp(s * s);
+  return Math.max(0, fwd * normCdf(d1 + s) - strike * normCdf(d1));
+}
+
+/**
+ * Exact BTC-measure fair value fraction (of `collateral` BTC) for linear-in-BTC
+ * bounded spreads (`contracts/payoffs.ark` kinds 2 and 3):
+ *   V_BTC / C = E^{Q_USD}[ (S_T / S_0) * f(S_T) ] = E^{Q_BTC}[ f(S_T) ]
+ *   kind 2 (Put Spread K -> L):  (P_QBTC(K) - P_QBTC(L)) / (K - L)
+ *   kind 3 (Call Spread K -> C): (C_QBTC(K) - C_QBTC(C)) / (C - K)
  */
 export function linearSpreadFairFraction(
   kind: 2 | 3,
@@ -70,13 +95,13 @@ export function linearSpreadFairFraction(
   if (!(spot > 0) || !(strike > 0) || !(limit > 0)) return 0;
   if (kind === 2) {
     if (limit >= strike) return 0;
-    const pK = putFairFractionBtc(spot, strike, years, vol) * spot;
-    const pF = putFairFractionBtc(spot, limit, years, vol) * spot;
-    return Math.max(0, Math.min(1, (pK - pF) / (strike - limit)));
+    const pK = putExpectationQbtc(spot, strike, years, vol);
+    const pL = putExpectationQbtc(spot, limit, years, vol);
+    return Math.max(0, Math.min(1, (pK - pL) / (strike - limit)));
   }
   if (limit <= strike) return 0;
-  const cK = callFairFractionBtc(spot, strike, years, vol) * spot;
-  const cC = callFairFractionBtc(spot, limit, years, vol) * spot;
+  const cK = callExpectationQbtc(spot, strike, years, vol);
+  const cC = callExpectationQbtc(spot, limit, years, vol);
   return Math.max(0, Math.min(1, (cK - cC) / (limit - strike)));
 }
 

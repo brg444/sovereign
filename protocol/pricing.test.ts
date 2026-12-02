@@ -39,7 +39,7 @@ test("put-call parity holds in BTC terms and limited put sits strictly below unl
   assert.ok(limitedPut > 0 && limitedPut <= put, "limited put must be <= unlimited put");
 });
 
-test("bounded spreads obey [0, 1] monotonicity", () => {
+test("bounded spreads obey [0, 1] monotonicity and match Q_BTC numerical integration", () => {
   const spot = 10_000_000;
   const years = 90 / 365;
   const vol = 0.55;
@@ -47,6 +47,60 @@ test("bounded spreads obey [0, 1] monotonicity", () => {
   assert.ok(putSpread > 0.1 && putSpread < 0.7, `unexpected 95%/75% put spread fraction: ${putSpread}`);
   const callSpread = linearSpreadFairFraction(3, spot, 10_500_000, 12_500_000, years, vol);
   assert.ok(callSpread > 0.1 && callSpread < 0.7, `unexpected call spread fraction: ${callSpread}`);
+
+  // Direct numerical quadrature of E^{Q_USD}[(S_T / S_0) * holderPayoff(S_T) / C].
+  function integrateQbtc(
+    kind: 2 | 3,
+    s0: number,
+    k: number,
+    lim: number,
+    t: number,
+    sigma: number,
+  ): number {
+    const steps = 4000;
+    const zMin = -8;
+    const zMax = 8;
+    const dz = (zMax - zMin) / steps;
+    const sd = sigma * Math.sqrt(t);
+    const drift = -0.5 * sd * sd;
+    let sum = 0;
+    for (let i = 0; i < steps; i++) {
+      const z = zMin + (i + 0.5) * dz;
+      const pdf = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+      const st = s0 * Math.exp(drift + sd * z);
+      const frac = kind === 2
+        ? Math.max(0, Math.min(1, (k - st) / (k - lim)))
+        : Math.max(0, Math.min(1, (st - k) / (lim - k)));
+      sum += pdf * (st / s0) * frac * dz;
+    }
+    return sum;
+  }
+
+  for (const [kind, s0, k, lim, t, sigma] of [
+    [2, 6_000_000, 6_000_000, 4_800_000, 9 / 365, 0.5] as const,
+    [2, 6_200_000, 6_000_000, 4_800_000, 30 / 365, 0.5] as const,
+    [2, 9_500_000, 9_000_000, 6_300_000, 30 / 365, 0.5] as const,
+    [3, 9_500_000, 10_000_000, 13_000_000, 30 / 365, 0.5] as const,
+    [3, 10_000_000, 10_500_000, 12_500_000, 90 / 365, 0.55] as const,
+  ]) {
+    const closed = linearSpreadFairFraction(kind, s0, k, lim, t, sigma);
+    const numeric = integrateQbtc(kind, s0, k, lim, t, sigma);
+    assert.ok(
+      Math.abs(closed - numeric) < 1e-5,
+      `kind ${kind} closed=${closed} vs numeric=${numeric}`,
+    );
+  }
+
+  // Put spread in BTC is strictly cheaper than its USD-measure fraction; call spread is strictly higher.
+  const putUsd = (putFairFractionBtc(6_200_000, 6_000_000, 30 / 365, 0.5) * 6_200_000
+    - putFairFractionBtc(6_200_000, 4_800_000, 30 / 365, 0.5) * 6_200_000) / 1_200_000;
+  const putBtc = linearSpreadFairFraction(2, 6_200_000, 6_000_000, 4_800_000, 30 / 365, 0.5);
+  assert.ok(putBtc < putUsd * 0.9, `expected BTC put spread well below USD fraction: ${putBtc} vs ${putUsd}`);
+
+  const callUsd = (callFairFractionBtc(9_500_000, 10_000_000, 30 / 365, 0.5) * 9_500_000
+    - callFairFractionBtc(9_500_000, 13_000_000, 30 / 365, 0.5) * 9_500_000) / 3_000_000;
+  const callBtc = linearSpreadFairFraction(3, 9_500_000, 10_000_000, 13_000_000, 30 / 365, 0.5);
+  assert.ok(callBtc > callUsd * 1.1, `expected BTC call spread well above USD fraction: ${callBtc} vs ${callUsd}`);
 });
 
 test("quoteOptionPremium applies spread symmetrically for side 0 (write) and side 1 (buy)", () => {

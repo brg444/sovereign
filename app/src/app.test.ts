@@ -19,7 +19,18 @@ import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, parseRoute, 
 import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
 import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
 import type { SurfacePoint } from "../../protocol/deribit.ts";
-import { dealView, flowTerms, saidHtml, startView, stepView, yieldRange, type Ctx, type Deal, type Picks } from "./staged.ts";
+import {
+  dealView,
+  flowTerms,
+  protectCostRange,
+  saidHtml,
+  startView,
+  stepView,
+  yieldRange,
+  type Ctx,
+  type Deal,
+  type Picks,
+} from "./staged.ts";
 import { apy, chanceBeyond, clientAt, clientBitcoinAt, earnTerms, expiryFor, indicativePremium, premiumRate, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
 
@@ -713,14 +724,30 @@ test("each staged step asks one question, prices every choice, and holds the per
   assert.equal(held.includes('href="#/earn/capped/deal"'), false);
   assert.ok(stepView("cap", "date", capped, ctx, "Too small to quote.").includes('href="#/earn/capped/cap"'));
 
+  const protectDate = stepView("protect", "date", protect, ctx, "");
+  assert.equal((protectDate.match(/from \$/g) ?? []).length, 3, "Protect date step shows minimum cost bounds");
+  assert.equal(protectDate.includes("about $"), false, "Protect date step does not show premature single estimates");
+  const protectStart = stepView("protect", "start", protect, ctx, "");
+  assert.equal((protectStart.match(/from \$/g) ?? []).length, 3, "Protect start step shows minimum cost bounds");
+  const pRangeAll = protectCostRange(protect, ctx)!;
+  const pRangeStart = protectCostRange(protect, ctx, 5)!;
+  assert.ok(pRangeAll.loSats <= pRangeStart.loSats && pRangeStart.loSats < pRangeStart.hiSats);
+
+  const carryStart = stepView("carry", "start", downside, ctx, "");
+  assert.equal((carryStart.match(/up to \d+(\.\d)?% APY/g) ?? []).length, 3, "Downside start step shows APY upper bounds");
+  const cRangeAll = yieldRange("carry", downside, ctx)!;
+  const cRangeStart = yieldRange("carry", downside, ctx, 10)!;
+  assert.ok(cRangeAll.hi >= cRangeStart.hi && cRangeStart.hi > cRangeStart.lo);
+
   const stop = stepView("protect", "stop", protect, ctx, "");
-  assert.ok(stop.includes("How far down should it keep paying?") && stop.includes("pays up to"));
+  assert.ok(stop.includes("How far down should the payout grow?") && stop.includes("caps at"));
+  assert.ok(stop.includes("full Bitcoin payout"));
   assert.ok(stop.includes("once, today"));
   assert.ok(stepView("protect", "amount", protect, ctx, "").includes("Protect the dollar value of your Bitcoin"));
   assert.ok(stepView("carry", "stop", downside, ctx, "").includes("At what price is all of it lost?"));
 
   // The copy rules: the price falls, not Bitcoin; no venue or product names that the site keeps out.
-  const all = [start, amount, cap, stop, stepView("carry", "start", downside, ctx, ""), stepView("protect", "date", protect, ctx, ""), stepView("cap", "date", capped, ctx, "")].join("\n");
+  const all = [start, amount, cap, stop, protectStart, carryStart, protectDate, stepView("cap", "date", capped, ctx, "")].join("\n");
   for (const banned of ["Arkade", "Switzerland", "Discount Certificate", "bitcoin", "\u2014"]) assert.equal(all.includes(banned), false, banned);
   assert.equal(/Bitcoin (falls|has fallen|ends)/.test(all), false);
 });

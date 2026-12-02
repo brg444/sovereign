@@ -66,7 +66,7 @@ const TITLE: Record<Flow, string> = {
 const LABEL: Record<Flow, Partial<Record<Step, string>>> = {
   cap: { amount: "Amount", date: "Date", cap: "Cap", deal: "Your deal" },
   carry: { amount: "Amount", date: "Date", start: "Where losses start", stop: "Where all is lost", deal: "Your deal" },
-  protect: { amount: "Amount", date: "Date", start: "Where it starts", stop: "Where it stops", deal: "Your deal" },
+  protect: { amount: "Amount", date: "Date", start: "Where it starts", stop: "Where payout caps", deal: "Your deal" },
 };
 
 export const CHEV_R = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
@@ -103,18 +103,46 @@ function daysOf(expiry: number, now: number): number {
   return Math.max(1, Math.round((expiry - now) / DAY));
 }
 
-/** The lowest and highest yield a flow pays across its first price choice, for the picked amount and term. */
-export function yieldRange(flow: "cap" | "carry", p: Picks, ctx: Ctx): { lo: number; hi: number; loSats: bigint; hiSats: bigint } | null {
+/** The lowest and highest rate a flow pays across its remaining price choices, for the picked amount and term. */
+export function yieldRange(
+  flow: "cap" | "carry",
+  p: Picks,
+  ctx: Ctx,
+  fixedNear?: number,
+): { lo: number; hi: number; loSats: bigint; hiSats: bigint } | null {
   const found: Array<{ apy: number; sats: bigint }> = [];
-  for (const near of flow === "cap" ? CAPS : UW_STRIKES) {
-    const q = quote(flow, { ...p, near }, ctx);
-    if (q && q.premium !== null) found.push({ apy: premiumRate(q.terms, q.premium, ctx.now).apy, sats: q.premium });
+  const nears = fixedNear !== undefined ? [fixedNear] : flow === "cap" ? CAPS : UW_STRIKES;
+  const fars = flow === "cap" ? [0] : LIMITS;
+  for (const near of nears) {
+    for (const far of fars) {
+      const q = quote(flow, { ...p, near, far }, ctx);
+      if (q && q.premium !== null) found.push({ apy: premiumRate(q.terms, q.premium, ctx.now).apy, sats: q.premium });
+    }
   }
   if (!found.length) return null;
   found.sort((a, b) => a.apy - b.apy);
   const lo = found[0]!;
   const hi = found[found.length - 1]!;
   return { lo: lo.apy, hi: hi.apy, loSats: lo.sats, hiSats: hi.sats };
+}
+
+/** The lowest and highest cost Protect charges across its remaining price choices, for the picked amount and term. */
+export function protectCostRange(
+  p: Picks,
+  ctx: Ctx,
+  fixedNear?: number,
+): { loSats: bigint; hiSats: bigint } | null {
+  const found: bigint[] = [];
+  const nears = fixedNear !== undefined ? [fixedNear] : STRIKES;
+  for (const near of nears) {
+    for (const far of LIMITS) {
+      const q = quote("protect", { ...p, near, far }, ctx);
+      if (q && q.premium !== null) found.push(q.premium);
+    }
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return { loSats: found[0]!, hiSats: found[found.length - 1]! };
 }
 
 function apyRangeText(r: { lo: number; hi: number }): string {
@@ -267,8 +295,8 @@ function dateBody(flow: Flow, p: Picks, ctx: Ctx): Body {
     const expiry = expiryFor(days, ctx.now);
     let lead = "—";
     if (flow === "protect") {
-      const q = quote(flow, { ...p, days }, ctx);
-      if (q && q.premium !== null && ctx.spot !== null) lead = `about ${dollars(q.premium, ctx.spot)}`;
+      const r = protectCostRange({ ...p, days }, ctx);
+      if (r && ctx.spot !== null) lead = `from ${dollars(r.loSats, ctx.spot)}`;
     } else {
       const r = yieldRange(flow, { ...p, days }, ctx);
       if (r) lead = `up to ${apyText(r.hi)} APY`;
@@ -284,8 +312,8 @@ function dateBody(flow: Flow, p: Picks, ctx: Ctx): Body {
     sub: "",
     controls: optsHtml("Term", opts) + note,
     caption: flow === "protect"
-      ? `These costs assume protection that starts ${p.near === 0 ? "at today’s price" : `${p.near}% below today’s price`}, which you set in the next step.`
-      : "",
+      ? "Minimum cost across the price ranges you can pick in the next two steps."
+      : `Exact rate depends on the ${flow === "cap" ? "cap you pick next" : "price range you pick in the next two steps"}.`,
     line: "",
   };
 }
@@ -337,20 +365,23 @@ function capBody(p: Picks, ctx: Ctx): Body {
 function carryStartBody(p: Picks, ctx: Ctx): Body {
   const opts: Opt[] = UW_STRIKES.map((strike) => {
     const q = quote("carry", { ...p, near: strike }, ctx);
+    const r = yieldRange("carry", p, ctx, strike);
+    const paid = r && ctx.spot !== null ? `up to ${dollars(r.hiSats, ctx.spot)} today` : "";
+    const chance = q ? chanceText(q.terms.strike, false, q.terms.expiry, ctx) : "";
     return {
       act: ACT.carry.near,
       v: strike,
       on: strike === p.near,
       main: q ? price(q.terms.strike) : `−${strike}%`,
       sub: `${strike}% below today`,
-      lead: yieldLead(q, ctx),
-      tail: paidTail(q, q ? chanceText(q.terms.strike, false, q.terms.expiry, ctx) : "", ctx),
+      lead: r ? `up to ${apyText(r.hi)} APY` : "—",
+      tail: [paid, chance].filter(Boolean).join(`<i class="st-sep"> · </i>`),
       mono: true,
     };
   });
   return {
     ask: "Below what price would you start losing Bitcoin?",
-    sub: `${todayLine(ctx)}A price closer to today’s pays more and is more likely to be reached.`,
+    sub: `${todayLine(ctx)}A price closer to today’s pays more and is more likely to be reached. Exact rate depends on the lower price you choose next.`,
     controls: optsHtml("Where losses start", opts),
     caption: CHANCES,
     line: "",
@@ -387,13 +418,14 @@ function costLead(q: Quoted | null, ctx: Ctx): string {
 function protectStartBody(p: Picks, ctx: Ctx): Body {
   const opts: Opt[] = STRIKES.map((strike) => {
     const q = quote("protect", { ...p, near: strike }, ctx);
+    const r = protectCostRange(p, ctx, strike);
     return {
       act: ACT.protect.near,
       v: strike,
       on: strike === p.near,
       main: q ? price(q.terms.strike) : strike === 0 ? "Today" : `−${strike}%`,
       sub: strike === 0 ? "today’s price" : `${strike}% below today`,
-      lead: costLead(q, ctx),
+      lead: r && ctx.spot !== null ? `from ${dollars(r.loSats, ctx.spot)}` : "—",
       tail: strike === 0 ? "pays from the first dollar" : `you absorb the first ${strike}%`,
       mono: true,
     };
@@ -402,7 +434,7 @@ function protectStartBody(p: Picks, ctx: Ctx): Body {
   const chance = q ? chanceText(q.terms.strike, false, q.terms.expiry, ctx) : "";
   return {
     ask: "At what price should it start paying?",
-    sub: `${todayLine(ctx)}Protection that starts closer to today’s price costs more.`,
+    sub: `${todayLine(ctx)}Protection that starts closer to today’s price costs more. Exact cost depends on where the payout caps, chosen next.`,
     controls: optsHtml("Where protection starts", opts),
     caption: q && chance ? `Option prices imply ${aChance(chance)} that Bitcoin’s price ends below ${price(q.terms.strike)}, which is not a forecast.` : "",
     line: "",
@@ -419,16 +451,16 @@ function protectStopBody(p: Picks, ctx: Ctx): Body {
       main: q ? price(q.terms.floor) : `−${limit}%`,
       sub: `${limit}% below the start`,
       lead: costLead(q, ctx),
-      tail: q ? `pays up to ${dollars(q.terms.collateral, q.terms.floor)}` : "",
+      tail: q ? `caps at ${btcShort(q.terms.collateral)} (${dollars(q.terms.collateral, q.terms.floor)} here)` : "",
       mono: true,
     };
   });
   const q = quote("protect", p, ctx);
   const chance = q ? chanceText(q.terms.floor, false, q.terms.expiry, ctx) : "";
   return {
-    ask: "How far down should it keep paying?",
-    sub: "Below this price the payout stops growing, and any further fall in price is yours again.",
-    controls: optsHtml("Where protection stops", opts),
+    ask: "How far down should the payout grow?",
+    sub: "Down to this price the contract pays more Bitcoin as the price falls. Below it you still receive that full Bitcoin payout, which does not grow further.",
+    controls: optsHtml("Where payout caps", opts),
     caption: q && chance ? `Option prices imply ${aChance(chance)} that Bitcoin’s price ends below ${price(q.terms.floor)}, which is not a forecast.` : "",
     line: q && q.premium !== null && ctx.spot !== null ? `You pay <b>${dollars(q.premium, ctx.spot)} once, today</b>, and that is the most you can lose.` : "",
   };
@@ -605,8 +637,8 @@ function outcomes(d: Deal, money: string): Array<[string, string]> {
   if (d.product === "protect") {
     return [
       [`If Bitcoin’s price ends at or above ${price(t.strike)}`, `The contract pays nothing and the ${money} is not returned.`],
-      [`If it ends between ${price(t.strike)} and ${price(t.floor)}`, `The contract pays you in Bitcoin for the fall in price, reaching ${dollars(t.collateral, t.floor)} at ${price(t.floor)}.`],
-      [`If it ends below ${price(t.floor)}`, `You still receive the full ${locked}, and any further fall in price is yours.`],
+      [`If it ends between ${price(t.strike)} and ${price(t.floor)}`, `The contract pays you in Bitcoin for the fall in price, reaching ${locked} (${dollars(t.collateral, t.floor)}) at ${price(t.floor)}.`],
+      [`If it ends below ${price(t.floor)}`, `You still receive the full ${locked}, whose dollar value moves with Bitcoin’s price; any further drop is yours.`],
     ];
   }
   return [
@@ -641,7 +673,7 @@ function acknowledgment(d: Deal, money: string): string {
   if (d.product === "underwrite") {
     return `I understand that I can lose all ${btcShort(t.collateral)} if Bitcoin’s price ends at or below ${price(t.floor)} on ${date}, and that I lose Bitcoin at any ending price below ${price(t.strike)}.`;
   }
-  if (d.product === "protect") return `I understand that this pays nothing at or above ${price(t.strike)}, that the payout stops growing below ${price(t.floor)}, and that the ${money} is not returned.`;
+  if (d.product === "protect") return `I understand that this pays nothing at or above ${price(t.strike)}, that the Bitcoin payout caps at ${btcShort(t.collateral)} at or below ${price(t.floor)}, and that the ${money} is not returned.`;
   return `I understand that this pays nothing at or below ${price(t.strike)}, that the payout stops growing above ${price(t.floor)}, and that I can lose the whole ${money}.`;
 }
 
@@ -673,8 +705,8 @@ function termRows(d: Deal, premium: bigint | null): string {
     kv("Ends", ends),
     ...(d.product === "upside"
       ? [kv("Starts paying", price(t.strike)), kv("Cap", price(t.floor))]
-      : [kv("Protection starts", price(t.strike)), kv("Protection stops", price(t.floor))]),
-    kv("Most you can receive", `${dollars(t.collateral, t.floor)} of Bitcoin`),
+      : [kv("Protection starts", price(t.strike)), kv("Payout caps at", price(t.floor))]),
+    kv("Most you can receive", `${btcShort(t.collateral)} (${dollars(t.collateral, t.floor)} at ${price(t.floor)})`),
     kv("You pay today", money, true),
     spreadRow,
   ].join("");

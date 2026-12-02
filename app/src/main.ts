@@ -443,8 +443,8 @@ function protectView(): string {
   const limitLabel = (v: number) => (v >= 50 ? "Half" : `−${v}%`);
   const stopsNote = t
     ? t.kind === 1
-      ? "Half the strike. Down to here you are paid the exact dollar fall on each Bitcoin protected."
-      : "The Protection Limit. Below it the payout stops growing."
+      ? "Half the strike. Down to here you are paid the exact dollar fall on each Bitcoin protected; below it you still receive the full Bitcoin payout."
+      : "The Protection Limit. Below it you still receive the full Bitcoin payout, which does not grow any further."
     : "";
   const outcomes = t
     ? ([
@@ -475,7 +475,7 @@ function protectView(): string {
     ${sheetRow("Bitcoin protected", `<div class="ts-inline">${seg("protAmount", AMOUNTS, p.amount, amountLabel, "Bitcoin protected")}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">It stays in your wallet. You send only the premium.</p>`, "first")}
     ${sheetRow("Date", `<div class="ts-inline">${seg("protDays", TENORS, p.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Protection starts", `<div class="ts-inline">${seg("protStrike", STRIKES, p.strike, (v) => (v === 0 ? "Today" : `−${v}%`), "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. Nothing is paid at or above it.</p>`)}
-    ${sheetRow("Protection stops", `<div class="ts-inline">${seg("protLimit", LIMITS, p.limit, limitLabel, "Protection Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
+    ${sheetRow("Payout caps at", `<div class="ts-inline">${seg("protLimit", LIMITS, p.limit, limitLabel, "Protection Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
     ${sheetRow("Most you can receive", `<span class="term">${t ? btc(t.collateral) : "—"}</span><p class="ts-d">${t ? `${usd(usdOf(t.collateral, t.floor))} at ${price(t.floor)}. The desk locks it in the contract in the same transaction that takes your payment.` : ""}</p>`)}
     ${sheetRow("Paid", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Once and automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. A fall that recovers before the date pays nothing</p>`)}
     ${scenarios}
