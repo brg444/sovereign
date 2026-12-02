@@ -4,8 +4,18 @@ export const POSITION_KIND = 30078;
 export const POSITION_TAG = "sovereign-option";
 export const POOL_TAG = "sovereign-pool";
 export const HASHPRICE_POOL_TAG = "sovereign-hashprice-position";
-export const OPTION_VAULT_PROGRAM_ID = "SovereignOptionVaultV1";
-export const TOKENIZED_POOL_PROGRAM_ID = "SovereignTokenizedPoolV1";
+export const OPTION_VAULT_V1_PROGRAM_ID = "SovereignOptionVaultV1";
+export const OPTION_VAULT_PROGRAM_ID = "SovereignOptionVaultV2";
+export const SUPPORTED_OPTION_VAULT_PROGRAM_IDS = [
+  OPTION_VAULT_V1_PROGRAM_ID,
+  OPTION_VAULT_PROGRAM_ID,
+] as const;
+export const TOKENIZED_POOL_V1_PROGRAM_ID = "SovereignTokenizedPoolV1";
+export const TOKENIZED_POOL_PROGRAM_ID = "SovereignTokenizedPoolV2";
+export const SUPPORTED_TOKENIZED_POOL_PROGRAM_IDS = [
+  TOKENIZED_POOL_V1_PROGRAM_ID,
+  TOKENIZED_POOL_PROGRAM_ID,
+] as const;
 export const HASHPRICE_POSITION_PROGRAM_ID = "HashpricePositionV1";
 
 // Must match arkd's unilateralExitDelay and be a multiple of 512s for BIP68.
@@ -25,11 +35,12 @@ export const DEFAULT_RELAYS = ["wss://nostr.arkade.sh"];
 /**
  * Sovereign option payoff kinds (mirrors contracts/payoffs.ark):
  *   0: BTC/USD Covered Call / Bitcoin Discount Certificate (limit = 0)
- *   1: BTC/USD Inverse Limited Put (limit = 0)
- *   2: Bounded Put Spread (0 < limit < strike; limit = Protection Limit)
+ *   1: BTC/USD Inverse Limited Put (limit = 0; implicit floor at strike / 2)
+ *   2: Bounded Put Spread (legacy linear-in-BTC; 0 < limit < strike)
  *   3: Bounded Call Spread (strike < limit <= PRICE_MAX; limit = Cap)
+ *   4: Capped Inverse Put (0 < limit < strike; linear in USD between strike and limit)
  */
-export type OptionKind = 0 | 1 | 2 | 3;
+export type OptionKind = 0 | 1 | 2 | 3 | 4;
 
 /**
  * RFQ intent direction (mirrors contracts/option_intent.ark):

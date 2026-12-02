@@ -5,7 +5,14 @@ import tokenizedPoolArtifact from "./tokenized_pool.artifact.json" with { type: 
 
 export { hashpricePositionArtifact, optionIntentArtifact, optionVaultArtifact, tokenizedPoolArtifact };
 
-export { hashpricePositionProgram, intentProgram, optionVaultProgram, tokenizedPoolProgram } from "../protocol/programs.ts";
+export {
+  hashpricePositionProgram,
+  intentProgram,
+  optionVaultArtifactFor,
+  optionVaultProgram,
+  tokenizedPoolArtifactFor,
+  tokenizedPoolProgram,
+} from "../protocol/programs.ts";
 
 export {
   bindContracts,

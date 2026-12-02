@@ -32,6 +32,7 @@ export type QuoteRow = {
   voidAfter: number;
   fallbackDelay: number;
   finalExitDelay: number;
+  programId?: string;
   intentAddress: string;
   vaultAddress: string;
   status: QuoteStatus;
@@ -51,7 +52,7 @@ type FileShape = {
 
 /** Legacy book rows missing valid `side`, `kind`, or a 64-hex `oraclePubkey` cannot be registered or filled. */
 export function hasOracle(row: Partial<QuoteRow>): boolean {
-  const validKind = row.kind === 0 || row.kind === 1 || row.kind === 2 || row.kind === 3;
+  const validKind = row.kind === 0 || row.kind === 1 || row.kind === 2 || row.kind === 3 || row.kind === 4;
   const validSide = row.side === 0 || row.side === 1;
   return validKind && validSide && /^[0-9a-f]{64}$/.test(row.oraclePubkey ?? "");
 }

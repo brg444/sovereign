@@ -11,7 +11,7 @@ export function validatePayoffParams(input: {
   collateral: bigint;
 }): void {
   const { kind, strike, limit, collateral } = input;
-  if (kind !== 0 && kind !== 1 && kind !== 2 && kind !== 3) {
+  if (kind !== 0 && kind !== 1 && kind !== 2 && kind !== 3 && kind !== 4) {
     throw new Error(`unsupported kind ${kind}`);
   }
   if (strike <= 0n || strike > PRICE_MAX) {
@@ -23,8 +23,8 @@ export function validatePayoffParams(input: {
   if ((kind === 0 || kind === 1) && limit !== 0n) {
     throw new Error(`limit must be 0 for kind ${kind}`);
   }
-  if (kind === 2 && (limit <= 0n || limit >= strike)) {
-    throw new Error(`put spread Protection Limit must sit in (0, strike): ${limit}`);
+  if ((kind === 2 || kind === 4) && (limit <= 0n || limit >= strike)) {
+    throw new Error(`put limit must sit in (0, strike): ${limit}`);
   }
   if (kind === 3 && (limit <= strike || limit > PRICE_MAX)) {
     throw new Error(`call spread cap must sit in (strike, PRICE_MAX]: ${limit}`);
@@ -57,6 +57,13 @@ export function holderPayoff(input: {
   } else if (kind === 3) {
     if (st >= limit) ph = collateral;
     else if (st > strike) ph = (collateral * (st - strike)) / (limit - strike);
+  } else if (kind === 4) {
+    if (st <= limit) ph = collateral;
+    else if (st < strike) {
+      const notional = (collateral * limit) / (strike - limit);
+      ph = (notional * (strike - st)) / st;
+      if (ph > collateral) ph = collateral;
+    }
   }
   if (ph < 0n || ph > collateral) {
     throw new Error(`payoff out of bounds: ${ph}`);

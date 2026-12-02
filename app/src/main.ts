@@ -80,6 +80,7 @@ import {
   UW_STRIKES,
   clientAt,
   clientBitcoinAt,
+  derivedNotional,
   earnTerms,
   indicativePremium,
   premiumRate,
@@ -400,7 +401,7 @@ function earnView(): string {
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
     ${earnModeRow("cap")}
-    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`)}
+    ${sheetRow("BTC locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "BTC locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("earnDays", TENORS, e.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Cap", `<div class="ts-inline">${seg("earnCap", CAPS, e.cap, (v) => `+${v}%`, "Cap above today")}<span class="term">${cap}</span></div><p class="ts-d">Above the cap you receive its dollar value in Bitcoin, not the full ${btcShort(e.amount)}.</p>`)}
     ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">From the desk, in the transaction that opens the contract. Yours whatever the price does next.</p>`, "dup")}
@@ -443,8 +444,10 @@ function protectView(): string {
   const limitLabel = (v: number) => (v >= 50 ? "Half" : `−${v}%`);
   const stopsNote = t
     ? t.kind === 1
-      ? "Half the strike. Down to here you are paid the exact dollar fall on each Bitcoin protected; below it you still receive the full Bitcoin payout."
-      : "The Protection Limit. Below it you still receive the full Bitcoin payout, which does not grow any further."
+      ? "Half the strike. Down to here you are paid the exact dollar fall on each BTC hedged; below it you still receive the full Bitcoin payout."
+      : t.kind === 4
+        ? "The Protection Limit. Down to here you are paid the exact dollar fall on each BTC hedged; below it you still receive the full Bitcoin payout, which does not grow any further."
+        : "The Protection Limit. Below it you still receive the full Bitcoin payout, which does not grow any further."
     : "";
   const outcomes = t
     ? ([
@@ -472,7 +475,7 @@ function protectView(): string {
 <div class="split ts-split">
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
-    ${sheetRow("Bitcoin protected", `<div class="ts-inline">${seg("protAmount", AMOUNTS, p.amount, amountLabel, "Bitcoin protected")}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">It stays in your wallet. You send only the premium.</p>`, "first")}
+    ${sheetRow("BTC hedged", `<div class="ts-inline">${seg("protAmount", AMOUNTS, p.amount, amountLabel, "BTC hedged")}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">It stays in your wallet. You send only the premium.</p>`, "first")}
     ${sheetRow("Date", `<div class="ts-inline">${seg("protDays", TENORS, p.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Protection starts", `<div class="ts-inline">${seg("protStrike", STRIKES, p.strike, (v) => (v === 0 ? "Today" : `−${v}%`), "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. Nothing is paid at or above it.</p>`)}
     ${sheetRow("Payout caps at", `<div class="ts-inline">${seg("protLimit", LIMITS, p.limit, limitLabel, "Protection Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
@@ -484,7 +487,7 @@ function protectView(): string {
   <aside class="card split-side fit" aria-label="What it costs">
     <p class="label">You pay once, today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${t && share !== null ? `${usd(usdOf(pay, spot))} · ${pct(share)} of the Bitcoin protected · no margin` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${t && share !== null ? `${usd(usdOf(pay, spot))} · ${pct(share)} of the BTC hedged · no margin` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">${t && premium !== null ? `Down to <b class="mono">${price(t.floor)}</b>, ${btcShort(t.notional)} is worth at least <b class="mono">${usd(heldAtLeast(t, pay))}</b> after the cost.` : "&nbsp;"}</p>
     <div class="chart" data-chart="protect"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>With protection</span></p>
@@ -512,7 +515,9 @@ function underwriteView(): string {
   const stopsNote = t
     ? t.kind === 1
       ? "Half the price where losses start. Down to it, you lose dollars twice as fast as holding."
-      : "Down to it, you lose Bitcoin in a straight line; here none is left."
+      : t.kind === 4 && t.strike > t.floor
+        ? `Down to it, you cover the dollar fall on ${btcShort(derivedNotional(t))} (${(t.strike / (t.strike - t.floor)).toFixed(1).replace(/\.0$/, "")}× dollar loss rate vs holding); here none is left.`
+        : "Down to it, you lose Bitcoin in a straight line; here none is left."
     : "";
   const outcomes = t
     ? ([
@@ -541,7 +546,7 @@ function underwriteView(): string {
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
     ${earnModeRow("carry")}
-    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below your price. Held by the contract, never by the desk.</p>`)}
+    ${sheetRow("BTC locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "BTC locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below your price. Held by the contract, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Where losses start, below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">At or above this price, all your Bitcoin comes back.</p>`)}
     ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Where everything is lost")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
@@ -1007,8 +1012,8 @@ function positionSheet(p: Position): string {
     : fromVault > 0n ? `${usd(usdOf(fromVault, at))} at ${price(at)}` : `Nothing at ${price(at)}, ${p.kind === 3 ? "below" : "above"} the strike`;
   const opened = RANK[p.status] >= RANK.active;
   const ledger = p.side === 0
-    ? row("Bitcoin locked", btc(t.collateral)) + (p.kind === 0 ? row("Cap", price(t.strike)) : row("Strike", price(t.strike)) + row("Loses everything at", price(t.floor))) + row(opened ? "Paid to you" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry))
-    : row(p.kind === 3 ? "Bitcoin exposure" : "Bitcoin protected", btc(t.notional)) + row("Strike", price(t.strike)) + row(t.kind === 1 ? "Protection stops" : t.kind === 3 ? "Cap" : "Protection Limit", price(t.floor)) + row("Most you can receive", btc(t.collateral)) + row(opened ? "You paid" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry));
+    ? row("BTC locked", btc(t.collateral)) + (p.kind === 0 ? row("Cap", price(t.strike)) : row("Strike", price(t.strike)) + row("Loses everything at", price(t.floor))) + row(opened ? "Paid to you" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry))
+    : row(p.kind === 3 ? "Bitcoin exposure" : "BTC hedged", btc(t.notional)) + row("Strike", price(t.strike)) + row(t.kind === 1 ? "Protection stops" : t.kind === 3 ? "Cap" : "Protection Limit", price(t.floor)) + row("Most you can receive", btc(t.collateral)) + row(opened ? "You paid" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry));
   const nowS = now();
   const actions: string[] = [];
   if (p.status === "sending" && nowS < p.deadline && !p.walletTxid) actions.push(`<button type="button" class="btn wide" data-act="send" data-id="${p.rfqId}">Send ${btc(BigInt(p.sendSats))} from your wallet</button>`);
@@ -1034,7 +1039,7 @@ function positionSheet(p: Position): string {
         <dl class="dl mono">
           <dt>Vault</dt><dd>${esc(p.vaultAddress)}</dd>
           ${p.intentAddress ? `<dt>Deposit to</dt><dd>${esc(p.intentAddress)}</dd>` : ""}
-          <dt>Product</dt><dd>${["Covered call", "Limited inverse put", "Put spread", "Call spread"][p.kind]}, kind ${p.kind}, ${p.side === 0 ? "written by you" : "bought by you"}</dd>
+          <dt>Product</dt><dd>${["Covered call", "Limited inverse put", "Put spread", "Call spread", "Capped inverse put"][p.kind]}, kind ${p.kind}, ${p.side === 0 ? "written by you" : "bought by you"}</dd>
           <dt>Desk key</dt><dd>${esc(p.deskPubkey)}</dd>
           <dt>Oracle key</dt><dd>${esc(p.oraclePubkey)}</dd>
           <dt>Deposit</dt><dd>${txLink(p.fundingTxid || p.walletTxid)}</dd>

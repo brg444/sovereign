@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   callFairFractionBtc,
+  cappedInversePutFairFractionBtc,
   coveredCallTiers,
   limitedPutFairFractionBtc,
   linearSpreadFairFraction,
@@ -119,6 +120,77 @@ test("quoteOptionPremium applies spread symmetrically for side 0 (write) and sid
   assert.ok(writeQuote && buyQuote);
   assert.ok(writeQuote.premiumSats < writeQuote.fairSats, "desk buys below fair on side 0");
   assert.ok(buyQuote.premiumSats > buyQuote.fairSats, "desk sells above fair on side 1");
+});
+
+test("cappedInversePutFairFractionBtc matches quadrature, equals kind 1 at K/2, prices both sides identically, and is monotonic in limit", () => {
+  function integrateKind4(s0: number, k: number, lim: number, t: number, sigma: number): number {
+    const steps = 4000;
+    const zMin = -8;
+    const zMax = 8;
+    const dz = (zMax - zMin) / steps;
+    const sd = sigma * Math.sqrt(t);
+    const drift = -0.5 * sd * sd;
+    let sum = 0;
+    for (let i = 0; i < steps; i++) {
+      const z = zMin + (i + 0.5) * dz;
+      const pdf = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+      const st = s0 * Math.exp(drift + sd * z);
+      const frac = st <= lim ? 1 : st >= k ? 0 : (lim / (k - lim)) * ((k - st) / st);
+      sum += pdf * (st / s0) * frac * dz;
+    }
+    return sum;
+  }
+
+  for (const [s0, k, lim, t, sigma] of [
+    [6_000_000, 6_000_000, 4_800_000, 9 / 365, 0.5] as const,
+    [6_000_000, 5_350_000, 4_300_000, 30 / 365, 0.5] as const,
+    [6_000_000, 5_350_000, 3_750_000, 30 / 365, 0.5] as const,
+    [9_500_000, 9_000_000, 6_300_000, 90 / 365, 0.55] as const,
+  ]) {
+    const closed = cappedInversePutFairFractionBtc(s0, k, lim, t, sigma);
+    const numeric = integrateKind4(s0, k, lim, t, sigma);
+    assert.ok(Math.abs(closed - numeric) < 1e-5, `kind 4 closed=${closed} vs numeric=${numeric}`);
+  }
+
+  // Reduces identically to kind 1 (limitedPutFairFractionBtc) at L = K / 2.
+  const k = 5_350_000;
+  const atHalf = cappedInversePutFairFractionBtc(6_000_000, k, k / 2, 30 / 365, 0.5);
+  const kind1 = limitedPutFairFractionBtc(6_000_000, k, 30 / 365, 0.5);
+  assert.ok(Math.abs(atHalf - kind1) < 1e-12, `at K/2: ${atHalf} vs ${kind1}`);
+
+  // Identical fair value on side 0 (Earn) and side 1 (Protect) for matching contracts.
+  const q43 = 24_418_605n;
+  const sellSide = quoteOptionPremium({
+    kind: 4,
+    side: 0,
+    collateral: q43,
+    spotCents: 6_000_000,
+    strikeCents: k,
+    limitCents: 4_300_000,
+    years: 30 / 365,
+    vol: 0.5,
+  })!;
+  const buySide = quoteOptionPremium({
+    kind: 4,
+    side: 1,
+    collateral: q43,
+    spotCents: 6_000_000,
+    strikeCents: k,
+    limitCents: 4_300_000,
+    years: 30 / 365,
+    vol: 0.5,
+  })!;
+  assert.equal(sellSide.fairSats, buySide.fairSats);
+  assert.equal(sellSide.fairFraction, buySide.fairFraction);
+  assert.ok(sellSide.premiumSats < sellSide.fairSats && buySide.premiumSats > buySide.fairSats);
+
+  // Strict Protect cost monotonicity across -20% ($43k) < -30% ($37.5k) < -50% ($26.75k).
+  const oneBtc = 100_000_000n;
+  const q375 = 42_666_667n;
+  const p20 = quoteOptionPremium({ kind: 4, side: 1, collateral: q43, spotCents: 6_000_000, strikeCents: k, limitCents: 4_300_000, years: 30 / 365, vol: 0.5 })!;
+  const p30 = quoteOptionPremium({ kind: 4, side: 1, collateral: q375, spotCents: 6_000_000, strikeCents: k, limitCents: 3_750_000, years: 30 / 365, vol: 0.5 })!;
+  const p50 = quoteOptionPremium({ kind: 1, side: 1, collateral: oneBtc, spotCents: 6_000_000, strikeCents: k, limitCents: 0, years: 30 / 365, vol: 0.5 })!;
+  assert.ok(p20.fairSats < p30.fairSats && p30.fairSats < p50.fairSats, `expected monotonic cost: ${p20.fairSats} < ${p30.fairSats} < ${p50.fairSats}`);
 });
 
 test("coveredCallTiers returns three monotonic OTM strike tiers (+12%, +15%, +20%)", () => {

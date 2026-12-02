@@ -315,6 +315,7 @@ async function progressDue() {
       longId: pool.long_id,
       shortId: pool.short_id,
       operatorExitDelay: BigInt(pool.operator_exit_delay),
+      programId: pool.program_id,
       serverKey: client.serverKey,
       emulatorKey: client.emulatorKey!,
       hrp: profile.hrp,

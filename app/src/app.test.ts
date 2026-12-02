@@ -5,7 +5,7 @@ import { ArkAddress, CSVMultisigTapscript, Transaction, arkade } from "@arkade-o
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { base64 } from "@scure/base";
 
-import { EXIT, OPTION_VAULT_PROGRAM_ID, PAIR } from "../../protocol/constants.ts";
+import { EXIT, OPTION_VAULT_PROGRAM_ID, OPTION_VAULT_V1_PROGRAM_ID, PAIR } from "../../protocol/constants.ts";
 import { buildOptionRefund, buildOptionSettle } from "../../protocol/cospend.ts";
 import { bindContracts, payoutVtxo } from "../../protocol/contracts.ts";
 import { bytesToHex, hexToBytes } from "../../protocol/hex.ts";
@@ -15,7 +15,7 @@ import { optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
 import { apyText, clock, parseBtc } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
-import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, parseRoute, positionsListHtml } from "./routes.ts";
+import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, notionalOf, parseRoute, positionsListHtml } from "./routes.ts";
 import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
 import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
 import type { SurfacePoint } from "../../protocol/deribit.ts";
@@ -31,7 +31,7 @@ import {
   type Deal,
   type Picks,
 } from "./staged.ts";
-import { apy, chanceBeyond, clientAt, clientBitcoinAt, earnTerms, expiryFor, indicativePremium, premiumRate, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
+import { apy, chanceBeyond, clientAt, clientBitcoinAt, derivedNotional, earnTerms, expiryFor, indicativePremium, premiumRate, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
 
 function priv(seed: number): Uint8Array {
@@ -71,18 +71,72 @@ test("Earn keeps all its Bitcoin at or below the cap and the cap's dollar value 
   assert.equal(clientBitcoinAt(t, 70_000n, 13_800_000), 5_070_000n);
 });
 
-test("Protect's put spread pays at least the dollar fall down to its limit, and the full lock below", () => {
-  const t = protectTerms({ notional: 10_000_000n, days: 30, strikePct: 5, limitPct: 30, spotCents: 6_000_000, now: NOW });
-  assert.equal(t.kind, 2);
-  assert.equal(t.strike, 5_700_000);
-  assert.equal(t.limit, 4_000_000);
-  for (const cents of [5_600_000, 5_000_000, 4_500_000, 4_000_000]) {
-    const paidUsd = (Number(clientAt(t, cents)) / 1e8) * (cents / 100);
-    const fallUsd = (Number(t.notional) / 1e8) * ((t.strike - cents) / 100);
-    assert.ok(paidUsd >= fallUsd - 0.01, `at ${cents}: ${paidUsd} < ${fallUsd}`);
+test("Protect and Earn Downside risk are opposite sides of the same capped inverse put (quant acceptance test)", () => {
+  const oneBtc = 100_000_000n;
+  const spotCents = 5_350_000; // $53,500 strike at 0% below spot
+  const settleCents = 5_000_000; // $50,000 settlement
+
+  // Protect: 1 BTC hedged at $53,500 strike across all three lower limits ($43,000, $37,500, $26,750).
+  const p20 = protectTerms({ notional: oneBtc, days: 30, strikePct: 0, limitPct: 20, spotCents, now: NOW });
+  const p30 = protectTerms({ notional: oneBtc, days: 30, strikePct: 0, limitPct: 30, spotCents, now: NOW });
+  const p50 = protectTerms({ notional: oneBtc, days: 30, strikePct: 0, limitPct: 50, spotCents, now: NOW });
+  assert.equal(p20.kind, 4);
+  assert.equal(p30.kind, 4);
+  assert.equal(p50.kind, 1);
+  assert.equal(p20.strike, 5_350_000);
+  assert.equal(p20.floor, 4_300_000);
+  assert.equal(p30.floor, 3_750_000);
+  assert.equal(p50.floor, 2_675_000);
+  assert.equal(p20.collateral, 24_418_605n); // ~0.2442 BTC
+  assert.equal(p30.collateral, 42_666_667n);
+  assert.equal(p50.collateral, oneBtc);
+
+  // At $50,000 settlement, Protect pays exact 0.07 BTC ($3,500) across all three limits.
+  for (const t of [p20, p30, p50]) {
+    assert.equal(clientAt(t, settleCents), 7_000_000n);
+    const v = valueAt(t, 0n, settleCents);
+    assert.ok(Math.abs(v.with - 53_500) < 0.01, `flat pre-cost floor broken: ${v.with}`);
+    // At or below lower limit -> full BTC collateral; at or above strike -> 0.
+    assert.equal(clientAt(t, t.floor), t.collateral);
+    assert.equal(clientAt(t, 1_000_000), t.collateral);
+    assert.equal(clientAt(t, t.strike), 0n);
   }
-  assert.equal(clientAt(t, 3_000_000), t.collateral);
-  assert.equal(clientAt(t, 5_800_000), 0n);
+
+  // Matching Earn position locking Q = 0.24418605 BTC at $43,000 gives up the exact same 0.07 BTC.
+  const eMatch = underwriteTerms({ collateral: p20.collateral, days: 30, strikePct: 0, limitPct: 20, spotCents, now: NOW });
+  assert.equal(eMatch.kind, 4);
+  assert.equal(eMatch.collateral, p20.collateral);
+  assert.equal(eMatch.collateral - clientAt(eMatch, settleCents), 7_000_000n);
+
+  // Earn locking 1 BTC still locks 1 BTC at every lower limit, and at $43,000 gives up ~0.2867 BTC (28,666,666 sats).
+  for (const limPct of [20, 30, 50]) {
+    const e1 = underwriteTerms({ collateral: oneBtc, days: 30, strikePct: 0, limitPct: limPct, spotCents, now: NOW });
+    assert.equal(e1.collateral, oneBtc);
+  }
+  const e20 = underwriteTerms({ collateral: oneBtc, days: 30, strikePct: 0, limitPct: 20, spotCents, now: NOW });
+  assert.equal(derivedNotional(e20), 409_523_809n);
+  assert.equal(e20.collateral - clientAt(e20, settleCents), 28_666_666n);
+  assert.equal(clientAt(e20, e20.floor), 0n);
+  assert.equal(clientAt(e20, e20.strike), oneBtc);
+
+  // Identical contracts share the exact same fair value (buy > fair > sell, symmetric desk spread).
+  const surface = flatSurface(NOW, 0.5);
+  const buy = indicativePremium(p20, spotCents, surface, NOW)!;
+  const sell = indicativePremium(eMatch, spotCents, surface, NOW)!;
+  assert.ok(buy.premium > sell.premium);
+  assert.equal(buy.vol, sell.vol);
+
+  // Recovered kind-4 Protect announcement reconstructs the user's 1 BTC hedged.
+  assert.equal(
+    notionalOf({
+      side: 1,
+      kind: 4,
+      strike: String(p20.strike),
+      limit: String(p20.limit),
+      collateral: p20.collateral.toString(),
+    } as Position),
+    oneBtc,
+  );
 });
 
 test("Protect at half the strike is the limited put: the exact dollar fall per Bitcoin", () => {
@@ -109,7 +163,7 @@ test("Upside's call spread pays the dollar rise in full at its cap, and holds th
   assert.equal(valueAt(t, 50_000n, 5_000_000).without, 0);
 });
 
-test("Underwrite keeps everything at the strike, loses all at the limit, and doubles the dollar fall in between on kind 1", () => {
+test("Underwrite keeps everything at the strike, loses all at the limit, and offsets the dollar fall in between", () => {
   const t = underwriteTerms({ collateral: 10_000_000n, days: 30, strikePct: 10, limitPct: 50, spotCents: 6_000_000, now: NOW });
   assert.equal(t.side, 0);
   assert.equal(t.kind, 1);
@@ -119,14 +173,16 @@ test("Underwrite keeps everything at the strike, loses all at the limit, and dou
   // $43,200: holding loses $1,080 on ₿0.1 from the strike; underwriting loses twice that.
   const v = valueAt(t, 0n, 4_320_000);
   assert.ok(Math.abs(v.with - (5_400 - 2 * 1_080)) < 0.01, `kept ${v.with}`);
-  const spread = underwriteTerms({ collateral: 10_000_000n, days: 30, strikePct: 10, limitPct: 20, spotCents: 6_000_000, now: NOW });
-  assert.equal(spread.kind, 2);
-  assert.equal(spread.limit, 4_300_000);
-  assert.equal(clientAt(spread, 4_300_000), 0n);
-  assert.equal(clientAt(spread, 4_850_000), 5_000_000n);
+  const capped = underwriteTerms({ collateral: 10_000_000n, days: 30, strikePct: 10, limitPct: 20, spotCents: 6_000_000, now: NOW });
+  assert.equal(capped.kind, 4);
+  assert.equal(capped.limit, 4_300_000);
+  assert.equal(clientAt(capped, 4_300_000), 0n);
+  assert.equal(clientAt(capped, 5_400_000), 10_000_000n);
+  // At $48,500 midway, writer gives up floor(derivedN * 5500 / 48500) = 4,432,989 sats.
+  assert.equal(capped.collateral - clientAt(capped, 4_850_000), 4_432_989n);
 });
 
-test("the client and the desk derive the same contracts from a quote, for every product: all four kinds, written and bought", () => {
+test("the client and the desk derive the same contracts from a quote, for every product: all five kinds, written and bought", () => {
   const user = payoutVtxo(userPk, serverKey, EXIT);
   const address = user.address("tark", serverKey.subarray(1)).encode();
   const decoded = ArkAddress.decode(address);
@@ -134,13 +190,13 @@ test("the client and the desk derive the same contracts from a quote, for every 
   assert.ok(signer);
   const pasted = { payoutKey: decoded.vtxoTaprootKey.subarray(-32), serverKey, emulatorKey };
   const deskScript = bytesToHex(payoutVtxo(deskPk, serverKey, EXIT).pkScript);
-  for (const [side, kindFor] of [[0, 0], [0, 1], [0, 2], [1, 1], [1, 2], [1, 3]] as const) {
+  for (const [side, kindFor] of [[0, 0], [0, 1], [0, 2], [0, 4], [1, 1], [1, 2], [1, 3], [1, 4]] as const) {
     for (const binding of [{ signerKey: signer, payoutKey: pasted.payoutKey, serverKey, emulatorKey }, pasted]) {
       const quote = {
         side,
         kind: kindFor,
         strike: 6_900_000n,
-        limit: kindFor === 2 ? 4_000_000n : kindFor === 3 ? 9_000_000n : 0n,
+        limit: kindFor === 2 || kindFor === 4 ? 4_000_000n : kindFor === 3 ? 9_000_000n : 0n,
         collateral: 10_000_000n,
         premium: 70_000n,
         expiry: BigInt(expiryFor(30, NOW)),
@@ -171,6 +227,7 @@ test("the client and the desk derive the same contracts from a quote, for every 
         holderPkScript: side === 0 ? deskScript : userScript,
         oraclePubkey: bytesToHex(oraclePk),
         backupPubkey: bytesToHex(emulatorKey.subarray(1)),
+        programId: OPTION_VAULT_PROGRAM_ID,
       };
       const desk = bindContracts(storedTerms(stored, serverKey, emulatorKey));
       assert.equal(client.intentAddress, desk.intentAddress);
@@ -178,6 +235,28 @@ test("the client and the desk derive the same contracts from a quote, for every 
       assert.equal(bytesToHex(client.userPkScript), userScript);
     }
   }
+  // Legacy stored position without programId defaults to SovereignOptionVaultV1.
+  const legacyStored = storedTerms({
+    side: 1,
+    kind: 2,
+    strike: "6900000",
+    limit: "4000000",
+    collateral: "10000000",
+    premium: "70000",
+    expiry: expiryFor(30, NOW),
+    deadline: NOW + 60,
+    exit: Number(EXIT),
+    voidAfter: 86_400,
+    fallbackDelay: 22_016,
+    finalExitDelay: 108_032,
+    writerPubkey: bytesToHex(deskPk),
+    writerPkScript: deskScript,
+    holderPubkey: bytesToHex(userPk),
+    holderPkScript: bytesToHex(decoded.pkScript),
+    oraclePubkey: bytesToHex(oraclePk),
+    backupPubkey: bytesToHex(emulatorKey.subarray(1)),
+  }, serverKey, emulatorKey);
+  assert.equal(legacyStored.programId, OPTION_VAULT_V1_PROGRAM_ID);
 });
 
 test("a quote and an announcement survive the desk's and settler's own parsers and rebuild the client's vault", () => {
@@ -188,7 +267,7 @@ test("a quote and an announcement survive the desk's and settler's own parsers a
   // A longer exit and a separate backup key, as on mainnet.
   const exit = 605_184n;
   const backup = pubX(9);
-  for (const [side, kind, limit] of [[0, 0, 0n], [0, 2, 4_000_000n], [1, 1, 0n], [1, 3, 9_000_000n]] as const) {
+  for (const [side, kind, limit] of [[0, 0, 0n], [0, 2, 4_000_000n], [0, 4, 4_000_000n], [1, 1, 0n], [1, 3, 9_000_000n], [1, 4, 4_000_000n]] as const) {
     const req = {
       side,
       kind,
@@ -704,10 +783,16 @@ test("each staged step asks one question, prices every choice, and holds the per
 
   const amount = stepView("cap", "amount", capped, ctx, "");
   assert.ok(amount.includes("How much Bitcoin do you want to lock?"));
+  assert.ok(amount.includes("BTC locked") && amount.includes('aria-label="BTC locked"'));
   assert.ok(amount.includes('data-input="amount"') && amount.includes('value="0.1"'));
   assert.ok(amount.includes(">Max<"), "a connected wallet offers its balance");
   assert.ok(amount.includes('href="#/earn/capped/date"'));
   assert.equal(stepView("cap", "amount", capped, { ...ctx, balance: null }, "").includes(">Max<"), false);
+
+  const protectAmount = stepView("protect", "amount", protect, ctx, "");
+  assert.ok(protectAmount.includes("BTC hedged") && protectAmount.includes('aria-label="BTC hedged"'));
+  const carryAmount = stepView("carry", "amount", downside, ctx, "");
+  assert.ok(carryAmount.includes("BTC locked") && carryAmount.includes('aria-label="BTC locked"'));
 
   const cap = stepView("cap", "cap", capped, ctx, "");
   assert.ok(cap.includes("Where should your gains stop?"));

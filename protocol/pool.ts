@@ -11,7 +11,9 @@ import {
   HASHPRICE_POSITION_PROGRAM_ID,
   PRICE_MAX,
   Q_MAX,
+  SUPPORTED_TOKENIZED_POOL_PROGRAM_IDS,
   TOKENIZED_POOL_PROGRAM_ID,
+  TOKENIZED_POOL_V1_PROGRAM_ID,
   type OptionKind,
 } from "./constants.ts";
 import {
@@ -46,7 +48,7 @@ export const POOL_UNITS_MAX = 1_000_000n;
 export type PoolAnnouncement = {
   v: 1;
   type: "tokenized_pool";
-  program_id: typeof TOKENIZED_POOL_PROGRAM_ID;
+  program_id: (typeof SUPPORTED_TOKENIZED_POOL_PROGRAM_IDS)[number];
   pool_id: string;
   role: HashpriceRole;
   kind: OptionKind;
@@ -76,18 +78,20 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function validKindStrikeLimit(kind: OptionKind, strike: bigint, limit: bigint): boolean {
   if (strike <= 0n || strike > PRICE_MAX) return false;
   if (kind === 0 || kind === 1) return limit === 0n;
-  if (kind === 2) return limit > 0n && limit < strike;
+  if (kind === 2 || kind === 4) return limit > 0n && limit < strike;
   return limit > strike && limit <= PRICE_MAX;
 }
 
 export function parsePoolAnnouncement(value: unknown): PoolAnnouncement | null {
   const b = asRecord(value);
   if (!b || b.v !== 1 || b.type !== "tokenized_pool") return null;
-  if (b.program_id !== TOKENIZED_POOL_PROGRAM_ID) return null;
+  if (b.program_id !== TOKENIZED_POOL_PROGRAM_ID && b.program_id !== TOKENIZED_POOL_V1_PROGRAM_ID) return null;
+  const program_id = b.program_id;
   if (typeof b.pool_id !== "string" || !/^[a-z0-9-]{4,80}$/.test(b.pool_id)) return null;
   if (b.role !== "protect" && b.role !== "exposure") return null;
-  if (b.kind !== 0 && b.kind !== 1 && b.kind !== 2 && b.kind !== 3) return null;
+  if (b.kind !== 0 && b.kind !== 1 && b.kind !== 2 && b.kind !== 3 && b.kind !== 4) return null;
   const kind = b.kind as OptionKind;
+  if (program_id === TOKENIZED_POOL_V1_PROGRAM_ID && kind === 4) return null;
   if (typeof b.days !== "number" || !Number.isInteger(b.days) || b.days < 1 || b.days > 180) return null;
   if (typeof b.strike !== "string" || !AMOUNT.test(b.strike)) return null;
   if (typeof b.limit !== "string" || (b.limit !== "0" && !AMOUNT.test(b.limit))) return null;
@@ -117,7 +121,7 @@ export function parsePoolAnnouncement(value: unknown): PoolAnnouncement | null {
   return {
     v: 1,
     type: "tokenized_pool",
-    program_id: TOKENIZED_POOL_PROGRAM_ID,
+    program_id,
     pool_id: b.pool_id,
     role: b.role,
     kind,

@@ -135,7 +135,7 @@ export async function settleOptionQuote(env: {
     writerScript: bound.writerPkScript,
   });
 
-  const script = new arkade.ArkadeProgramScript(optionVaultProgram(), bound.vault, {
+  const script = new arkade.ArkadeProgramScript(optionVaultProgram(env.terms.programId), bound.vault, {
     serverKey: env.serverKey,
     emulatorKey: env.emulatorKey,
   });
@@ -216,7 +216,7 @@ export async function refundOptionQuote(env: {
   const vaultPrev = txById(raws.txs ?? [], vaultCoin.txid);
   if (!vaultPrev) return { result: "waiting", reason: "vault" };
 
-  const script = new arkade.ArkadeProgramScript(optionVaultProgram(), bound.vault, {
+  const script = new arkade.ArkadeProgramScript(optionVaultProgram(env.terms.programId), bound.vault, {
     serverKey: env.serverKey,
     emulatorKey: env.emulatorKey,
   });
@@ -252,7 +252,7 @@ export async function reboardOptionVault(env: {
   signal?: AbortSignal;
 }): Promise<{ result: "reboarded"; commitmentTxid: string; intentId: string } | { result: "missing" }> {
   const bound = bindContracts(env.terms);
-  const contract = env.client.contract(optionVaultProgram(), bound.vault);
+  const contract = env.client.contract(optionVaultProgram(env.terms.programId), bound.vault);
   const scriptHex = bytesToHex(bound.vaultPkScript);
   const coins = env.client.indexer
     ? (await env.client.indexer.getVtxos({ scripts: [scriptHex] })).vtxos.filter((c) => !c.isSpent && !c.spentBy)

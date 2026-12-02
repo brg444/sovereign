@@ -5,7 +5,7 @@ import {
   EXPIRY_GRID_S,
   OPTION_MAX_TENOR_S,
   OPTION_MIN_TENOR_S,
-  OPTION_VAULT_PROGRAM_ID,
+  OPTION_VAULT_V1_PROGRAM_ID,
   PAIR,
   PRICE_MAX,
   Q_MAX,
@@ -169,7 +169,7 @@ function address(value: unknown): value is string {
 }
 
 function isOptionKind(value: unknown): value is OptionKind {
-  return value === 0 || value === 1 || value === 2 || value === 3;
+  return value === 0 || value === 1 || value === 2 || value === 3 || value === 4;
 }
 
 function isOptionSide(value: unknown): value is OptionSide {
@@ -179,7 +179,7 @@ function isOptionSide(value: unknown): value is OptionSide {
 function validKindStrikeLimit(kind: OptionKind, strike: bigint, limit: bigint): boolean {
   if (strike <= 0n || strike > PRICE_MAX) return false;
   if (kind === 0 || kind === 1) return limit === 0n;
-  if (kind === 2) return limit > 0n && limit < strike;
+  if (kind === 2 || kind === 4) return limit > 0n && limit < strike;
   return limit > strike && limit <= PRICE_MAX;
 }
 
@@ -301,7 +301,7 @@ function parseStatusRequest(body: Record<string, unknown>): RfqStatusRequest | n
 const PROGRAM_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 function readProgramId(value: unknown): string | null {
-  if (value === undefined) return OPTION_VAULT_PROGRAM_ID;
+  if (value === undefined) return OPTION_VAULT_V1_PROGRAM_ID;
   if (typeof value === "string" && PROGRAM_ID.test(value)) return value;
   return null;
 }
@@ -312,6 +312,7 @@ export function parsePosition(value: unknown): OptionPosition | null {
   if (!hex64(body.rfq_id) || !isOptionSide(body.side) || !isOptionKind(body.kind)) return null;
   const program_id = readProgramId(body.program_id);
   if (!program_id) return null;
+  if (program_id === OPTION_VAULT_V1_PROGRAM_ID && body.kind === 4) return null;
   if (!amount(body.collateral) || !amount(body.premium) || !amount(body.strike) || !nonNegAmount(body.limit)) return null;
   if (BigInt(body.collateral) <= DUST_SATS || BigInt(body.collateral) > Q_MAX) return null;
   if (BigInt(body.premium) <= DUST_SATS || BigInt(body.premium) >= BigInt(body.collateral)) return null;

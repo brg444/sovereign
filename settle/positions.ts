@@ -1,4 +1,4 @@
-import { OPTION_VAULT_PROGRAM_ID, type OptionKind, type OptionSide } from "../protocol/constants.ts";
+import { SUPPORTED_OPTION_VAULT_PROGRAM_IDS, type OptionKind, type OptionSide } from "../protocol/constants.ts";
 import { directPayoutKey, type Terms } from "../protocol/contracts.ts";
 import { hexToBytes } from "../protocol/hex.ts";
 import { parsePosition, type OptionPosition } from "../protocol/messages.ts";
@@ -88,7 +88,7 @@ export function settlementPositions(rows: readonly OptionPosition[]): WatchPosit
   const positions: WatchPosition[] = [];
   for (const row of rows) {
     const position = positionFromAnnouncement(row);
-    if (!position || position.programId !== OPTION_VAULT_PROGRAM_ID) continue;
+    if (!position || !(SUPPORTED_OPTION_VAULT_PROGRAM_IDS as readonly string[]).includes(position.programId)) continue;
     positions.push(position);
   }
   return positions;
@@ -128,6 +128,7 @@ export function termsFor(position: WatchPosition, serverKey: Uint8Array, emulato
     voidAfter: position.voidAfter,
     fallbackDelay: position.fallbackDelay,
     finalExitDelay: position.finalExitDelay,
+    programId: position.programId,
     ...(hrp ? { hrp } : {}),
   };
 }

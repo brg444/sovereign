@@ -10,6 +10,7 @@ import {
   TENORS,
   UW_STRIKES,
   chanceBeyond,
+  derivedNotional,
   earnTerms,
   expiryFor,
   indicativePremium,
@@ -64,9 +65,9 @@ const TITLE: Record<Flow, string> = {
 };
 
 const LABEL: Record<Flow, Partial<Record<Step, string>>> = {
-  cap: { amount: "Amount", date: "Date", cap: "Cap", deal: "Your deal" },
-  carry: { amount: "Amount", date: "Date", start: "Where losses start", stop: "Where all is lost", deal: "Your deal" },
-  protect: { amount: "Amount", date: "Date", start: "Where it starts", stop: "Where payout caps", deal: "Your deal" },
+  cap: { amount: "BTC locked", date: "Date", cap: "Cap", deal: "Your deal" },
+  carry: { amount: "BTC locked", date: "Date", start: "Where losses start", stop: "Where all is lost", deal: "Your deal" },
+  protect: { amount: "BTC hedged", date: "Date", start: "Where it starts", stop: "Where payout caps", deal: "Your deal" },
 };
 
 /** The mark's rising line, drawn over and over while the desk prices. */
@@ -269,7 +270,7 @@ function amountBody(flow: Flow, p: Picks, ctx: Ctx): Body {
   const controls = `
 <label class="st-amt">
   <span class="mono st-cur" aria-hidden="true">₿</span>
-  <input class="mono" data-input="amount" data-flow="${flow}" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="${flow === "protect" ? "Bitcoin to protect" : "Bitcoin to lock"}" value="${btcPlain(p.amount)}">
+  <input class="mono" data-input="amount" data-flow="${flow}" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="${flow === "protect" ? "BTC hedged" : "BTC locked"}" value="${btcPlain(p.amount)}">
   <span class="st-usd" data-amt-usd>${ctx.spot === null ? "" : `${dollars(p.amount, ctx.spot)} today`}</span>
 </label>
 <div class="st-chips">${chips}</div>
@@ -407,7 +408,7 @@ function carryStopBody(p: Picks, ctx: Ctx): Body {
   });
   return {
     ask: "At what price is all of it lost?",
-    sub: "Between the two prices you lose Bitcoin as the price falls, and at this lower price none of it comes back.",
+    sub: "Between the two prices you offset the buyer’s dollar fall from your locked Bitcoin, and at this lower price none of it comes back.",
     controls: optsHtml("Where all is lost", opts),
     caption: CHANCES,
     line: earnsLine("These prices earn", quote("carry", p, ctx), ctx),
@@ -462,7 +463,7 @@ function protectStopBody(p: Picks, ctx: Ctx): Body {
   const chance = q ? chanceText(q.terms.floor, false, q.terms.expiry, ctx) : "";
   return {
     ask: "How far down should the payout grow?",
-    sub: "Down to this price the contract pays more Bitcoin as the price falls. Below it you still receive that full Bitcoin payout, which does not grow further.",
+    sub: "Down to this price the contract offsets the full dollar fall on your BTC hedged in Bitcoin. Below it you still receive that full Bitcoin payout, which does not grow further.",
     controls: optsHtml("Where payout caps", opts),
     caption: q && chance ? `Option prices imply ${aChance(chance)} that Bitcoin’s price ends below ${price(q.terms.floor)}, which is not a forecast.` : "",
     line: q && q.premium !== null && ctx.spot !== null ? `You pay <b>${dollars(q.premium, ctx.spot)} once, today</b>, and that is the most you can lose.` : "",
@@ -501,7 +502,7 @@ function sideHtml(flow: Flow, step: Step, p: Picks, ctx: Ctx, q: Quoted | null, 
     if (flow === "protect") {
       const share = (Number(q.premium) / Number(q.terms.notional)) * 100;
       rest = `<p class="st-hero"><span class="mono">${dollars(q.premium, ctx.spot)}</span> once, today</p>
-<p class="sub">${pct(share)} of the Bitcoin protected, and the most you can lose</p>
+<p class="sub">${pct(share)} of the BTC hedged, and the most you can lose</p>
 ${chartHtml(CHART[flow], LEGEND[flow])}`;
     } else {
       const rate = premiumRate(q.terms, q.premium, ctx.now);
@@ -631,16 +632,22 @@ function outcomes(d: Deal, money: string): Array<[string, string]> {
     ];
   }
   if (d.product === "underwrite") {
+    const mid = t.kind === 1 || t.kind === 4
+      ? `You keep the ${money} and give up Bitcoin to cover the dollar fall on ${btcShort(derivedNotional(t))}, more of it the lower the price ends.`
+      : `You keep the ${money} and lose Bitcoin for the fall in price, more of it the lower the price ends.`;
     return [
       [`If Bitcoin’s price ends at or above ${price(t.strike)}`, `All ${locked} comes back to your wallet, and the ${money} is yours to keep.`],
-      [`If it ends between ${price(t.strike)} and ${price(t.floor)}`, `You keep the ${money} and lose Bitcoin for the fall in price, more of it the lower the price ends.`],
+      [`If it ends between ${price(t.strike)} and ${price(t.floor)}`, mid],
       [`If it ends at or below ${price(t.floor)}`, `You keep the ${money}, and none of the ${locked} you locked comes back.`],
     ];
   }
   if (d.product === "protect") {
+    const mid = t.kind === 1 || t.kind === 4
+      ? `The contract offsets the dollar fall on your BTC hedged in Bitcoin, reaching ${locked} (${dollars(t.collateral, t.floor)}) at ${price(t.floor)}.`
+      : `The contract pays you in Bitcoin for the fall in price, reaching ${locked} (${dollars(t.collateral, t.floor)}) at ${price(t.floor)}.`;
     return [
       [`If Bitcoin’s price ends at or above ${price(t.strike)}`, `The contract pays nothing and the ${money} is not returned.`],
-      [`If it ends between ${price(t.strike)} and ${price(t.floor)}`, `The contract pays you in Bitcoin for the fall in price, reaching ${locked} (${dollars(t.collateral, t.floor)}) at ${price(t.floor)}.`],
+      [`If it ends between ${price(t.strike)} and ${price(t.floor)}`, mid],
       [`If it ends below ${price(t.floor)}`, `You still receive the full ${locked}, whose dollar value moves with Bitcoin’s price; any further drop is yours.`],
     ];
   }
@@ -659,9 +666,12 @@ function takesOn(d: Deal, money: string): string {
     return `Your Bitcoin is locked until ${date} with no early exit, so a fall in its price before then is yours in full, exactly as if you were holding it. Any rise in price above ${price(t.strike)} goes to the desk.`;
   }
   if (d.product === "underwrite") {
-    return `Your Bitcoin is locked until ${date} with no early exit, and all of it is at risk. Below ${price(t.strike)} the desk takes Bitcoin from the contract as the price falls${
-      t.kind === 1 ? ", so you lose dollars twice as fast as you would by holding" : ""
-    }, and at ${price(t.floor)} none of it is left. A fall in price that recovers by the date costs you nothing.`;
+    const pace = t.kind === 1
+      ? ", so you lose dollars twice as fast as you would by holding"
+      : t.kind === 4 && t.strike > t.floor
+        ? `, so you lose dollars ${(t.strike / (t.strike - t.floor)).toFixed(1).replace(/\.0$/, "")} times as fast as you would by holding`
+        : "";
+    return `Your Bitcoin is locked until ${date} with no early exit, and all of it is at risk. Below ${price(t.strike)} the desk takes Bitcoin from the contract as the price falls${pace}, and at ${price(t.floor)} none of it is left. A fall in price that recovers by the date costs you nothing.`;
   }
   if (d.product === "protect") {
     return `The ${money} is the most you can lose, and your Bitcoin stays in your wallet throughout. The payout depends only on the price at ${at} your time on ${date}, so a fall in price that recovers before then pays nothing.`;
@@ -695,7 +705,7 @@ function termRows(d: Deal, premium: bigint | null): string {
   if (sellerSide) {
     const rate = premium === null ? null : premiumRate(t, premium, d.now);
     return [
-      kv("Bitcoin locked", btc(t.collateral)),
+      kv("BTC locked", btc(t.collateral)),
       kv("Ends", ends),
       ...(d.product === "earn" ? [kv("Cap", price(t.strike))] : [kv("Losses start", price(t.strike)), kv("All is lost at", price(t.floor))]),
       kv("Paid to you today", money, true),
@@ -704,7 +714,7 @@ function termRows(d: Deal, premium: bigint | null): string {
     ].join("");
   }
   return [
-    kv(d.product === "upside" ? "Bitcoin exposure" : "Bitcoin protected", btc(t.notional)),
+    kv(d.product === "upside" ? "Bitcoin exposure" : "BTC hedged", btc(t.notional)),
     kv("Ends", ends),
     ...(d.product === "upside"
       ? [kv("Starts paying", price(t.strike)), kv("Cap", price(t.floor))]

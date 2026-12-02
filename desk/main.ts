@@ -11,13 +11,13 @@ import {
   Wallet,
 } from "@arkade-os/sdk";
 
-import optionVaultArtifact from "../contracts/option_vault.artifact.json" with { type: "json" };
 import {
   DEFAULT_RELAYS,
   DESK_SPREAD_BPS,
   OPTION_MAX_TENOR_S,
   OPTION_MIN_TENOR_S,
   OPTION_VAULT_PROGRAM_ID,
+  OPTION_VAULT_V1_PROGRAM_ID,
   PAIR,
   QUOTE_TTL_S,
   type OptionKind,
@@ -41,7 +41,7 @@ import {
 import { assertNetworkMatch, networkProfile } from "../protocol/network.ts";
 import { connectTransport, nostrPubkey, type Incoming } from "../protocol/nostr.ts";
 import { coveredCallTiers, quoteOptionPremium } from "../protocol/pricing.ts";
-import { intentProgram } from "../protocol/programs.ts";
+import { intentProgram, optionVaultArtifactFor } from "../protocol/programs.ts";
 import { openSqliteStorage, revision } from "../protocol/sqlite-storage.ts";
 import { fetchOracleStatus, parseOracleKey, parseOracleLatest, serviceOrigin, type OracleLatest } from "../settle/oracle.ts";
 import { Book, hasOracle, outlay, pageQuotes, quoteCounts, type QuoteFilter, type QuoteRow } from "./book.ts";
@@ -135,7 +135,7 @@ const spreadBps = process.env.DESK_SPREAD_BPS?.trim() ? Number(process.env.DESK_
 if (!Number.isFinite(spreadBps) || spreadBps < 0 || spreadBps >= 5_000) {
   throw new Error("DESK_SPREAD_BPS must be in [0, 5000)");
 }
-const allowedKinds = parseIntList<OptionKind>(process.env.DESK_ALLOWED_KINDS, [0, 1, 2, 3]);
+const allowedKinds = parseIntList<OptionKind>(process.env.DESK_ALLOWED_KINDS, [0, 1, 2, 3, 4]);
 const allowedSides = parseIntList<OptionSide>(process.env.DESK_ALLOWED_SIDES, [0, 1]);
 const minTenorS = process.env.DESK_MIN_TENOR_S?.trim() ? Number(process.env.DESK_MIN_TENOR_S) : OPTION_MIN_TENOR_S;
 const poolsEnabled = process.env.DESK_POOLS_ENABLED?.trim() !== "0" && process.env.DESK_POOLS_ENABLED?.trim()?.toLowerCase() !== "false";
@@ -315,8 +315,10 @@ function deskExecutor(): Promise<Executor | undefined> {
 async function delegateFilledVault(row: QuoteRow) {
   const exec = await deskExecutor();
   if (!exec) return;
+  const programId = row.programId ?? OPTION_VAULT_V1_PROGRAM_ID;
   const bound = bindContracts(termsFor(row));
-  const id = await exec.ensureTemplate("reboard_vault", optionVaultArtifact as arkade.ContractArtifact, reboardVaultTemplate);
+  const templateName = programId === OPTION_VAULT_V1_PROGRAM_ID ? "reboard_vault" : "reboard_vault_v2";
+  const id = await exec.ensureTemplate(templateName, optionVaultArtifactFor(programId), reboardVaultTemplate);
   if (id) await exec.delegate(reboardVaultDelegation(id, bound));
 }
 
@@ -344,6 +346,7 @@ function termsFor(row: QuoteRow): Terms {
     voidAfter: BigInt(row.voidAfter),
     fallbackDelay: BigInt(row.fallbackDelay),
     finalExitDelay: BigInt(row.finalExitDelay),
+    programId: row.programId ?? OPTION_VAULT_V1_PROGRAM_ID,
     serverKey: client.serverKey,
     emulatorKey: client.emulatorKey!,
     hrp: netProfile.hrp,
@@ -552,6 +555,7 @@ async function onRequest(message: RfqRequest, from: string) {
     voidAfter: Number(netProfile.voidAfter),
     fallbackDelay: Number(netProfile.fallbackDelay),
     finalExitDelay: Number(netProfile.finalExitDelay),
+    programId: OPTION_VAULT_PROGRAM_ID,
     intentAddress: "",
     vaultAddress: "",
     status: "open",
@@ -635,7 +639,7 @@ function filledPosition(row: QuoteRow): OptionPosition | null {
   return parsePosition({
     v: 1,
     type: "option_position",
-    program_id: OPTION_VAULT_PROGRAM_ID,
+    program_id: row.programId ?? OPTION_VAULT_V1_PROGRAM_ID,
     rfq_id: row.rfqId,
     pair: PAIR,
     side: row.side,

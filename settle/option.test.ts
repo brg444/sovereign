@@ -13,6 +13,7 @@ import {
   FALLBACK_DELAY,
   FINAL_EXIT_DELAY,
   OPTION_VAULT_PROGRAM_ID,
+  OPTION_VAULT_V1_PROGRAM_ID,
   PAIR,
   VOID_AFTER,
 } from "../protocol/constants.ts";
@@ -24,7 +25,7 @@ import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
 import { parsePosition } from "../protocol/messages.ts";
 import { positionEvent, readPosition } from "../protocol/nostr.ts";
 import { parseOracleFixing, parseOracleKey, parseOracleLatest, serviceOrigin, type OracleFixing } from "./oracle.ts";
-import { duePositions, manualPositions, positionFromAnnouncement, termsFor } from "./positions.ts";
+import { duePositions, manualPositions, positionFromAnnouncement, settlementPositions, termsFor } from "./positions.ts";
 import { Progress } from "./progress.ts";
 import { refundOptionQuote, settleOptionQuote, settleTokenizedPool, type ChainCoin } from "./vault.ts";
 
@@ -337,4 +338,179 @@ test("Shell A OptionVault settles Covered Call ITM/OTM, Put Spread, and voids cl
   assert.equal(poolSettled.price, 5_872_826n);
   const settledPoolTx = Transaction.fromPSBT(base64.decode(submitted.at(-1)!));
   assert.equal(poolSettledPriceCents(settledPoolTx), 5_872_826n);
+});
+
+test("settler preserves V1 kind-2 vaults alongside new V2 kind-4 vaults", async () => {
+  const oracleSecret = hexToBytes(key(9).toHex());
+  const oraclePk = await key(9).xOnlyPublicKey();
+  const oraclePkHex = bytesToHex(oraclePk);
+  const strike = 5_350_000n;
+  const limit = 4_300_000n;
+  const q43 = 24_418_605n;
+
+  // Legacy V1 kind-2 vault (linear in BTC) and new V2 kind-4 vault (capped inverse put).
+  const v1Terms = await optionTerms({
+    side: 1,
+    kind: 2,
+    strike,
+    limit,
+    collateral: q43,
+    premium: 500_000n,
+    programId: OPTION_VAULT_V1_PROGRAM_ID,
+  });
+  const v2Terms = await optionTerms({
+    side: 1,
+    kind: 4,
+    strike,
+    limit,
+    collateral: q43,
+    premium: 500_000n,
+    programId: OPTION_VAULT_PROGRAM_ID,
+  });
+  const boundV1 = bindContracts(v1Terms);
+  const boundV2 = bindContracts(v2Terms);
+  assert.notEqual(boundV1.vaultAddress, boundV2.vaultAddress, "V1 and V2 use distinct vault scripts");
+  assert.throws(
+    () => bindContracts({ ...v2Terms, programId: OPTION_VAULT_V1_PROGRAM_ID }),
+    /SovereignOptionVaultV2/,
+  );
+
+  // Legacy V1 announcement (including omitted program_id) passes settlementPositions and rebuilds V1 address.
+  const v1Tx = coinTx([{ script: boundV1.vaultPkScript, amount: q43 }]);
+  const v2Tx = coinTx([{ script: boundV2.vaultPkScript, amount: q43 }]);
+  const annV1 = parsePosition({
+    v: 1,
+    type: "option_position",
+    rfq_id: "11".repeat(32),
+    pair: PAIR,
+    side: 1,
+    kind: 2,
+    collateral: q43.toString(),
+    premium: "500000",
+    strike: strike.toString(),
+    limit: limit.toString(),
+    expiry: EXPIRY,
+    exit: Number(EXIT),
+    writer_pubkey: bytesToHex(v1Terms.writerPk),
+    writer_pk_script: bytesToHex(boundV1.writerPkScript),
+    holder_pubkey: bytesToHex(v1Terms.holderPk),
+    holder_pk_script: bytesToHex(boundV1.holderPkScript),
+    oracle_pubkey: oraclePkHex,
+    backup_pubkey: bytesToHex(v1Terms.emulatorKey.subarray(1)),
+    void_after: Number(VOID_AFTER),
+    fallback_delay: Number(FALLBACK_DELAY),
+    final_exit_delay: Number(FINAL_EXIT_DELAY),
+    vault_address: boundV1.vaultAddress,
+    fill_txid: v1Tx.id,
+  });
+  const annV2 = parsePosition({
+    v: 1,
+    type: "option_position",
+    program_id: OPTION_VAULT_PROGRAM_ID,
+    rfq_id: "22".repeat(32),
+    pair: PAIR,
+    side: 1,
+    kind: 4,
+    collateral: q43.toString(),
+    premium: "500000",
+    strike: strike.toString(),
+    limit: limit.toString(),
+    expiry: EXPIRY,
+    exit: Number(EXIT),
+    writer_pubkey: bytesToHex(v2Terms.writerPk),
+    writer_pk_script: bytesToHex(boundV2.writerPkScript),
+    holder_pubkey: bytesToHex(v2Terms.holderPk),
+    holder_pk_script: bytesToHex(boundV2.holderPkScript),
+    oracle_pubkey: oraclePkHex,
+    backup_pubkey: bytesToHex(v2Terms.emulatorKey.subarray(1)),
+    void_after: Number(VOID_AFTER),
+    fallback_delay: Number(FALLBACK_DELAY),
+    final_exit_delay: Number(FINAL_EXIT_DELAY),
+    vault_address: boundV2.vaultAddress,
+    fill_txid: v2Tx.id,
+  });
+  assert.ok(annV1 && annV2);
+  assert.equal(annV1.program_id, OPTION_VAULT_V1_PROGRAM_ID);
+  assert.equal(annV2.program_id, OPTION_VAULT_PROGRAM_ID);
+
+  const watched = settlementPositions([annV1, annV2]);
+  assert.equal(watched.length, 2);
+  const rebuiltV1 = termsFor(watched[0]!, v1Terms.serverKey, v1Terms.emulatorKey);
+  const rebuiltV2 = termsFor(watched[1]!, v2Terms.serverKey, v2Terms.emulatorKey);
+  assert.equal(bindContracts(rebuiltV1).vaultAddress, boundV1.vaultAddress);
+  assert.equal(bindContracts(rebuiltV2).vaultAddress, boundV2.vaultAddress);
+
+  const coins: (ChainCoin & { script: string })[] = [
+    { txid: v1Tx.id, vout: 0, value: Number(q43), script: bytesToHex(boundV1.vaultPkScript) },
+    { txid: v2Tx.id, vout: 0, value: Number(q43), script: bytesToHex(boundV2.vaultPkScript) },
+  ];
+  const prev = new Map<string, string>([
+    [v1Tx.id, base64.encode(v1Tx.toPSBT())],
+    [v2Tx.id, base64.encode(v2Tx.toPSBT())],
+  ]);
+  const chain = {
+    async getVtxos(filter: { scripts?: string[]; spendableOnly?: boolean; spentOnly?: boolean }) {
+      const wanted = new Set(filter.scripts ?? []);
+      return { vtxos: coins.filter((coin) => wanted.has(coin.script)) };
+    },
+    async getVirtualTxs(ids: string[]) {
+      return { txs: ids.map((txid) => prev.get(txid) ?? "") };
+    },
+  };
+  const cents = 5_000_000n; // $50,000
+  const time = EXPIRY + 12;
+  const fixing: OracleFixing = {
+    expiry: EXPIRY,
+    cents,
+    price: cents * SCALE,
+    time,
+    nonce: 43n,
+    intentExpiry: time + 3_600,
+    sig: new Uint8Array(64).fill(0x11),
+    oracleSig: schnorr.sign(btcUsdFixDigest({ expiry: BigInt(EXPIRY), cents, time: BigInt(time) }), oracleSecret),
+    oraclePk,
+    oraclePkHex,
+  };
+  const emulator = {
+    async submitTx(arkTx: string, checkpointTxs: string[]) {
+      return { signedArkTx: arkTx, signedCheckpointTxs: checkpointTxs };
+    },
+  };
+  const checkpoint = CSVMultisigTapscript.decode(hexToBytes(CHECKPOINT));
+
+  // V1 kind 2 keeps original linear-in-BTC payout: floor(24_418_605 * 350_000 / 1_050_000) = 8,139,535 sats.
+  const resV1 = await settleOptionQuote({
+    chain,
+    serverKey: v1Terms.serverKey,
+    emulatorKey: v1Terms.emulatorKey,
+    emulator,
+    checkpoint,
+    fillTxid: v1Tx.id,
+    terms: rebuiltV1,
+    fixing,
+    now: EXPIRY + 60,
+  });
+  assert.equal(resV1.result, "settled");
+  if (resV1.result === "settled") {
+    assert.equal(resV1.holder, 8_139_535n);
+    assert.equal(resV1.writer, q43 - 8_139_535n);
+  }
+
+  // V2 kind 4 pays the capped inverse put: exact 7,000,000 sats (0.07 BTC = $3,500).
+  const resV2 = await settleOptionQuote({
+    chain,
+    serverKey: v2Terms.serverKey,
+    emulatorKey: v2Terms.emulatorKey,
+    emulator,
+    checkpoint,
+    fillTxid: v2Tx.id,
+    terms: rebuiltV2,
+    fixing,
+    now: EXPIRY + 60,
+  });
+  assert.equal(resV2.result, "settled");
+  if (resV2.result === "settled") {
+    assert.equal(resV2.holder, 7_000_000n);
+    assert.equal(resV2.writer, q43 - 7_000_000n);
+  }
 });

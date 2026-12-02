@@ -100,6 +100,7 @@ export function fromAnnouncement(a: OptionPosition, user: { address: string; pub
     holderPkScript: a.holder_pk_script,
     oraclePubkey: a.oracle_pubkey,
     backupPubkey: a.backup_pubkey,
+    programId: a.program_id,
     intentAddress: "",
     vaultAddress: a.vault_address,
     userAddress: user.address,

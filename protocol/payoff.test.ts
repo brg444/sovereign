@@ -49,10 +49,41 @@ test("kind 2 Bounded Put Spread with Protection Limit and kind 3 Bounded Call Sp
   assert.equal(holderPayoff({ kind: 3, price: 4_500_000n, strike: 5_000_000n, limit: 6_500_000n, collateral: col }), 0n);
 });
 
+test("kind 4 Capped Inverse Put matches quant acceptance test across all limits and sides", () => {
+  const oneBtc = 100_000_000n;
+  const strike = 5_350_000n; // $53,500
+  const settle = 5_000_000n; // $50,000
+
+  // Protect: 1 BTC hedged across $43,000 (-20%), $37,500 (-30%), and $26,750 (Half, kind 1) -> 0.07 BTC ($3,500) each.
+  const q43 = (oneBtc * (strike - 4_300_000n) + 4_300_000n - 1n) / 4_300_000n;
+  assert.equal(q43, 24_418_605n); // ~0.2442 BTC
+  const q375 = (oneBtc * (strike - 3_750_000n) + 3_750_000n - 1n) / 3_750_000n;
+  assert.equal(q375, 42_666_667n);
+  assert.equal(holderPayoff({ kind: 4, price: settle, strike, limit: 4_300_000n, collateral: q43 }), 7_000_000n);
+  assert.equal(holderPayoff({ kind: 4, price: settle, strike, limit: 3_750_000n, collateral: q375 }), 7_000_000n);
+  assert.equal(holderPayoff({ kind: 1, price: settle, strike, limit: 0n, collateral: oneBtc }), 7_000_000n);
+
+  // Earn locking 1 BTC on $53,500 / $43,000 gives up ~0.2867 BTC (28,666,666 sats) at $50,000.
+  assert.equal(holderPayoff({ kind: 4, price: settle, strike, limit: 4_300_000n, collateral: oneBtc }), 28_666_666n);
+
+  // At or below lower limit -> full collateral; at or above strike -> 0.
+  assert.equal(holderPayoff({ kind: 4, price: 4_300_000n, strike, limit: 4_300_000n, collateral: q43 }), q43);
+  assert.equal(holderPayoff({ kind: 4, price: 1_000_000n, strike, limit: 4_300_000n, collateral: q43 }), q43);
+  assert.equal(holderPayoff({ kind: 4, price: strike, strike, limit: 4_300_000n, collateral: q43 }), 0n);
+  assert.equal(holderPayoff({ kind: 4, price: 6_000_000n, strike, limit: 4_300_000n, collateral: q43 }), 0n);
+
+  // Max int64 bound test: Q_MAX (10 BTC) settles cleanly without overflow.
+  const maxPay = holderPayoff({ kind: 4, price: settle, strike, limit: 4_300_000n, collateral: Q_MAX });
+  assert.equal(maxPay, 286_666_666n);
+  assert.ok(maxPay > 0n && maxPay < Q_MAX);
+});
+
 test("validatePayoffParams rejects invalid limits and out-of-range collateral", () => {
   assert.throws(() => validatePayoffParams({ kind: 0, strike: 5_000_000n, limit: 1n, collateral: 100_000n }));
   assert.throws(() => validatePayoffParams({ kind: 2, strike: 5_000_000n, limit: 5_000_000n, collateral: 100_000n }));
   assert.throws(() => validatePayoffParams({ kind: 2, strike: 5_000_000n, limit: 0n, collateral: 100_000n }));
+  assert.throws(() => validatePayoffParams({ kind: 4, strike: 5_000_000n, limit: 5_000_000n, collateral: 100_000n }));
+  assert.throws(() => validatePayoffParams({ kind: 4, strike: 5_000_000n, limit: 0n, collateral: 100_000n }));
   assert.throws(() => validatePayoffParams({ kind: 3, strike: 5_000_000n, limit: 5_000_000n, collateral: 100_000n }));
   assert.throws(() => validatePayoffParams({ kind: 0, strike: 5_000_000n, limit: 0n, collateral: DUST_SATS }));
   assert.throws(() => validatePayoffParams({ kind: 0, strike: 5_000_000n, limit: 0n, collateral: Q_MAX + 1n }));

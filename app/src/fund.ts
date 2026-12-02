@@ -13,13 +13,18 @@ import {
 } from "@arkade-os/sdk";
 
 import intentArtifact from "../../contracts/option_intent.artifact.json" with { type: "json" };
-import vaultArtifact from "../../contracts/option_vault.artifact.json" with { type: "json" };
-import { DUST_SATS, type OptionKind, type OptionSide } from "../../protocol/constants.ts";
+import {
+  DUST_SATS,
+  OPTION_VAULT_PROGRAM_ID,
+  OPTION_VAULT_V1_PROGRAM_ID,
+  type OptionKind,
+  type OptionSide,
+} from "../../protocol/constants.ts";
 import { assertServerExit, bindContracts, directPayoutKey, payoutVtxo, type Terms } from "../../protocol/contracts.ts";
 import { cancelIntentDelegation, cancelIntentTemplate, Executor, reboardVaultDelegation, reboardVaultTemplate } from "../../protocol/executor.ts";
 import { bytesToHex, hexToBytes, xOnly } from "../../protocol/hex.ts";
 import { networkByName, networkProfile, type NetworkProfile } from "../../protocol/network.ts";
-import { intentProgram, optionVaultProgram } from "../../protocol/programs.ts";
+import { intentProgram, optionVaultArtifactFor, optionVaultProgram } from "../../protocol/programs.ts";
 import { refundOptionQuote, reboardOptionVault, type RefundOutcome } from "../../settle/vault.ts";
 import { CONFIG } from "./config.ts";
 
@@ -52,6 +57,7 @@ export type FundRequest = {
   fallbackDelay?: bigint;
   finalExitDelay?: bigint;
   exit?: bigint;
+  programId?: string;
 };
 
 export type UserBinding = {
@@ -252,6 +258,7 @@ export function termsFrom(
     voidAfter: req.voidAfter ?? ACTIVE_PROFILE.voidAfter,
     fallbackDelay: req.fallbackDelay ?? ACTIVE_PROFILE.fallbackDelay,
     finalExitDelay: req.finalExitDelay ?? ACTIVE_PROFILE.finalExitDelay,
+    programId: req.programId ?? OPTION_VAULT_PROGRAM_ID,
     serverKey: user.serverKey,
     emulatorKey: user.emulatorKey,
     hrp: ACTIVE_PROFILE.hrp,
@@ -283,6 +290,7 @@ export type StoredTerms = {
   holderPkScript: string;
   oraclePubkey: string;
   backupPubkey: string;
+  programId?: string;
 };
 
 export function storedTerms(p: StoredTerms, serverKey: Uint8Array, emulatorKey: Uint8Array): Terms {
@@ -305,6 +313,7 @@ export function storedTerms(p: StoredTerms, serverKey: Uint8Array, emulatorKey: 
     voidAfter: BigInt(p.voidAfter),
     fallbackDelay: BigInt(p.fallbackDelay),
     finalExitDelay: BigInt(p.finalExitDelay),
+    programId: p.programId ?? OPTION_VAULT_V1_PROGRAM_ID,
     serverKey,
     emulatorKey,
     hrp: ACTIVE_PROFILE.hrp,
@@ -318,7 +327,7 @@ export async function openStored(p: StoredTerms) {
   const terms = storedTerms(p, client.serverKey, client.emulatorKey);
   const bound = bindContracts(terms);
   const intent = client.contract(intentProgram(), bound.intent);
-  const vault = client.contract(optionVaultProgram(), bound.vault);
+  const vault = client.contract(optionVaultProgram(terms.programId), bound.vault);
   return { client, terms, bound, intent, vault };
 }
 
@@ -392,12 +401,14 @@ function connectExecutor(serverKey: Uint8Array, emulatorKey: Uint8Array): Promis
 /** Best effort: executord refunds an unfilled intent and renews the vault without the page open. */
 export async function registerExecutorDelegations(p: StoredTerms): Promise<{ cancel: boolean; reboard: boolean }> {
   try {
-    const { client, bound } = await openStored(p);
+    const { client, terms, bound } = await openStored(p);
     const executor = await connectExecutor(client.serverKey, client.emulatorKey!);
     if (!executor) return { cancel: false, reboard: false };
     const cancelId = await executor.ensureTemplate("cancel_intent", intentArtifact as arkade.ContractArtifact, cancelIntentTemplate);
     const cancel = cancelId ? await executor.delegate(cancelIntentDelegation(cancelId, bound)) : false;
-    const reboardId = await executor.ensureTemplate("reboard_vault", vaultArtifact as arkade.ContractArtifact, (id) => reboardVaultTemplate(id));
+    const programId = terms.programId ?? OPTION_VAULT_V1_PROGRAM_ID;
+    const reboardName = programId === OPTION_VAULT_V1_PROGRAM_ID ? "reboard_vault" : "reboard_vault_v2";
+    const reboardId = await executor.ensureTemplate(reboardName, optionVaultArtifactFor(programId), (id) => reboardVaultTemplate(id));
     const reboard = reboardId ? await executor.delegate(reboardVaultDelegation(reboardId, bound)) : false;
     return { cancel, reboard };
   } catch {

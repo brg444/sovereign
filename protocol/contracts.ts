@@ -6,7 +6,11 @@ import {
   EXIT,
   FALLBACK_DELAY,
   FINAL_EXIT_DELAY,
+  OPTION_VAULT_PROGRAM_ID,
+  OPTION_VAULT_V1_PROGRAM_ID,
   Q_MAX,
+  TOKENIZED_POOL_PROGRAM_ID,
+  TOKENIZED_POOL_V1_PROGRAM_ID,
   VOID_AFTER,
   type OptionKind,
   type OptionSide,
@@ -18,10 +22,10 @@ import { exitSequence, hashpricePositionProgram, intentProgram, optionVaultProgr
 export type Terms = {
   /** 0 = client writes option (Earn / Covered Call); 1 = client holds option (Protect / Buy Put or Call). */
   side: OptionSide;
-  /** 0 Covered Call / Discount Certificate, 1 Inverse Put, 2 Put Spread, 3 Call Spread. */
+  /** 0 Covered Call / Discount Certificate, 1 Inverse Put, 2 Put Spread, 3 Call Spread, 4 Capped Inverse Put. */
   kind: OptionKind;
   strike: bigint;
-  /** 0 for kinds 0 & 1; Protection Limit for kind 2; Cap for kind 3. */
+  /** 0 for kinds 0 & 1; Protection Limit for kinds 2 & 4; Cap for kind 3. */
   limit: bigint;
   collateral: bigint;
   premium: bigint;
@@ -42,6 +46,8 @@ export type Terms = {
   voidAfter?: bigint;
   fallbackDelay?: bigint;
   finalExitDelay?: bigint;
+  /** OptionVault program version (`SovereignOptionVaultV2` default; `SovereignOptionVaultV1` for legacy positions). */
+  programId?: string;
   /** Bech32m address HRP ("ark" on Bitcoin mainnet, "tark" on Mutinynet/regtest). */
   hrp?: string;
 };
@@ -81,6 +87,7 @@ export type PoolTerms = {
   operatorExitDelay?: bigint;
   serverKey: Uint8Array;
   emulatorKey: Uint8Array;
+  programId?: string;
   hrp?: string;
 };
 
@@ -240,7 +247,11 @@ export function bindContracts(terms: Terms): Bound {
     finalExitDelay: exitSequence(finalExitDelay),
     server: serverKey,
   };
-  const vaultScript = new arkade.ArkadeProgramScript(optionVaultProgram(), vaultArgs, keys);
+  const programId = terms.programId ?? OPTION_VAULT_PROGRAM_ID;
+  if (programId === OPTION_VAULT_V1_PROGRAM_ID && terms.kind === 4) {
+    throw new Error("kind 4 requires SovereignOptionVaultV2");
+  }
+  const vaultScript = new arkade.ArkadeProgramScript(optionVaultProgram(programId), vaultArgs, keys);
 
   const userPk = terms.side === 0 ? writerPk : holderPk;
   const user = terms.side === 0 ? writer : holder;
@@ -313,7 +324,11 @@ export function bindTokenizedPool(terms: PoolTerms): BoundPool {
     operatorExitDelay: exitSequence(operatorExitDelay),
     server: serverKey,
   };
-  const poolScript = new arkade.ArkadeProgramScript(tokenizedPoolProgram(), poolArgs, keys);
+  const programId = terms.programId ?? TOKENIZED_POOL_PROGRAM_ID;
+  if (programId === TOKENIZED_POOL_V1_PROGRAM_ID && terms.kind === 4) {
+    throw new Error("kind 4 requires SovereignTokenizedPoolV2");
+  }
+  const poolScript = new arkade.ArkadeProgramScript(tokenizedPoolProgram(programId), poolArgs, keys);
   const hrp = terms.hrp ?? networks.mutinynet.hrp;
   return {
     poolAddress: addressOf(poolScript, serverKey, hrp),

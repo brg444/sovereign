@@ -10,25 +10,29 @@ pragma arkade ^0.1.0;
 //      writer receives collateral - holderPay = min(collateral, collateral * strike / st)
 //   1: BTC/USD Inverse Limited Put (limit = 0)
 //      holder receives 0 if st >= strike, else min(collateral, collateral * (strike - st) / st)
-//   2: Bounded Put Spread (0 < limit < strike; limit = Protection Limit)
+//   2: Bounded Put Spread (legacy linear-in-BTC; 0 < limit < strike; limit = Protection Limit)
 //      holder receives 0 if st >= strike, collateral if st <= limit,
 //      else collateral * (strike - st) / (strike - limit)
 //   3: Bounded Call Spread (strike < limit <= PRICE_MAX; limit = Cap)
 //      holder receives 0 if st <= strike, collateral if st >= limit,
 //      else collateral * (st - strike) / (limit - strike)
+//   4: Capped Inverse Put (0 < limit < strike; linear in USD between strike and limit)
+//      derived notional N = collateral * limit / (strike - limit)
+//      holder receives 0 if st >= strike, collateral if st <= limit,
+//      else min(collateral, N * (strike - st) / st)
 library Payoffs {
   const int DUST = 330;
   const int Q_MAX = 1000000000;
   const int PRICE_MAX = 1000000000;
 
   function validateParams(int kind, int strike, int limit, int collateral) {
-    require(kind >= 0 && kind <= 3, "kind");
+    require(kind >= 0 && kind <= 4, "kind");
     require(strike > 0 && strike <= PRICE_MAX, "strike");
     require(collateral > DUST && collateral <= Q_MAX, "collateral");
     if (kind == 0 || kind == 1) {
       require(limit == 0, "limit unused");
     }
-    if (kind == 2) {
+    if (kind == 2 || kind == 4) {
       require(limit > 0 && limit < strike, "put limit");
     }
     if (kind == 3) {
@@ -69,6 +73,19 @@ library Payoffs {
       } else {
         if (st > strike) {
           ph = collateral * (st - strike) / (limit - strike);
+        }
+      }
+    }
+    if (kind == 4) {
+      if (st <= limit) {
+        ph = collateral;
+      } else {
+        if (st < strike) {
+          int notional = collateral * limit / (strike - limit);
+          ph = notional * (strike - st) / st;
+          if (ph > collateral) {
+            ph = collateral;
+          }
         }
       }
     }

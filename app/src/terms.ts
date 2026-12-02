@@ -12,14 +12,16 @@ import { normCdf } from "../../protocol/pricing.ts";
  *
  * Protect buys a put from the desk (side 1). Protection starts at the strike
  * and stops at the Protection Limit. At half the strike that is the limited
- * inverse put (kind 1), which pays the exact dollar fall per Bitcoin protected;
- * higher limits use the put spread (kind 2), which pays in a straight line, in
- * Bitcoin, from nothing at the strike to the full amount locked at the limit.
+ * inverse put (kind 1, N = Q); higher limits use the capped inverse put
+ * (kind 4, Q = ceil(N * (K - L) / L)), so both offset the exact dollar fall on
+ * the BTC hedged between strike and limit and pay Q below the limit.
  *
- * Underwrite writes the put instead (side 0, kind 1 or 2): the client locks
- * Bitcoin and is paid today, and the desk takes Bitcoin from the vault as the
- * price falls below the strike, all of it at half the strike (kind 1) or at the
- * chosen limit (kind 2). Above the strike all the Bitcoin comes back.
+ * Underwrite (Earn -> Downside risk) writes the opposite side of that same
+ * capped inverse put (side 0, kind 1 at half or kind 4 at higher limits): the
+ * client locks Q BTC and is paid today, covering the dollar fall on derived
+ * notional N = floor(Q * L / (K - L)) down to the limit where all Q is lost.
+ * Above the strike all Q comes back. Legacy kind 2 positions remain supported
+ * for existing vaults.
  *
  * Upside buys a call spread from the desk (side 1, kind 3): it pays in a
  * straight line, in Bitcoin, from nothing at the strike to the full amount
@@ -109,10 +111,10 @@ export function protectTerms(input: {
     return { side: 1, kind: 1, strike, limit: 0, floor: Math.round(strike / 2), collateral: input.notional, notional: input.notional, expiry };
   }
   const limit = Math.min(strike - STEP_CENTS, roundStrike(strike * (1 - input.limitPct / 100)));
-  // Sized so the payout at the limit is worth the dollar fall on the Bitcoin protected.
+  // Desk locks Q = ceil(N * (K - L) / L) so buyer receives exact dollar fall on N down to L.
   const num = input.notional * BigInt(strike - limit);
   const collateral = (num + BigInt(limit) - 1n) / BigInt(limit);
-  return { side: 1, kind: 2, strike, limit, floor: limit, collateral, notional: input.notional, expiry };
+  return { side: 1, kind: 4, strike, limit, floor: limit, collateral, notional: input.notional, expiry };
 }
 
 export function upsideTerms(input: {
@@ -145,7 +147,15 @@ export function underwriteTerms(input: {
     return { side: 0, kind: 1, strike, limit: 0, floor: Math.round(strike / 2), collateral: input.collateral, notional: input.collateral, expiry };
   }
   const limit = Math.min(strike - STEP_CENTS, roundStrike(strike * (1 - input.limitPct / 100)));
-  return { side: 0, kind: 2, strike, limit, floor: limit, collateral: input.collateral, notional: input.collateral, expiry };
+  return { side: 0, kind: 4, strike, limit, floor: limit, collateral: input.collateral, notional: input.collateral, expiry };
+}
+
+/** Derived BTC notional N = floor(Q * L / (K - L)) for a capped inverse put (kind 4), or Q for kind 1. */
+export function derivedNotional(terms: Pick<OptionTerms, "kind" | "strike" | "limit" | "collateral">): bigint {
+  if (terms.kind === 4 && terms.limit > 0 && terms.strike > terms.limit) {
+    return (terms.collateral * BigInt(terms.limit)) / BigInt(terms.strike - terms.limit);
+  }
+  return terms.collateral;
 }
 
 /** The desk's price before it is asked: the same Deribit surface and spread the desk uses. */

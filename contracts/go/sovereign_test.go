@@ -296,9 +296,15 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 
 	// 0a. OTM (strike $65,000 > $58,728.26): writer keeps 100%
 	ccOtm := compileArtifact(t, art, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d1.expiry), keys)
-	const wantTsVaultPkScript = "5120168e4b2c2f796a0e54ab027def85bfa856e5e76d12d63f0f9ddfe46bf8598b93"
-	if got := hex.EncodeToString(ccOtm.pkScript); got != wantTsVaultPkScript {
-		t.Fatalf("Go/TS OptionVault pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultPkScript)
+	const wantTsVaultV2PkScript = "51208d86fe8d086674a2bd97345791eb2300cdb297acbed15aa8a207d23392dcad7a"
+	if got := hex.EncodeToString(ccOtm.pkScript); got != wantTsVaultV2PkScript {
+		t.Fatalf("Go/TS OptionVault V2 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultV2PkScript)
+	}
+	artV1Parity := loadArtifact(t, "legacy/option_vault_v1.artifact.json")
+	ccOtmV1 := compileArtifact(t, artV1Parity, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d1.expiry), keys)
+	const wantTsVaultV1PkScript = "5120168e4b2c2f796a0e54ab027def85bfa856e5e76d12d63f0f9ddfe46bf8598b93"
+	if got := hex.EncodeToString(ccOtmV1.pkScript); got != wantTsVaultV1PkScript {
+		t.Fatalf("Go/TS OptionVault V1 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultV1PkScript)
 	}
 	if err := runSettle(ccOtm, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: writerScript}}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
 		t.Fatalf("kind 0 OTM should pay writer 100%%: %v", err)
@@ -379,6 +385,61 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 		{Value: spreadCol - wantHolder3, PkScript: writerScript},
 	}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
 		t.Fatalf("kind 3 mid-band call spread should succeed: %v", err)
+	}
+
+	// Kind 4: Capped Inverse Put (linear in USD between strike and limit)
+	// 4a. Protect 1 BTC ($65,000 strike, $52,000 limit -> Q = 0.25 BTC = 25,000,000 sats) at $58,728.26
+	//     notional = 25_000_000 * 5_200_000 / 1_300_000 = 100_000_000 (1 BTC)
+	//     holder = 100_000_000 * (6_500_000 - 5_872_826) / 5_872_826 = 10,679,253 sats ($6,271.74 exact fall)
+	const cipCol int64 = 25_000_000
+	cipMid := compileArtifact(t, art, optionVaultArgs(4, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 5_200_000, cipCol, 1_000_000, d1.expiry), keys)
+	cipNotional := (cipCol * 5_200_000) / (6_500_000 - 5_200_000)
+	wantHolder4 := (cipNotional * (6_500_000 - d1.cents)) / d1.cents
+	if err := runSettle(cipMid, cipCol, []*wire.TxOut{
+		{Value: wantHolder4, PkScript: holderScript},
+		{Value: cipCol - wantHolder4, PkScript: writerScript},
+	}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+		t.Fatalf("kind 4 mid-band capped inverse put should succeed: %v", err)
+	}
+	// 4b. Earn locking 1 BTC on same $65k/$52k terms (N = 4 BTC) gives up 4x the Protect payout
+	cipEarn1 := compileArtifact(t, art, optionVaultArgs(4, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 5_200_000, oneBtc, 4_000_000, d1.expiry), keys)
+	cipEarnNotional := (oneBtc * 5_200_000) / (6_500_000 - 5_200_000)
+	wantHolder4Earn := (cipEarnNotional * (6_500_000 - d1.cents)) / d1.cents
+	if err := runSettle(cipEarn1, oneBtc, []*wire.TxOut{
+		{Value: wantHolder4Earn, PkScript: holderScript},
+		{Value: oneBtc - wantHolder4Earn, PkScript: writerScript},
+	}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+		t.Fatalf("kind 4 Earn 1 BTC capped inverse put should succeed: %v", err)
+	}
+	// 4c. Below limit ($80k strike, $60k limit, st = $58,728.26) -> 100% holder
+	cipMax := compileArtifact(t, art, optionVaultArgs(4, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 8_000_000, 6_000_000, cipCol, 1_000_000, d1.expiry), keys)
+	if err := runSettle(cipMax, cipCol, []*wire.TxOut{{Value: cipCol, PkScript: holderScript}}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+		t.Fatalf("kind 4 below lower limit should pay holder 100%%: %v", err)
+	}
+	// 4d. Above strike ($55k strike, $44k limit, st = $58,728.26) -> 100% writer
+	cipOtm := compileArtifact(t, art, optionVaultArgs(4, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 5_500_000, 4_400_000, cipCol, 1_000_000, d1.expiry), keys)
+	if err := runSettle(cipOtm, cipCol, []*wire.TxOut{{Value: cipCol, PkScript: writerScript}}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+		t.Fatalf("kind 4 above strike should pay writer 100%%: %v", err)
+	}
+	// 4e. Max int64 bound test: Q_MAX (10 BTC) settles cleanly without overflow
+	cipTen := compileArtifact(t, art, optionVaultArgs(4, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 5_200_000, tenBtc, 15_000_000, d1.expiry), keys)
+	cipTenN := (tenBtc * 5_200_000) / (6_500_000 - 5_200_000)
+	wantHolder4Ten := (cipTenN * (6_500_000 - d1.cents)) / d1.cents
+	if err := runSettle(cipTen, tenBtc, []*wire.TxOut{
+		{Value: wantHolder4Ten, PkScript: holderScript},
+		{Value: tenBtc - wantHolder4Ten, PkScript: writerScript},
+	}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+		t.Fatalf("kind 4 Q_MAX (10 BTC) settle should succeed without overflow: %v", err)
+	}
+
+	// Legacy V1 artifact compatibility: frozen option_vault_v1.artifact.json still settles kind 2 identically
+	artV1 := loadArtifact(t, "legacy/option_vault_v1.artifact.json")
+	psV1 := compileArtifact(t, artV1, optionVaultArgs(2, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 5_200_000, spreadCol, 1_000_000, d1.expiry), keys)
+	if err := runSettle(psV1, spreadCol, []*wire.TxOut{
+		{Value: wantHolder2, PkScript: holderScript},
+		{Value: spreadCol - wantHolder2, PkScript: writerScript},
+	}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+		t.Fatalf("legacy V1 kind 2 put spread must remain settleable: %v", err)
 	}
 
 	// Security rejections
@@ -562,9 +623,15 @@ func TestTokenizedPoolIssueBurnSettleRedeemReboard(t *testing.T) {
 	const unitCol int64 = 10_000_000
 	const strike int64 = 5_000_000
 	pool := compileArtifact(t, art, poolArgs(0, strike, 0, unitCol, d1.expiry, oracle.PubKey(), pulse.PubKey(), ctrlTxid, longTxid, shortTxid), keys)
-	const wantTsPoolPkScript = "51209ee737e67d8fc5cff6f8bcc9dd16860729883675bb180cc734110039b92546ba"
-	if got := hex.EncodeToString(pool.pkScript); got != wantTsPoolPkScript {
-		t.Fatalf("Go/TS TokenizedPool pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsPoolPkScript)
+	const wantTsPoolV2PkScript = "5120bcb66f651526d027841bb4b5d1e12e39817c3ca6ed8ece612457dfc981a28218"
+	if got := hex.EncodeToString(pool.pkScript); got != wantTsPoolV2PkScript {
+		t.Fatalf("Go/TS TokenizedPool V2 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsPoolV2PkScript)
+	}
+	artPoolV1 := loadArtifact(t, "legacy/tokenized_pool_v1.artifact.json")
+	poolV1 := compileArtifact(t, artPoolV1, poolArgs(0, strike, 0, unitCol, d1.expiry, oracle.PubKey(), pulse.PubKey(), ctrlTxid, longTxid, shortTxid), keys)
+	const wantTsPoolV1PkScript = "51209ee737e67d8fc5cff6f8bcc9dd16860729883675bb180cc734110039b92546ba"
+	if got := hex.EncodeToString(poolV1.pkScript); got != wantTsPoolV1PkScript {
+		t.Fatalf("Go/TS TokenizedPool V1 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsPoolV1PkScript)
 	}
 
 	// Build prevTx for unsettled pool coin (pot = DUST = 330 sats, 1 unit of ctrlId)

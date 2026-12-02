@@ -54,6 +54,28 @@ export function limitedPutFairFractionBtc(spot: number, strike: number, years: n
 }
 
 /**
+ * Exact Black-Scholes fair value fraction (of `collateral` Q BTC) for a capped inverse put
+ * (`contracts/payoffs.ark` kind 4, `0 < L < K`):
+ *   notional N = Q * L / (K - L)
+ *   BTC payout = min(Q, N * max(K - S_T, 0) / S_T)
+ *   USD payout = N * max(K - S_T, 0) - N * (K / L) * max(L - S_T, 0)
+ *   V_BTC / Q  = (L * Put_BTC(K) - K * Put_BTC(L)) / (K - L)
+ * Reduces identically to `limitedPutFairFractionBtc` when `L = K / 2` (`N = Q`).
+ */
+export function cappedInversePutFairFractionBtc(
+  spot: number,
+  strike: number,
+  limit: number,
+  years: number,
+  vol: number,
+): number {
+  if (!(spot > 0) || !(strike > 0) || !(limit > 0) || limit >= strike) return 0;
+  const pK = putFairFractionBtc(spot, strike, years, vol);
+  const pL = putFairFractionBtc(spot, limit, years, vol);
+  return Math.max(0, Math.min(1, (limit * pK - strike * pL) / (strike - limit)));
+}
+
+/**
  * BTC-measure expectations (`r = 0`, where numeraire change `dQ_BTC/dQ_USD = S_T/S_0`
  * gives `S_T = S_0 * exp(+0.5 * s^2 + s * W)` with `s = vol * sqrt(years)`):
  *   E^{Q_BTC}[max(K - S_T, 0)] = K * N(-d1) - S_0 * exp(s^2) * N(-(d1 + s))
@@ -117,6 +139,7 @@ export function optionFairFraction(input: {
   const { kind, spotCents, strikeCents, limitCents, years, vol } = input;
   if (kind === 0) return callFairFractionBtc(spotCents, strikeCents, years, vol);
   if (kind === 1) return limitedPutFairFractionBtc(spotCents, strikeCents, years, vol);
+  if (kind === 4) return cappedInversePutFairFractionBtc(spotCents, strikeCents, limitCents, years, vol);
   return linearSpreadFairFraction(kind, spotCents, strikeCents, limitCents, years, vol);
 }
 

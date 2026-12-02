@@ -1,6 +1,11 @@
 import { generateSecretKey } from "nostr-tools/pure";
 
-import { OPTION_VAULT_PROGRAM_ID, PAIR, QUOTE_TTL_S } from "../../protocol/constants.ts";
+import {
+  OPTION_VAULT_PROGRAM_ID,
+  PAIR,
+  QUOTE_TTL_S,
+  SUPPORTED_OPTION_VAULT_PROGRAM_IDS,
+} from "../../protocol/constants.ts";
 import { bindContracts } from "../../protocol/contracts.ts";
 import { bytesToHex, xOnly } from "../../protocol/hex.ts";
 import { premiumRefusal, type RfqQuote, type RfqRefusal, type RfqRequest } from "../../protocol/messages.ts";
@@ -217,6 +222,7 @@ export async function requestQuotes(input: {
       holderPkScript: p.holder_pk_script,
       oraclePubkey: p.oracle_pubkey,
       backupPubkey: p.backup_pubkey,
+      programId: OPTION_VAULT_PROGRAM_ID,
       intentAddress: p.intent_address,
       vaultAddress: p.vault_address,
       userAddress: user.address,
@@ -252,7 +258,7 @@ export function watchMyPositions(userPkScript: string, onPosition: (position: Op
       const deskIs = position.side === 0 ? position.holder_pubkey : position.writer_pubkey;
       const userScript = position.side === 0 ? position.writer_pk_script : position.holder_pk_script;
       if (!desks.has(deskIs) || userScript !== mine) return;
-      if (position.program_id !== OPTION_VAULT_PROGRAM_ID) return;
+      if (!(SUPPORTED_OPTION_VAULT_PROGRAM_IDS as readonly string[]).includes(position.program_id)) return;
       if (!oracleKeyMatches(position.oracle_pubkey)) return;
       void announcementBinds(position).then((ok) => {
         if (ok && !closed) onPosition(position);
@@ -297,6 +303,7 @@ async function announcementBinds(a: OptionPosition): Promise<boolean> {
       holderPkScript: a.holder_pk_script,
       oraclePubkey: a.oracle_pubkey,
       backupPubkey: a.backup_pubkey,
+      programId: a.program_id,
     }, serverKey, emulatorKey));
     return bound.vaultAddress === a.vault_address
       && bytesToHex(bound.writerPkScript) === a.writer_pk_script

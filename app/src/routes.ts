@@ -122,9 +122,9 @@ export function pill(s: Status): string {
   return `<span class="pill ${cls} mono">${label}</span>`;
 }
 
-/** Bitcoin a bought position is about: its collateral for the limited put, sized back from the limit for the spreads. */
+/** Bitcoin a bought position is about: its collateral for the limited put, sized back from the limit for spreads and capped inverse puts. */
 export function notionalOf(p: Position): bigint {
-  if (p.side === 0 || (p.kind !== 2 && p.kind !== 3)) return BigInt(p.collateral);
+  if (p.side === 0 || (p.kind !== 2 && p.kind !== 3 && p.kind !== 4)) return BigInt(p.collateral);
   const strike = BigInt(p.strike);
   const limit = BigInt(p.limit);
   const width = strike > limit ? strike - limit : limit - strike;
