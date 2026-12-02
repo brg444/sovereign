@@ -93,6 +93,8 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
   const path = (key: "with" | "without") => points.map((p, i) => `${i ? "L" : "M"}${X(p.x)} ${Y(p[key])}`).join(" ");
   parts.push(`<path class="unprot" d="${path("without")}"></path>`);
   parts.push(`<path class="prot" d="${path("with")}"></path>`);
+  // The scrubber (main.ts attachScrub) moves these to the price under the pointer.
+  parts.push(`<g class="scrub" visibility="hidden"><line class="scrub-x" y1="${top}" y2="${baseY}"></line>${terms.kind === 3 ? "" : `<circle class="scrub-without" r="3.5"></circle>`}<circle class="scrub-with" r="4.5"></circle></g>`);
 
   if (options.fixCents !== undefined) {
     const fx = X(Math.min(x1, Math.max(x0, options.fixCents)));
@@ -120,7 +122,8 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
     : terms.kind === 3
       ? "Your result in dollars on the date, after the cost"
       : "Dollar value on the date, holding only and with protection";
-  return `<svg class="ch" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${what}, by Bitcoin's price">${parts.join("")}</svg>`;
+  const frame = `data-x0="${x0}" data-x1="${x1}" data-left="${left}" data-right="${right}" data-top="${top}" data-bottom="${bottom}" data-ymin="${yMin}" data-ymax="${yMax}"`;
+  return `<svg class="ch" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${what}, by Bitcoin's price" ${frame}>${parts.join("")}</svg>`;
 }
 
 export type PoolChartInput = {

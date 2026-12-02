@@ -3,7 +3,7 @@ import { btcUsdCents, fetchSurface, type SurfacePoint } from "../../protocol/der
 import { usdPerPhDayAt, type HashpriceBundleSide, type NetworkHashprice, type PoolTradeAction } from "../../protocol/hashprice.ts";
 import type { OptionPosition } from "../../protocol/messages.ts";
 import { poolValueChart, valueChart } from "./chart.ts";
-import { rfqReady } from "./config.ts";
+import { CONFIG, rfqReady } from "./config.ts";
 import { explainError } from "./explain.ts";
 import { apyText, btc, btcShort, clock, day, dayTime, esc, parseBtc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
 import {
@@ -204,13 +204,42 @@ function shell(r: Route, content: string): string {
   return `
 <div class="bar"><header class="top">
   <a class="brand" href="#/">${LOGO}<span class="b1">Sovereign</span><span class="b2">Bitcoin</span></a>
+  ${networkBadge()}
   ${navHtml(r, count)}
   <a class="miners" href="#/hashprice"${r.name === "hashprice" ? ' aria-current="page"' : ""}>For miners</a>
   <button type="button" class="theme" data-act="theme" aria-label="Switch between light and dark">${THEME_ICON}</button>
   ${walletHtml()}
 </header></div>
 ${state.notice ? `<p class="notice" role="status">${esc(state.notice)} <button type="button" class="textbtn" data-act="dismiss">Dismiss</button></p>` : ""}
-<main class="page" id="main">${content}</main>`;
+<main class="page" id="main">${content}</main>
+${footerHtml()}`;
+}
+
+/** The network's name in a sentence, for anything that is not Bitcoin's main network. */
+function testNetwork(): string | null {
+  if (ACTIVE_PROFILE.isMainnet) return null;
+  const names: Record<string, string> = { mutinynet: "Mutinynet", signet: "Signet", testnet: "Testnet", regtest: "a local regtest network" };
+  return names[CONFIG.network] ?? CONFIG.network;
+}
+
+function networkBadge(): string {
+  const net = testNetwork();
+  return net ? `<span class="net" title="This page runs on ${esc(net)}, where the Bitcoin has no value.">Test network</span>` : "";
+}
+
+function footerHtml(): string {
+  const net = testNetwork();
+  return `
+<footer class="site-foot">
+  <div class="foot-in">
+    <a class="foot-brand" href="#/">${LOGO}<span>Sovereign</span></a>
+    <nav class="foot-nav" aria-label="Footer">
+      <a href="#/">Earn</a><a href="#/protect">Protect</a><a href="#/positions">Positions</a><a href="#/how">How it works</a><a href="#/hashprice">For miners</a>
+    </nav>
+    <p class="foot-note">You can lose all of what you pay or lock, and a contract runs until its date. Figures shown before a firm price are estimates from Deribit’s Bitcoin options market, not offers from the desk.</p>
+    ${net ? `<p class="foot-net">${networkBadge()}<span>This page runs on ${esc(net)}, where the Bitcoin has no value.</span></p>` : ""}
+  </div>
+</footer>`;
 }
 
 function seg<T>(name: string, values: T[], current: T, label: (v: T) => string, aria: string): string {
@@ -938,15 +967,6 @@ function positionsList(): string {
   return positionsListHtml(state.positions, state.address, helpButton("positions")) + poolHoldingsHtml();
 }
 
-function stepsHtml(labels: string[], reached: number, fixedIndex = -1): string {
-  return `<ol class="steps mono">${labels
-    .map((label, i) => {
-      const cls = i < reached ? (i === fixedIndex ? "done fixed" : "done") : i === reached ? "now" : "";
-      return `<li class="${cls}">${label}</li>`;
-    })
-    .join("")}</ol>`;
-}
-
 function txLink(txid: string): string {
   if (!txid) return "—";
   const short = `${txid.slice(0, 10)}…${txid.slice(-6)}`;
@@ -975,8 +995,8 @@ function positionLine(p: Position): string {
     case "active": {
       const extra = p.refundable ? " A second deposit is still on the deposit address: take it back below." : "";
       return p.side === 0
-        ? `Your Bitcoin is locked until ${dayTime(p.expiry)}. The premium is in your wallet.${extra}`
-        : `${p.kind === 3 ? "Upside" : "Protection"} is active until ${dayTime(p.expiry)}. The desk’s ${btc(BigInt(p.collateral))} is locked in the contract.${extra}`;
+        ? `Your Bitcoin is locked in the contract and the premium is in your wallet. Whatever comes back arrives in your wallet automatically on the date.${extra}`
+        : `The desk’s ${btc(BigInt(p.collateral))} is locked in the contract, and any payout arrives in your wallet automatically on the date.${extra}`;
     }
     case "fixing": {
       const window = `${Math.round(p.voidAfter / 3600)} hours`;
@@ -993,12 +1013,75 @@ function positionLine(p: Position): string {
   }
 }
 
+const ICON_OK = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+const ICON_WAIT = `<svg class="st-wait" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
+const ICON_CLOCK = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`;
+const ICON_INFO = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.2"/></svg>`;
+
+/** Days from now to a time, in words: "today", "tomorrow", "in 29 days". */
+function inDays(unix: number): string {
+  const days = Math.round((unix - now()) / 86_400);
+  return days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+/** The top of a position: where it stands, said once, with what happens next. */
+function positionHero(p: Position): string {
+  const date = dayTime(p.expiry);
+  const [tone, icon, title] = ((): [string, string, string] => {
+    switch (p.status) {
+      case "sending":
+        return p.walletTxid ? ["wait", ICON_WAIT, "Your deposit is on its way"] : ["wait", ICON_WAIT, "Send from your wallet to open the contract"];
+      case "deposited":
+        return ["wait", ICON_WAIT, "Your deposit arrived, and the desk is opening the contract"];
+      case "checking":
+        return ["wait", ICON_WAIT, "Checking this position"];
+      case "active":
+        return ["ok", ICON_OK, "Your contract is open"];
+      case "fixing":
+        return ["fix", ICON_CLOCK, "Waiting for the price on the date"];
+      case "settled":
+        return ["ok", ICON_OK, "Settled and paid to your wallet"];
+      case "refunded":
+        return ["plain", ICON_INFO, "Refunded to both sides"];
+      case "missed":
+        return ["plain", ICON_INFO, "The desk did not fill in time"];
+      case "lapsed":
+        return ["plain", ICON_INFO, "The price lapsed before a deposit arrived"];
+      case "returned":
+        return ["plain", ICON_INFO, "Your deposit came back to your wallet"];
+    }
+  })();
+  const when = p.status === "active" ? `<p class="pos-when mono">Settles ${date}, ${inDays(p.expiry)}</p>` : "";
+  return `<div class="pos-hero ${tone}" role="status"><span class="pos-icon">${icon}</span><div><h2 class="pos-title">${title}</h2>${when}<p class="status">${positionLine(p)}</p></div></div>`;
+}
+
+/** The life of a position, from the agreed price to the payout, with a time or a transaction for each step reached. */
+function timelineHtml(p: Position): string {
+  const reached: Record<Status, number> = { sending: 1, deposited: 2, missed: 1, lapsed: 1, returned: 1, active: 3, fixing: 4, settled: 5, refunded: 5, checking: 3 };
+  const stopped = p.status === "missed" || p.status === "lapsed" || p.status === "returned";
+  const at = reached[p.status];
+  const fix = p.fixCents ? price(Number(p.fixCents)) : "";
+  const received = p.received ? btc(BigInt(p.received)) : "";
+  const steps: Array<[string, string]> = [
+    ["Price agreed with the desk", p.createdAt ? dayTime(p.createdAt) : ""],
+    ["Deposit sent from your wallet", p.fundingTxid || p.walletTxid ? txLink(p.fundingTxid || p.walletTxid) : p.status === "sending" ? "Waiting for your wallet" : ""],
+    ["Contract opened", p.fillTxid ? txLink(p.fillTxid) : ""],
+    [fix ? `Price fixed at ${fix}` : "Price fixed on the date", dayTime(p.expiry)],
+    [p.status === "refunded" ? "Refunded to your wallet" : "Paid to your wallet", received ? `${received}${p.settleTxid ? ` · ${txLink(p.settleTxid)}` : ""}` : ""],
+  ];
+  return `<ol class="ptl" aria-label="Timeline">${steps
+    .map(([label, detail], i) => {
+      const cls = i < at ? (i === 3 ? "done fixed" : "done") : i === at && !stopped && !TERMINAL.includes(p.status) ? "now" : stopped && i >= at ? "off" : "";
+      return `<li class="${cls}"><span class="ptl-dot" aria-hidden="true"></span><span class="ptl-label">${label}</span>${detail ? `<span class="ptl-detail mono">${detail}</span>` : ""}</li>`;
+    })
+    .join("")}</ol>`;
+}
+
 function positionSheet(p: Position): string {
   const t = termsOf(p);
   const premium = BigInt(p.premium);
   const spot = state.spot ?? Number(p.spotCents || p.strike);
   const fix = p.fixCents ? Number(p.fixCents) : null;
-  const reached: Record<Status, number> = { sending: 1, deposited: 2, missed: 1, lapsed: 1, returned: 1, active: 3, fixing: 4, settled: 5, refunded: 5, checking: 3 };
   const at = fix ?? spot;
   const paid = p.status === "settled" && p.received ? BigInt(p.received) : null;
   const fromVault = paid ?? clientAt(t, at);
@@ -1028,9 +1111,8 @@ function positionSheet(p: Position): string {
   <h1 id="psent" class="said-big">${sentence(p)}</h1>
   <div class="split">
     <section class="card pad split-half">
-      <div class="sheet-head">${pill(p.status)}<span class="mono fine">${p.desk ? `Desk ${esc(p.desk)}` : ""}</span></div>
-      <p class="status">${positionLine(p)}</p>
-      ${stepsHtml(["Price fixed", "Deposit sent", "Desk filled", "Date", "Settled"], reached[p.status], 4)}
+      ${positionHero(p)}
+      ${timelineHtml(p)}
       ${["active", "fixing", "settled"].includes(p.status) ? `<div class="ifnow"><p>${boxLabel}</p><p class="mono big2">${boxValue}</p><p class="sub">${boxSub}</p></div>` : ""}
       <div class="rows">${ledger}</div>
       ${actions.join("")}
@@ -1039,6 +1121,7 @@ function positionSheet(p: Position): string {
         <dl class="dl mono">
           <dt>Vault</dt><dd>${esc(p.vaultAddress)}</dd>
           ${p.intentAddress ? `<dt>Deposit to</dt><dd>${esc(p.intentAddress)}</dd>` : ""}
+          ${p.desk ? `<dt>Desk</dt><dd>${esc(p.desk)}</dd>` : ""}
           <dt>Product</dt><dd>${["Covered call", "Limited inverse put", "Put spread", "Call spread", "Capped inverse put"][p.kind]}, kind ${p.kind}, ${p.side === 0 ? "written by you" : "bought by you"}</dd>
           <dt>Desk key</dt><dd>${esc(p.deskPubkey)}</dd>
           <dt>Oracle key</dt><dd>${esc(p.oraclePubkey)}</dd>
@@ -2000,7 +2083,8 @@ function fitTermSheet(): void {
   main.classList.add("fitting");
   main.style.removeProperty("--air");
   for (const el of main.querySelectorAll(".gone")) el.classList.remove("gone");
-  const fits = () => document.documentElement.scrollHeight <= window.innerHeight;
+  // The page itself has to fit; the footer below it is reached by scrolling.
+  const fits = () => main.getBoundingClientRect().bottom + window.scrollY <= window.innerHeight;
   drawChartsOnce();
   const [lede, ...notes] = main.querySelectorAll<HTMLElement>(".home-head .lede, .ts-row:not(.first) p.ts-d");
   const lines = [lede, ...notes.reverse()].filter(Boolean);
@@ -2073,6 +2157,75 @@ function drawCharts(): void {
   else drawChartsOnce();
 }
 
+/**
+ * Lets a value chart be read at any price: the pointer, a finger dragging across
+ * it, or the arrow keys once it has focus move a marker along both lines and show
+ * what each is worth there. It starts from today's price.
+ */
+function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spotCents: number): void {
+  const svg = host.querySelector<SVGSVGElement>("svg.ch");
+  const marker = svg?.querySelector<SVGGElement>(".scrub");
+  if (!svg || !marker) return;
+  const f = (key: string) => Number(svg.dataset[key]);
+  const [x0, x1, left, right, top, bottom, yMin, yMax] = ["x0", "x1", "left", "right", "top", "bottom", "ymin", "ymax"].map(f) as [number, number, number, number, number, number, number, number];
+  const W = svg.width.baseVal.value;
+  const H = svg.height.baseVal.value;
+  const plot = W - left - right;
+  const X = (cents: number) => left + ((cents - x0) / (x1 - x0)) * plot;
+  const Y = (v: number) => top + ((yMax - v) / (yMax - yMin || 1)) * (H - top - bottom);
+  const result = terms.kind === 3;
+  const withLabel = result ? "Your result" : terms.side === 0 ? (terms.kind === 0 ? "Capped upside" : "Downside risk") : "With protection";
+  const tip = document.createElement("div");
+  tip.className = "scrub-tip";
+  tip.setAttribute("aria-hidden", "true");
+  host.append(tip);
+  const line = marker.querySelector<SVGLineElement>(".scrub-x")!;
+  const dotWith = marker.querySelector<SVGCircleElement>(".scrub-with")!;
+  const dotWithout = marker.querySelector<SVGCircleElement>(".scrub-without");
+  let at = Math.min(x1, Math.max(x0, spotCents));
+
+  const show = (cents: number) => {
+    at = Math.min(x1, Math.max(x0, Math.round(cents / 10_000) * 10_000));
+    const v = valueAt(terms, premium, at);
+    const x = X(at).toFixed(1);
+    line.setAttribute("x1", x);
+    line.setAttribute("x2", x);
+    dotWith.setAttribute("cx", x);
+    dotWith.setAttribute("cy", Y(v.with).toFixed(1));
+    dotWithout?.setAttribute("cx", x);
+    dotWithout?.setAttribute("cy", Y(v.without).toFixed(1));
+    marker.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>If Bitcoin ends at ${price(at)}</b><span><i class="l-prot"></i>${withLabel}<em>${usd(v.with)}</em></span>${result ? "" : `<span><i class="l-unprot"></i>Holding only<em>${usd(v.without)}</em></span>`}`;
+    tip.classList.add("on");
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    let tx = X(at) + 14;
+    if (tx + tw > W - 4) tx = X(at) - 14 - tw;
+    let ty = Math.min(Y(v.with), result ? Y(v.with) : Y(v.without)) - th - 10;
+    if (ty < 0) ty = Math.max(Y(v.with), result ? Y(v.with) : Y(v.without)) + 12;
+    tip.style.transform = `translate(${Math.max(0, tx).toFixed(0)}px, ${Math.min(H - th, ty).toFixed(0)}px)`;
+  };
+  const hide = () => {
+    marker.setAttribute("visibility", "hidden");
+    tip.classList.remove("on");
+  };
+  host.tabIndex = 0;
+  host.setAttribute("aria-label", "Value chart. Move along it, or use the arrow keys, to read the value at any price.");
+  host.onpointermove = (e) => {
+    const px = e.clientX - svg.getBoundingClientRect().left;
+    if (px < left || px > W - right) return hide();
+    show(x0 + ((px - left) / plot) * (x1 - x0));
+  };
+  host.onpointerleave = hide;
+  host.onfocus = () => show(at);
+  host.onblur = hide;
+  host.onkeydown = (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    show(at + ((e.key === "ArrowRight" ? 1 : -1) * (x1 - x0)) / 50);
+  };
+}
+
 function drawChartsOnce(): void {
   for (const host of document.querySelectorAll<HTMLElement>(".chart[data-chart]")) {
     host.innerHTML = "";
@@ -2081,7 +2234,10 @@ function drawChartsOnce(): void {
     const kind = host.dataset.chart;
     if (kind === "earn" || kind === "underwrite" || kind === "protect" || kind === "upside") {
       const live = liveFor(kind);
-      if (live) host.innerHTML = valueChart(live.terms, live.premium ?? 0n, { width: W, height: H, spotCents: live.spot });
+      if (live) {
+        host.innerHTML = valueChart(live.terms, live.premium ?? 0n, { width: W, height: H, spotCents: live.spot });
+        attachScrub(host, live.terms, live.premium ?? 0n, live.spot);
+      }
     } else if (kind === "hashprice") {
       const mode: HashpriceMode = host.dataset.mode === "exposure" ? "exposure" : "protect";
       const side = bundleSideFor(mode);
@@ -2106,6 +2262,7 @@ function drawChartsOnce(): void {
       if (!p) continue;
       const spot = state.spot ?? Number(p.spotCents || p.strike);
       host.innerHTML = valueChart(termsOf(p), BigInt(p.premium), { width: W, height: H, spotCents: spot, fixCents: p.fixCents ? Number(p.fixCents) : undefined });
+      attachScrub(host, termsOf(p), BigInt(p.premium), p.fixCents ? Number(p.fixCents) : spot);
     }
   }
 }
