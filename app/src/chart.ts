@@ -50,7 +50,10 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
   const ys = points.flatMap((p) => [p.with, p.without]);
   const lo = Math.min(...ys);
   const hi = Math.max(...ys);
-  const step = niceStep(hi - lo || 1, Math.max(2, Math.min(5, Math.floor((height - 48) / 34))));
+  // As many gridlines as fit about 30px apart, never more than five.
+  const room = Math.max(2, Math.min(5, Math.floor((height - 48) / 30)));
+  let step = niceStep(hi - lo || 1, room);
+  while (Math.ceil(hi / step) - Math.floor(lo / step) > room) step *= 2;
   const yMin = Math.floor(lo / step) * step;
   const yMax = Math.ceil(hi / step) * step;
 

@@ -147,7 +147,7 @@ function route(): Route {
   if (head === "underwrite") return { name: "underwrite" };
   if (head === "upside") return { name: "upside" };
   if (head === "positions") return { name: "positions", id: parts[1] };
-  if (head === "how") return { name: "how" };
+  if (head === "how") return { name: "how", id: parts[1] };
   return { name: "earn" };
 }
 
@@ -287,6 +287,37 @@ function phoneBar(summary: string, buttons: { phone: string; why: string }): str
   return `<div class="act home-act">${line}${buttons.phone}</div>`;
 }
 
+/** Four settlement prices side by side, as the term sheet's last row. */
+function scenarioCard(heading: string, rows: Array<{ cents: number; label: string; value: string; sub: string }>): string {
+  if (!rows.length) return "";
+  return `<div class="ts-row sc-row" role="group" aria-label="${heading}"><span class="ts-k">If Bitcoin settles at<small>${heading}</small></span><div class="ts-v"><div class="sc-grid">${rows
+    .map((r) => `<div class="sc"><p class="sc-at"><b class="mono">${price(r.cents)}</b><span>${r.label}</span></p><p class="sc-v"><b class="mono">${r.value}</b> <span>${r.sub}</span></p></div>`)
+    .join("")}</div></div></div>`;
+}
+
+/** 1 Jan 2027, 08:00 UTC */
+function shortDate(unix: number): string {
+  const d = new Date(unix * 1000);
+  const date = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+  return `${date}, ${time} UTC`;
+}
+
+const HELP: Record<string, { text: string; anchor: string; link: string }> = {
+  earn: { text: "Earn is a covered call, sold in Switzerland as a Bitcoin Discount Certificate. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Earn works" },
+  underwrite: { text: "Underwrite is a put you write, backed by your Bitcoin. The desk pays you today for carrying a fall below the strike: at or above it all your Bitcoin comes back, and below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Underwrite works" },
+  protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
+  upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-upside", link: "How Upside works" },
+  positions: { text: "Each position is a contract on Arkade, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
+};
+
+/** A small button beside a page title that opens a short explanation and a link into How it works. */
+function helpButton(key: string): string {
+  const h = HELP[key];
+  if (!h) return "";
+  return `<span class="help-wrap"><button type="button" class="help" data-act="help" aria-expanded="false" aria-controls="help-${key}" aria-label="What is this?"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.6"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.6-.8 1.1v.4"/><path d="M8 11.3v.2"/></svg></button><span class="help-pop" id="help-${key}" role="note" hidden><span>${h.text}</span><a href="#/how/${h.anchor.replace(/^how-/, "")}">${h.link}</a></span></span>`;
+}
+
 function premiumText(premium: bigint | null): string {
   return premium === null ? "—" : btc(premium);
 }
@@ -306,30 +337,39 @@ function earnView(): string {
   const cap = t ? price(t.strike) : "—";
   const outcomes = t
     ? ([
-        [spot * 0.8, "20% below today", false],
-        [spot, "Today’s price", true],
-        [t.strike, "The cap", false],
-        [t.strike * 1.15, "15% above the cap", false],
-      ] as Array<[number, string, boolean]>)
+        [spot * 0.8, "20% below today"],
+        [spot, "Today’s price"],
+        [t.strike, "The cap"],
+        [t.strike * 1.15, "15% above the cap"],
+      ] as Array<[number, string]>)
     : [];
   const pay = premium ?? 0n;
+  const scenarios = scenarioCard(
+    "You end with",
+    outcomes.map(([cents, label]) => {
+      const end = t ? clientBitcoinAt(t, pay, cents) : 0n;
+      return { cents, label, value: btcShort(end), sub: usd(usdOf(end, cents)) };
+    }),
+  );
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Be paid today on Bitcoin you hold</h1>
+    <h1 class="h1">Be paid today on Bitcoin you hold${helpButton("earn")}</h1>
     <p class="lede">A Bitcoin Discount Certificate: lock Bitcoin until a date, receive the premium now, and give up the rise above a cap. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
 </div>
 <div class="split ts-split">
-  <section class="split-main card ts" aria-label="Term sheet">
+  <div class="split-main ts-col">
+  <section class="card ts" aria-label="Term sheet">
     ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`, "first")}
-    ${sheetRow("Date", `<div class="ts-inline">${seg("earnDays", TENORS, e.days, tenorLabel, "Term")}<span class="term">${t ? dayTime(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, on a Friday Deribit lists Bitcoin options for` : ""}</p>`)}
+    ${sheetRow("Date", `<div class="ts-inline">${seg("earnDays", TENORS, e.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Cap", `<div class="ts-inline">${seg("earnCap", CAPS, e.cap, (v) => `+${v}%`, "Cap above today")}<span class="term">${cap}</span></div><p class="ts-d">Above the cap you receive its dollar value in Bitcoin, not the full ${btcShort(e.amount)}.</p>`)}
-    ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">From the desk, in the transaction that opens the contract. Yours whatever the price does next.</p>`)}
-    ${sheetRow("Measured on", `<p class="ts-p">Bitcoin’s USD price at 08:00 UTC on the date</p><p class="ts-d">DIA’s signed BTC/USD price, countersigned by the oracle within 60 seconds</p>`)}
-    ${sheetRow("Settled", `<p class="ts-p">Automatically, in Bitcoin, to your wallet</p><p class="ts-d">If no fixing arrives within 24 hours, the contract refunds both sides instead</p>`)}
+    ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">From the desk, in the transaction that opens the contract. Yours whatever the price does next.</p>`, "dup")}
+    ${sheetRow("Settled", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. With no fixing within 24 hours, the contract refunds both sides</p>`)}
+    ${scenarios}
   </section>
+  </div>
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
@@ -337,15 +377,6 @@ function earnView(): string {
     <p class="ts-keep">At or below <b class="mono">${cap}</b>, all <b class="mono">${btcShort(e.amount)}</b> comes back too.</p>
     <div class="chart" data-chart="earn"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>With the certificate</span></p>
-    <div class="table outcomes">
-      <div class="th mono"><span>If Bitcoin settles at</span><span>You end with</span></div>
-      ${outcomes
-        .map(([cents, label, extra]) => {
-          const end = t ? clientBitcoinAt(t, pay, cents) : 0n;
-          return `<div class="tr${extra ? " tr-extra" : ""}"><span>${price(cents)}<small>${label}</small></span><span class="mono r">${btcShort(end)}<small>${usd(usdOf(end, cents))}</small></span></div>`;
-        })
-        .join("")}
-    </div>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -379,30 +410,39 @@ function protectView(): string {
     : "";
   const outcomes = t
     ? ([
-        [t.strike * 1.08, "Above the strike", "The cost is not returned", false],
-        [(t.strike + t.floor) / 2, "Midway", "", false],
-        [t.floor, t.kind === 1 ? "Half the strike" : "The Protection Limit", "The most it pays", false],
-        [t.floor * 0.8, "Further below", "Nothing more is paid", true],
-      ] as Array<[number, string, string, boolean]>)
+        [t.strike * 1.08, "Above the strike", "The cost is not returned"],
+        [(t.strike + t.floor) / 2, "Midway", ""],
+        [t.floor, t.kind === 1 ? "Half the strike" : "The Protection Limit", "The most it pays"],
+        [t.floor * 0.8, "Further below", "Nothing more is paid"],
+      ] as Array<[number, string, string]>)
     : [];
+  const scenarios = scenarioCard(
+    "The contract pays",
+    outcomes.map(([cents, label, sub]) => {
+      const paid = t ? clientAt(t, cents) : 0n;
+      return { cents, label, value: btcShort(paid), sub: paid > DUSTY ? usd(usdOf(paid, cents)) : sub };
+    }),
+  );
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Protect the dollar value of your Bitcoin</h1>
+    <h1 class="h1">Protect the dollar value of your Bitcoin${helpButton("protect")}</h1>
     <p class="lede">Pay once today. If Bitcoin settles below your strike on the date, the contract pays you in Bitcoin, down to the Protection Limit. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
 </div>
 <div class="split ts-split">
-  <section class="split-main card ts" aria-label="Term sheet">
+  <div class="split-main ts-col">
+  <section class="card ts" aria-label="Term sheet">
     ${sheetRow("Bitcoin protected", `<div class="ts-inline">${seg("protAmount", AMOUNTS, p.amount, amountLabel, "Bitcoin protected")}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">It stays in your wallet. You send only the premium.</p>`, "first")}
-    ${sheetRow("Date", `<div class="ts-inline">${seg("protDays", TENORS, p.days, tenorLabel, "Term")}<span class="term">${t ? dayTime(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, on a Friday Deribit lists Bitcoin options for` : ""}</p>`)}
+    ${sheetRow("Date", `<div class="ts-inline">${seg("protDays", TENORS, p.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Protection starts", `<div class="ts-inline">${seg("protStrike", STRIKES, p.strike, (v) => (v === 0 ? "Today" : `−${v}%`), "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. Nothing is paid at or above it.</p>`)}
     ${sheetRow("Protection stops", `<div class="ts-inline">${seg("protLimit", LIMITS, p.limit, limitLabel, "Protection Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
     ${sheetRow("Most you can receive", `<span class="term">${t ? btc(t.collateral) : "—"}</span><p class="ts-d">${t ? `${usd(usdOf(t.collateral, t.floor))} at ${price(t.floor)}. The desk locks it in the contract in the same transaction that takes your payment.` : ""}</p>`)}
-    ${sheetRow("Measured on", `<p class="ts-p">Bitcoin’s USD price at 08:00 UTC on the date</p><p class="ts-d">DIA’s signed BTC/USD price, countersigned by the oracle within 60 seconds</p>`)}
-    ${sheetRow("Paid", `<p class="ts-p">Once, automatically, in Bitcoin, to your wallet</p><p class="ts-d">A fall that recovers before the date pays nothing</p>`)}
+    ${sheetRow("Paid", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Once and automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. A fall that recovers before the date pays nothing</p>`)}
+    ${scenarios}
   </section>
+  </div>
   <aside class="card split-side fit" aria-label="What it costs">
     <p class="label">You pay once, today</p>
     <p class="mono hero">${premiumText(premium)}</p>
@@ -410,15 +450,6 @@ function protectView(): string {
     <p class="ts-keep">${t && premium !== null ? `Down to <b class="mono">${price(t.floor)}</b>, ${btcShort(t.notional)} is worth at least <b class="mono">${usd(heldAtLeast(t, pay))}</b> after the cost.` : "&nbsp;"}</p>
     <div class="chart" data-chart="protect"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>With protection</span></p>
-    <div class="table outcomes">
-      <div class="th mono"><span>If Bitcoin settles at</span><span>The contract pays</span></div>
-      ${outcomes
-        .map(([cents, label, sub, extra]) => {
-          const paid = t ? clientAt(t, cents) : 0n;
-          return `<div class="tr${extra ? " tr-extra" : ""}"><span>${price(cents)}<small>${label}</small></span><span class="mono r">${btcShort(paid)}<small>${paid > DUSTY ? usd(usdOf(paid, cents)) : sub}</small></span></div>`;
-        })
-        .join("")}
-    </div>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -447,30 +478,39 @@ function underwriteView(): string {
     : "";
   const outcomes = t
     ? ([
-        [spot, "Today’s price", true],
-        [t.strike, "The strike", false],
-        [(t.strike + t.floor) / 2, "Midway", false],
-        [t.floor, t.kind === 1 ? "Half the strike" : "The limit", false],
-      ] as Array<[number, string, boolean]>)
+        [spot, "Today’s price"],
+        [t.strike, "The strike"],
+        [(t.strike + t.floor) / 2, "Midway"],
+        [t.floor, t.kind === 1 ? "Half the strike" : "The limit"],
+      ] as Array<[number, string]>)
     : [];
+  const scenarios = scenarioCard(
+    "You end with",
+    outcomes.map(([cents, label]) => {
+      const end = t ? clientBitcoinAt(t, pay, cents) : 0n;
+      return { cents, label, value: btcShort(end), sub: usd(usdOf(end, cents)) };
+    }),
+  );
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Be paid today to carry a fall in Bitcoin</h1>
+    <h1 class="h1">Be paid today to carry a fall in Bitcoin${helpButton("underwrite")}</h1>
     <p class="lede">Lock Bitcoin until a date and be paid now. Below your strike the desk takes Bitcoin from the contract as the price falls, all of it at your limit. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
 </div>
 <div class="split ts-split">
-  <section class="split-main card ts" aria-label="Term sheet">
+  <div class="split-main ts-col">
+  <section class="card ts" aria-label="Term sheet">
     ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below the strike. Held by the contract, never by the desk.</p>`, "first")}
-    ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? dayTime(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, on a Friday Deribit lists Bitcoin options for` : ""}</p>`)}
+    ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. At or above it, all your Bitcoin comes back.</p>`)}
     ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
-    ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">Yours whatever the price does next.</p>`)}
-    ${sheetRow("Measured on", `<p class="ts-p">Bitcoin’s USD price at 08:00 UTC on the date</p><p class="ts-d">DIA’s signed BTC/USD price, countersigned by the oracle</p>`)}
-    ${sheetRow("Settled", `<p class="ts-p">Automatically, in Bitcoin, to your wallet</p><p class="ts-d">Nothing beyond what you lock can be taken: no margin calls</p>`)}
+    ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">Yours whatever the price does next.</p>`, "dup")}
+    ${sheetRow("Settled", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. Nothing beyond what you lock can be taken: no margin calls</p>`)}
+    ${scenarios}
   </section>
+  </div>
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
@@ -478,15 +518,6 @@ function underwriteView(): string {
     <p class="ts-keep">${t ? `At or above <b class="mono">${price(t.strike)}</b>, all <b class="mono">${btcShort(t.collateral)}</b> comes back too.` : "&nbsp;"}</p>
     <div class="chart" data-chart="underwrite"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Underwriting</span></p>
-    <div class="table outcomes">
-      <div class="th mono"><span>If Bitcoin settles at</span><span>You end with</span></div>
-      ${outcomes
-        .map(([cents, label, extra]) => {
-          const end = t ? clientBitcoinAt(t, pay, cents) : 0n;
-          return `<div class="tr${extra ? " tr-extra" : ""}"><span>${price(cents)}<small>${label}</small></span><span class="mono r">${btcShort(end)}<small>${usd(usdOf(end, cents))}</small></span></div>`;
-        })
-        .join("")}
-    </div>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -510,30 +541,39 @@ function upsideView(): string {
   const breakEven = t && premium !== null ? t.strike + ((t.floor - t.strike) * Number(premium)) / Number(t.collateral) : null;
   const outcomes = t
     ? ([
-        [t.strike * 0.92, "Below the strike", "The cost is not returned", false],
-        [(t.strike + t.floor) / 2, "Midway", "", false],
-        [t.floor, "The cap", "The most it pays", false],
-        [t.floor * 1.2, "Above the cap", "Still the most it pays", true],
-      ] as Array<[number, string, string, boolean]>)
+        [t.strike * 0.92, "Below the strike", "The cost is not returned"],
+        [(t.strike + t.floor) / 2, "Midway", ""],
+        [t.floor, "The cap", "The most it pays"],
+        [t.floor * 1.2, "Above the cap", "Still the most it pays"],
+      ] as Array<[number, string, string]>)
     : [];
+  const scenarios = scenarioCard(
+    "The contract pays",
+    outcomes.map(([cents, label, sub]) => {
+      const paid = t ? clientAt(t, cents) : 0n;
+      return { cents, label, value: btcShort(paid), sub: paid > DUSTY ? usd(usdOf(paid, cents)) : sub };
+    }),
+  );
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Take part in a Bitcoin rise, for a known cost</h1>
+    <h1 class="h1">Take part in a Bitcoin rise, for a known cost${helpButton("upside")}</h1>
     <p class="lede">Pay once today. If Bitcoin settles above your strike on the date, the contract pays you in Bitcoin, up to a cap. The most you can lose is what you pay. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
 </div>
 <div class="split ts-split">
-  <section class="split-main card ts" aria-label="Term sheet">
+  <div class="split-main ts-col">
+  <section class="card ts" aria-label="Term sheet">
     ${sheetRow("Bitcoin exposure", `<div class="ts-inline">${seg("upAmount", AMOUNTS, u.amount, amountLabel, "Bitcoin exposure")}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">The rise you take part in is the rise on this much Bitcoin. You send only the premium.</p>`, "first")}
-    ${sheetRow("Date", `<div class="ts-inline">${seg("upDays", TENORS, u.days, tenorLabel, "Term")}<span class="term">${t ? dayTime(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, on a Friday Deribit lists Bitcoin options for` : ""}</p>`)}
+    ${sheetRow("Date", `<div class="ts-inline">${seg("upDays", TENORS, u.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Starts paying", `<div class="ts-inline">${seg("upStrike", UP_STRIKES, u.strike, (v) => (v === 0 ? "Today" : `+${v}%`), "Strike above today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. Nothing is paid at or below it.</p>`)}
     ${sheetRow("Stops growing", `<div class="ts-inline">${seg("upCap", UP_CAPS, u.cap, (v) => `+${v}%`, "Cap above the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">The cap. Between the strike and the cap the payout grows in a straight line, in Bitcoin.</p>`)}
     ${sheetRow("Most you can receive", `<span class="term">${t ? btc(t.collateral) : "—"}</span><p class="ts-d">${t ? `${usd(usdOf(t.collateral, t.floor))} at ${price(t.floor)}, and worth more if Bitcoin settles higher. The desk locks it in the contract in the same transaction that takes your payment.` : ""}</p>`)}
-    ${sheetRow("Measured on", `<p class="ts-p">Bitcoin’s USD price at 08:00 UTC on the date</p><p class="ts-d">DIA’s signed BTC/USD price, countersigned by the oracle within 60 seconds</p>`)}
-    ${sheetRow("Paid", `<p class="ts-p">Once, automatically, in Bitcoin, to your wallet</p><p class="ts-d">A rise that fades before the date pays nothing</p>`)}
+    ${sheetRow("Paid", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Once and automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. A rise that fades before the date pays nothing</p>`)}
+    ${scenarios}
   </section>
+  </div>
   <aside class="card split-side fit" aria-label="What it costs">
     <p class="label">You pay once, today</p>
     <p class="mono hero">${premiumText(premium)}</p>
@@ -541,15 +581,6 @@ function upsideView(): string {
     <p class="ts-keep">${t && breakEven !== null ? `You are ahead in Bitcoin if it settles above <b class="mono">${price(breakEven)}</b>.` : "&nbsp;"}</p>
     <div class="chart" data-chart="upside"></div>
     <p class="legend mono"><span><i class="l-prot"></i>Your result, after the cost</span><span><i class="l-unprot"></i>Not trading</span></p>
-    <div class="table outcomes">
-      <div class="th mono"><span>If Bitcoin settles at</span><span>The contract pays</span></div>
-      ${outcomes
-        .map(([cents, label, sub, extra]) => {
-          const paid = t ? clientAt(t, cents) : 0n;
-          return `<div class="tr${extra ? " tr-extra" : ""}"><span>${price(cents)}<small>${label}</small></span><span class="mono r">${btcShort(paid)}<small>${paid > DUSTY ? usd(usdOf(paid, cents)) : sub}</small></span></div>`;
-        })
-        .join("")}
-    </div>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -655,7 +686,7 @@ function positionsList(): string {
   return `
 <p class="lede">${who}</p>
 <section class="card pad list" aria-labelledby="ptitle">
-  <h2 id="ptitle" class="h2">Your positions</h2>
+  <h2 id="ptitle" class="h2">Your positions${helpButton("positions")}</h2>
   ${body}
 </section>`;
 }
@@ -802,10 +833,10 @@ function howView(): string {
   <h2 id="how-products-title" class="how-title">Four contracts, two directions</h2>
   <p class="how-lede">With Earn and Underwrite you lock Bitcoin and the desk pays you today. With Protect and Upside you pay the desk today and it locks what it could owe you.</p>
   <div class="how-roles">
-    <section class="card"><h2>Earn</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
-    <section class="card"><h2>Underwrite</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid more than Earn pays. Below your strike the desk takes Bitcoin from the contract as the price falls, all of it at the limit you choose, and never more than you locked.</p></section>
-    <section class="card"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
-    <section class="card"><h2>Upside</h2><p>For clients who want part of a rise without buying Bitcoin now. Pay once today. If the price settles above your strike, the contract pays you in Bitcoin, up to the cap you chose. The most you can lose is what you paid.</p></section>
+    <section class="card" id="how-earn"><h2>Earn</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
+    <section class="card" id="how-underwrite"><h2>Underwrite</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid more than Earn pays. Below your strike the desk takes Bitcoin from the contract as the price falls, all of it at the limit you choose, and never more than you locked.</p></section>
+    <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
+    <section class="card" id="how-upside"><h2>Upside</h2><p>For clients who want part of a rise without buying Bitcoin now. Pay once today. If the price settles above your strike, the contract pays you in Bitcoin, up to the cap you chose. The most you can lose is what you paid.</p></section>
   </div>
   <button type="button" class="how-next" data-act="how-next" data-v="how-settles">How it settles<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
@@ -821,7 +852,7 @@ function howView(): string {
     <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn and Underwrite return your Bitcoin less the premium you already received, and Protect and Upside return your premium.</p></section>
     <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
   </div>
-  <p class="how-note">Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
+  <p class="how-note">Offered only to professional clients within Sovereign’s Swiss perimeter. Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
 </section>`;
 }
 
@@ -969,7 +1000,7 @@ function connectHtml(): string {
 function renderOverlay(): void {
   overlay.innerHTML = state.connect ? connectHtml() : state.review ? reviewHtml(state.review) : "";
   const id = route().id;
-  document.body.classList.toggle("locked", state.review !== null || state.connect || Boolean(id && find(id)));
+  document.body.classList.toggle("locked", state.review !== null || state.connect || Boolean(route().name === "positions" && id && find(id)));
 }
 
 function openReview(product: Product): void {
@@ -1435,14 +1466,38 @@ function chartHeight(host: HTMLElement, W: number): number {
     const bar = document.querySelector<HTMLElement>(".bar")?.offsetHeight ?? 70;
     const main = card.parentElement?.querySelector<HTMLElement>(".split-main");
     const level = main ? main.offsetHeight - rest : 260;
-    const onScreen = vh - bar - 40 - rest;
-    return Math.round(Math.max(vh < 1000 ? 120 : 150, Math.min(level, onScreen, W * 0.75)));
+    const onScreen = vh - bar - 24 - rest;
+    // Level with the term sheet and its scenarios, never past the screen, never a sliver.
+    return Math.round(Math.max(vh < 760 ? 90 : 120, Math.min(level, onScreen, W * 0.9)));
   }
   if (W < 520) return Math.round(Math.max(150, Math.min(W * 0.55, vh * 0.28)));
   return Math.round(Math.max(170, Math.min(W * 0.36, vh * 0.3, 260)));
 }
 
+/**
+ * On desktop the term sheets must fit the screen. After layout, if the page
+ * still runs past the bottom, secondary lines give way one step at a time:
+ * first the row that repeats the premium and the first row's description,
+ * then the dollar values under the scenarios and the chart's legend.
+ */
+function fitTermSheet(): void {
+  const main = document.getElementById("main");
+  if (!main || !document.querySelector(".ts-col") || !matchMedia("(min-width: 1101px)").matches) return;
+  main.classList.remove("tight-1", "tight-2");
+  drawChartsOnce();
+  for (const level of ["tight-1", "tight-2"]) {
+    if (document.documentElement.scrollHeight <= window.innerHeight) return;
+    main.classList.add(level);
+    drawChartsOnce();
+  }
+}
+
 function drawCharts(): void {
+  if (document.querySelector(".ts-col") && matchMedia("(min-width: 1101px)").matches) fitTermSheet();
+  else drawChartsOnce();
+}
+
+function drawChartsOnce(): void {
   for (const host of document.querySelectorAll<HTMLElement>(".chart[data-chart]")) {
     host.innerHTML = "";
     const W = Math.max(260, Math.floor(host.clientWidth));
@@ -1497,7 +1552,17 @@ function toggleTheme(): void {
   }
 }
 
+function closeHelp(except?: Element | null): void {
+  document.querySelectorAll<HTMLElement>(".help-pop:not([hidden])").forEach((pop) => {
+    if (except && pop.parentElement === except) return;
+    pop.hidden = true;
+    pop.parentElement?.querySelector(".help")?.setAttribute("aria-expanded", "false");
+  });
+}
+
 document.addEventListener("click", (event) => {
+  const inside = (event.target as Element | null)?.closest(".help-wrap") ?? null;
+  closeHelp(inside);
   const el = (event.target as Element | null)?.closest<HTMLElement>("[data-act]");
   if (!el) return;
   const v = el.dataset.v ?? "";
@@ -1536,6 +1601,13 @@ document.addEventListener("click", (event) => {
       state.notice = "";
       render();
       return;
+    case "help": {
+      const pop = el.parentElement?.querySelector<HTMLElement>(".help-pop");
+      if (!pop) return;
+      pop.hidden = !pop.hidden;
+      el.setAttribute("aria-expanded", String(!pop.hidden));
+      return;
+    }
     case "how-next":
       document.getElementById(v || "how-settles")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       return;
@@ -1641,6 +1713,10 @@ document.addEventListener("input", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (document.querySelector(".help-pop:not([hidden])")) {
+    closeHelp();
+    return;
+  }
   if (state.review || state.connect) closeOverlay();
   else if (route().id && find(route().id ?? "")) location.hash = "#/positions";
 });
@@ -1652,7 +1728,15 @@ window.addEventListener("hashchange", () => {
     state.connect = false;
   }
   render();
-  window.scrollTo(0, 0);
+  const r = route();
+  const target = r.name === "how" && r.id ? document.getElementById(`how-${r.id}`) : null;
+  if (target) {
+    target.scrollIntoView({ block: r.id === "settles" ? "start" : "center" });
+    // Mark the card the helper pointed to, briefly.
+    target.classList.add("lit");
+    window.setTimeout(() => target.classList.remove("lit"), 2400);
+  }
+  else window.scrollTo(0, 0);
 });
 
 /** Countdowns tick in place; a lapsed price or a passed deadline re-renders. */

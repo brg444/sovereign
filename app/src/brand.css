@@ -489,17 +489,17 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .ts-keep { margin: 10px 0 0; padding: 8px 12px; background: var(--termbg); color: var(--ink); font-size: 14.5px; line-height: 1.45; }
 .ts-keep b { color: var(--term); font-weight: 600; }
 /* short laptop screens keep the price line, the callout and the legend;
-   descriptions and one secondary outcome give way instead */
-@media (min-width: 701px) and (max-height: 820px) {
+   the term sheet's descriptions give way instead */
+@media (min-width: 701px) and (max-height: 940px) {
   .ts-row:not(.first) .ts-d { display: none; }
+}
+@media (min-width: 701px) and (max-height: 820px) {
   .split-side.fit > .sub { font-size: 13.5px; margin-top: 2px; }
   .split-side.fit .legend { margin-top: 4px; font-size: 12px; }
   .split-side.fit .ts-keep { margin-top: 6px; padding: 5px 10px; font-size: 13.5px; }
-  .outcomes .tr.tr-extra { display: none; }
 }
 @media (min-width: 701px) and (max-height: 740px) {
   .split-side.fit > .fine:not(.warn-note) { display: none; }
-  .outcomes .tr { padding: 5px 0; }
   .home-head .h1 { font-size: 26px; }
 }
 @media (max-width: 700px) {
@@ -554,3 +554,55 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .warn-note { display: block; margin-top: 6px; color: var(--fix); font-weight: 500; }
 .fine.warn-note { color: var(--fix); }
 .act-sum.warn-note { margin-top: 0; }
+
+/* The term sheet carries its scenarios as its last row; the price card on the
+   right is sized in app code to end level with it. */
+.ts-col { display: grid; align-content: start; min-width: 0; }
+.sc-row .ts-k small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 400; }
+.sc-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--hair); border: 1px solid var(--hair); }
+.sc { display: grid; gap: 3px; padding: clamp(6px, 1vh, 9px) 10px; background: var(--card); }
+.sc p { margin: 0; line-height: 1.3; }
+.sc-at { display: grid; }
+.sc-at b { font-size: 14px; font-weight: 600; }
+.sc-v b { font-size: 14.5px; font-weight: 500; color: var(--term); }
+.sc span { font-size: 12px; color: var(--muted); }
+.split-side.fit .chart { min-height: 90px; }
+@media (min-width: 701px) and (max-height: 700px) {
+  .hero { font-size: 30px; }
+  .split-side.fit .label { font-size: 15px; }
+  .split-side.fit .btn.wide { height: 46px; margin-top: 12px; }
+  .ts-row { padding-top: 7px; padding-bottom: 7px; }
+}
+@media (max-width: 700px) {
+  .sc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* the helper beside a page title */
+.help-wrap { position: relative; display: inline-block; margin-left: 10px; vertical-align: .12em; }
+.help { display: inline-grid; place-items: center; width: 26px; height: 26px; color: var(--muted); border: 1px solid var(--rule); background: var(--card); }
+.help:hover, .help[aria-expanded="true"] { color: var(--term); border-color: var(--term); }
+.help-pop { position: absolute; z-index: 25; top: calc(100% + 8px); left: -6px; width: min(420px, calc(100vw - 32px)); display: grid; gap: 10px; padding: 14px 16px; background: var(--card); border: 1px solid var(--rule); box-shadow: var(--pop); color: var(--ink2); font-size: 14.5px; font-weight: 400; line-height: 1.5; letter-spacing: 0; text-align: left; }
+.help-pop[hidden] { display: none; }
+.help-pop a { justify-self: start; color: var(--term); font-weight: 600; text-decoration: none; }
+.help-pop a::after { content: " →"; }
+.h2 .help-wrap { vertical-align: .05em; }
+@media (max-width: 700px) {
+  .help-wrap { position: static; }
+  .pagehead > div, .list { position: relative; }
+  .help-pop { left: 0; right: 0; width: auto; }
+}
+
+/* narrower desktops: the scenarios take the whole row under their label */
+@media (min-width: 701px) and (max-width: 1320px) {
+  .sc-row { grid-template-columns: minmax(0, 1fr); }
+  .sc-row .ts-k { display: flex; align-items: baseline; gap: 8px; }
+  .sc-row .ts-k small { margin: 0; }
+}
+
+/* set by fitTermSheet() when a desktop window is too short for everything */
+.tight-1 .ts-row.dup, .tight-1 .ts-row.first .ts-d { display: none; }
+.tight-2 .sc-v span, .tight-2 .split-side.fit .legend, .tight-2 .sc-row .ts-k small { display: none; }
+.tight-2 .ts-row { padding-top: 5px; padding-bottom: 5px; }
+.tight-2 .split-side.fit .ts-keep { margin-top: 4px; }
+.how-roles .card { transition: box-shadow 400ms ease; }
+.how-roles .card.lit { box-shadow: inset 0 0 0 1.5px var(--term); }
