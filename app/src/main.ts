@@ -211,8 +211,7 @@ function shell(r: Route, content: string): string {
   ${walletHtml()}
 </header></div>
 ${state.notice ? `<p class="notice" role="status">${esc(state.notice)} <button type="button" class="textbtn" data-act="dismiss">Dismiss</button></p>` : ""}
-<main class="page" id="main">${content}</main>
-${footerHtml()}`;
+<main class="page" id="main">${content}</main>`;
 }
 
 /** The network's name in a sentence, for anything that is not Bitcoin's main network. */
@@ -227,6 +226,10 @@ function networkBadge(): string {
   return net ? `<span class="net" title="This page runs on ${esc(net)}, where the Bitcoin has no value.">Test network</span>` : "";
 }
 
+/**
+ * The footer closes How it works, inside its last screen: every other page fits the
+ * window on its own, so a footer below them would make each one scroll.
+ */
 function footerHtml(): string {
   const net = testNetwork();
   return `
@@ -1182,6 +1185,7 @@ function howView(): string {
     <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn returns your Bitcoin less the premium you already received, and Protect returns your premium.</p></section>
     <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
   </div>
+  ${footerHtml()}
 </section>`;
 }
 

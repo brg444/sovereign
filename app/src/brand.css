@@ -994,6 +994,15 @@ a, button, .st-opt, .st-card, .st-amt, .check, .field, .theme, .wallet {
 .foot-note, .foot-net { grid-column: 1 / -1; margin: 0; max-width: 820px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
 .foot-net { display: flex; align-items: center; gap: 10px; }
 body.st-focus .site-foot { display: none; }
+/* inside the last screen of How it works, pinned to its bottom edge */
+.how-sec > .site-foot { width: auto; margin-top: auto; padding-top: clamp(12px, 2.4vh, 32px); border-top: 0; }
+.how-sec > .site-foot .foot-in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 28px; max-width: none; margin: 0; padding: clamp(10px, 1.6vh, 16px) 0 0; border-top: 1px solid var(--rule); }
+.how-sec > .site-foot .foot-nav { gap: 6px 20px; }
+.how-sec > .site-foot .foot-note { display: none; }
+.how-sec > .site-foot .foot-net { margin-left: auto; }
+@media (max-height: 760px) { .how-sec > .site-foot .foot-nav { display: none; } }
+/* narrow desktops on short windows have no room left in that screen; the header badge still shows */
+@media (min-width: 1101px) and (max-width: 1240px) and (max-height: 800px) { .how-sec > .site-foot { display: none; } }
 @media (max-width: 700px) {
   .foot-in { grid-template-columns: minmax(0, 1fr); padding-top: 24px; padding-bottom: 28px; }
   .foot-nav { justify-content: flex-start; gap: 8px 20px; }
