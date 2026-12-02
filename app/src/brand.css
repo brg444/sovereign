@@ -29,6 +29,25 @@
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --shell: 1360px;
   --gutter: 40px;
+  /* Three voices: the serif states the deal, the sans runs the interface,
+     the mono carries every figure. One size per headline role. */
+  --display: "Newsreader", "Hanken Grotesk", Georgia, serif;
+  --fs-display: clamp(32px, 5.2vh, 50px);
+  --fs-title: clamp(27px, 3.6vh, 33px);
+  --fs-statement: clamp(22px, 3.6vh, 34px);
+  --fs-question: clamp(25px, 3.3vh, 30px);
+  --fs-said: 21px;
+  /* One easing and three speeds: a hover, a change of state, a new page. */
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --t-fast: 120ms;
+  --t: 200ms;
+  --t-slow: 360ms;
+}
+@media (max-width: 700px) {
+  :root { --fs-display: 32px; --fs-title: 26px; --fs-statement: 24px; --fs-question: 26px; --fs-said: 20px; }
+}
+@media (max-width: 380px) {
+  :root { --fs-display: 29px; --fs-title: 24px; --fs-statement: 22px; --fs-question: 23px; }
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -91,8 +110,7 @@ a:hover { color: var(--term); }
 .page { max-width: var(--shell); margin: 0 auto; padding: 32px var(--gutter) 72px; }
 
 /* type */
-.h1 { margin: 0; font-size: 40px; line-height: 1.15; letter-spacing: -.032em; font-weight: 600; }
-.h1.small { font-size: 28px; line-height: 1.25; }
+.h1 { margin: 0; }
 .h2 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.015em; }
 .h3 { margin: 0 0 4px; font-size: 19px; font-weight: 600; letter-spacing: -.015em; }
 .lede { margin: 10px 0 0; max-width: 820px; color: var(--ink2); font-size: 18px; line-height: 1.5; }
@@ -202,7 +220,7 @@ a:hover { color: var(--term); }
 @keyframes slide { from { transform: translateX(28px); opacity: 0; } }
 .back { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 500; text-decoration: none; }
 .back:hover { color: var(--ink); }
-.said-big { margin: 14px 0 20px; max-width: 1000px; font-size: 36px; line-height: 1.38; font-weight: 500; letter-spacing: -.028em; }
+.said-big { margin: 14px 0 20px; max-width: 1000px; }
 .sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .sheet-head .fine { margin: 0; }
 .status { margin: 14px 0 0; font-size: 16px; line-height: 1.45; }
@@ -228,7 +246,7 @@ a:hover { color: var(--term); }
 .drawer .back { margin: 22px 32px 0; align-self: flex-start; color: var(--ink); }
 .drawer .scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px 32px 20px; }
 .drawer .stick { flex: none; padding: 16px 32px 22px; border-top: 1px solid var(--hair); }
-.said { margin: 0 0 18px; font-size: 21px; line-height: 1.5; font-weight: 500; letter-spacing: -.015em; }
+.said { margin: 0 0 18px; }
 .accent { color: var(--term); }
 .check { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; background: var(--fill); font-size: 14.5px; line-height: 1.45; cursor: pointer; }
 .check input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--term); }
@@ -260,12 +278,10 @@ a:hover { color: var(--term); }
   :root { --gutter: 20px; }
   .top { gap: 8px 12px; }
   .scale .fwd { display: none; }
-  .h1 { font-size: 32px; }
   .nav { order: 3; width: 100%; margin-left: 0; gap: 4px 18px; }
   .nav a { padding: 10px 0; }
   .theme { margin-left: auto; }
   .sheet { padding: 20px; }
-  .said-big { font-size: 26px; }
   .th, .tr { grid-template-columns: 1.1fr 1fr 1fr; font-size: 14.5px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -283,7 +299,6 @@ a:hover { color: var(--term); }
 :root { --barh: 69px; }
 .nav .ti { display: none; }
 .page { padding-top: clamp(14px, 2.6vh, 28px); padding-bottom: clamp(20px, 4vh, 56px); }
-.h1 { font-size: clamp(28px, 4.1vh, 40px); }
 .lede { margin-top: 6px; font-size: 17px; }
 .act { margin-top: clamp(14px, 2.4vh, 26px); }
 .act-sum { display: none; margin: 0; font-size: 15px; color: var(--ink2); }
@@ -337,7 +352,6 @@ a:hover { color: var(--term); }
   .step p, .how .stall p { font-size: 13.5px; }
 }
 @media (min-width: 701px) and (max-height: 820px) {
-  .h1.small { font-size: 24px; }
   .how-main p, .pair p { font-size: 14px; line-height: 1.45; }
   .pair section { padding: 10px 12px; }
   .pair h2 { font-size: 16px; }
@@ -357,7 +371,6 @@ a:hover { color: var(--term); }
   .page { padding-top: 10px; padding-bottom: 10px; }
   .step { padding: 7px 10px; }
   .flow { gap: 5px; }
-  .h1.small { font-size: 22px; }
   .step strong { font-size: 14px; }
   .how-side h2 { font-size: 16px; }
   .how-main p, .pair p, .step p, .how .stall p { font-size: 13px; line-height: 1.4; }
@@ -380,7 +393,6 @@ a:hover { color: var(--term); }
   .theme, .wallet, .connect { height: 34px; }
   .theme { width: 34px; margin-left: auto; }
   .page { padding-top: 12px; padding-bottom: 32px; }
-  .h1 { font-size: 28px; }
   .lede { display: block; font-size: 15.5px; }
   /* the button stays in reach while the term sheet scrolls, with the figure it acts on */
   .act { position: sticky; bottom: 0; z-index: 5; display: grid; gap: 10px; margin: 18px calc(-1 * var(--gutter)) 0; padding: 22px var(--gutter) calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(to bottom, transparent, var(--bg) 22px); }
@@ -396,12 +408,11 @@ a:hover { color: var(--term); }
   .drawer .back { margin: 10px 18px 0; }
   .drawer .scroll { padding: 12px 18px 14px; }
   .drawer .stick { padding: 12px 18px calc(14px + env(safe-area-inset-bottom)); }
-  .said { font-size: 18px; }
   .drawer .h2 { font-size: 22px; }
   @keyframes up { from { transform: translateY(32px); opacity: 0; } }
   /* a position is its own page */
   .sheet { inset: 0; width: 100%; padding: 16px var(--gutter) 40px; }
-  .said-big { margin: 12px 0 18px; font-size: 22px; }
+  .said-big { margin: 12px 0 18px; }
 }
 
 /* small phones: tabs move to an app-style bar at the bottom */
@@ -427,7 +438,7 @@ body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-ins
 .how-two { min-height: calc(100dvh - var(--barh)); border-top: 1px solid var(--rule); padding-top: clamp(24px, 4vh, 48px); padding-bottom: clamp(16px, 3vh, 32px); }
 html:has(.how-sec) { scroll-snap-type: y proximity; }
 .how-sec { scroll-snap-align: start; }
-.how-title { margin: 0; max-width: 1080px; font-size: clamp(30px, 4.6vh, 44px); line-height: 1.15; letter-spacing: -.032em; font-weight: 600; }
+.how-title { margin: 0; max-width: 1080px; }
 .how-lede { margin: clamp(10px, 1.6vh, 16px) 0 0; max-width: 860px; color: var(--ink2); font-size: clamp(16px, 2.1vh, 19px); line-height: 1.55; }
 .how-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: clamp(18px, 3.4vh, 36px); }
 .how-roles .card { padding: clamp(16px, 2.4vh, 24px) 24px; }
@@ -494,7 +505,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 }
 @media (min-width: 701px) and (max-height: 740px) {
   .split-side.fit > .fine:not(.warn-note) { display: none; }
-  .home-head .h1 { font-size: 26px; }
 }
 @media (max-width: 700px) {
   .ts-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -539,7 +549,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 }
 @media (min-width: 701px) and (max-height: 660px) {
   .how-two { padding-top: 14px; padding-bottom: 12px; }
-  .how-title { font-size: 26px; }
   .how-products .how-roles { margin-top: 14px; gap: 12px; }
   .how-products .how-roles .card { padding: 12px 16px; }
   .how-products .how-roles h2 { font-size: 17px; }
@@ -667,7 +676,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 /* Earn's first screen: the two trade-offs, each led by what it pays */
 .st-start, .st-land { padding-top: clamp(0px, 1.8vh, 20px); }
 .st-land { margin-bottom: clamp(12px, 2.6vh, 28px); }
-.st-h1 { margin: 0; font-size: clamp(28px, 4.6vh, 44px); line-height: 1.12; letter-spacing: -.035em; font-weight: 600; }
+.st-h1 { margin: 0; }
 .st-lede { margin: clamp(6px, 1.2vh, 12px) 0 0; max-width: 760px; color: var(--ink2); font-size: clamp(16.5px, 2.1vh, 19px); line-height: 1.5; }
 .st-h2 { margin: clamp(14px, 4.2vh, 44px) 0 0; font-size: clamp(19px, 2.5vh, 22px); font-weight: 600; letter-spacing: -.02em; }
 .st-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: clamp(10px, 1.7vh, 16px); }
@@ -687,7 +696,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 /* a step */
 .st-top, .st-prog, .st-open > .st-said { display: none; }
 .st-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 32px; margin: clamp(4px, 1.2vh, 12px) 0 clamp(14px, 2.4vh, 24px); }
-.st-title { margin: 0; font-size: clamp(23px, 3.1vh, 28px); line-height: 1.2; letter-spacing: -.025em; font-weight: 600; }
+.st-title { margin: 0; }
 .st-head .spot { margin: 0; }
 .st-steps.card { padding: 0; }
 .st-n { display: grid; place-items: center; width: 26px; height: 26px; background: var(--termbg); color: var(--term); font: 600 13px/1 var(--mono); }
@@ -705,7 +714,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-open { padding: clamp(16px, 2.8vh, 26px) clamp(18px, 2vw, 26px); }
 .st-lab { display: flex; align-items: center; gap: 16px; margin-bottom: clamp(8px, 1.7vh, 16px); font-weight: 600; }
 .st-lab .st-n { background: var(--term); color: var(--card); }
-.st-q { margin: 0; font-size: clamp(21px, 2.9vh, 26px); line-height: 1.2; letter-spacing: -.025em; font-weight: 600; }
+.st-q { margin: 0; }
 .st-sub { margin: 6px 0 0; color: var(--ink2); }
 
 /* the choices of a step, each with what it pays or costs */
@@ -745,7 +754,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-line.warn-note { margin-top: 0; }
 
 /* the deal so far, beside the steps: the page's own results card */
-.st-said { margin: 0; color: var(--ink2); font-size: 19px; line-height: 1.6; font-weight: 500; letter-spacing: -.01em; }
+.st-said { margin: 0; color: var(--ink2); }
 .st-said .term, .st-said-big .term { padding: 0 .22em; font-family: var(--sans); font-weight: 600; letter-spacing: -.01em; text-decoration: none; }
 .st-said a.term:hover, .st-said-big a.term:hover { box-shadow: inset 0 -1.5px 0 var(--term); }
 .st-blank { color: var(--muted); border-bottom: 1.5px dashed var(--muted); }
@@ -762,7 +771,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 
 /* your deal */
 .st-change { display: inline-flex; align-items: center; gap: 6px; min-height: clamp(28px, 4.9vh, 44px); color: var(--ink); font-size: 14.5px; font-weight: 500; }
-.st-said-big { margin: clamp(2px, .9vh, 8px) 0 0; font-size: clamp(23px, 3.3vh, 30px); line-height: 1.4; font-weight: 600; letter-spacing: -.02em; }
+.st-said-big { margin: clamp(2px, .9vh, 8px) 0 0; }
 .st-outs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: clamp(12px, 2.6vh, 24px); }
 .st-out { padding: clamp(10px, 1.7vh, 16px) 18px; background: var(--card); border: 1px solid var(--rule); }
 .st-out b { display: block; font-size: 14px; font-weight: 600; }
@@ -776,7 +785,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-deal .firm-line { flex: 1 1 100%; margin: 0; }
 
 /* the firm price */
-.st-firm-h { margin: clamp(2px, .9vh, 8px) 0 0; font-size: clamp(26px, 3.5vh, 32px); line-height: 1.2; letter-spacing: -.03em; font-weight: 600; }
+.st-firm-h { margin: clamp(2px, .9vh, 8px) 0 0; }
 .st-hold { max-width: 520px; margin-top: clamp(12px, 2.6vh, 24px); padding: 14px; background: var(--card); border: 1px solid var(--rule); }
 .st-hold p { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; }
 .st-hold b { font-size: 20px; font-weight: 500; }
@@ -797,6 +806,11 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-fit-1 .st-side .st-hint, .st-fit-1 .st-facts span, .st-fit-1 .st-card-go { display: none; }
 .st-fit-1 .st-h2, .st-fit-1 .st-facts { margin-top: 14px; }
 .st-fit-1 .st-outs { margin-top: 14px; }
+.st-fit-1 .st-dhead { margin-bottom: 6px; }
+.st-fit-2 .st-out { padding-top: 8px; padding-bottom: 8px; }
+.st-fit-1 .st-terms .kv { padding-top: 6px; padding-bottom: 6px; }
+.st-fit-2 .st-terms .kv { padding-top: 4px; padding-bottom: 4px; }
+.st-fit-2 .st-terms .st-h { margin-top: 12px; padding-top: 10px; }
 .st-fit-2 .st-sub, .st-fit-2 .st-facts, .st-fit-2 .st-fine, .st-fit-2 .st-help, .st-fit-2 .st-cap { display: none; }
 
 @media (max-width: 1100px) {
@@ -822,7 +836,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .st-miners { display: block; margin: 20px 0 0; font-size: 14.5px; }
   .st-miners a { color: var(--ink); font-weight: 500; }
   .st-start, .st-land { padding-top: 8px; }
-  .st-h1 { font-size: 30px; line-height: 1.15; letter-spacing: -.03em; }
   .st-lede { margin-top: 10px; font-size: 16px; }
   .st-h2 { margin-top: 24px; font-size: 19px; }
   .st-cards { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
@@ -852,9 +865,8 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .st-steps.card { display: flex; flex: 1; flex-direction: column; min-width: 0; background: none; border: 0; }
   .st-open { display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 0; border: 0; }
   .st-open > .st-said { display: block; margin-top: 20px; }
-  .st-said { font-size: 18px; }
-  .st-q { margin-top: 28px; font-size: 24px; }
-  .landing .st-q { margin-top: 24px; font-size: 22px; line-height: 1.25; letter-spacing: -.02em; }
+  .st-q { margin-top: 28px; }
+  .landing .st-q { margin-top: 24px; }
   .st-sub { font-size: 15px; }
   .st-amt { height: 64px; max-width: none; margin-top: 16px; }
   .st-chips { max-width: none; margin-top: 12px; }
@@ -875,7 +887,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 
   /* your deal and the firm price */
   .st-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-  .st-said-big { margin-top: 20px; font-size: 22px; line-height: 1.45; letter-spacing: -.015em; }
+  .st-said-big { margin-top: 20px; }
   .st-outs { grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 20px; }
   .st-out { padding: 12px 14px; }
   .st-out b { font-size: 13.5px; }
@@ -887,7 +899,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .st-deal .st-go { position: static; margin-top: auto; }
   .st-fine { flex: none; text-align: center; }
   .st-deal .firm-line { text-align: center; }
-  .st-firm-h { margin-top: 28px; font-size: 28px; }
+  .st-firm-h { margin-top: 28px; }
   .st-hold { max-width: none; margin-top: 24px; }
   .st-list { gap: 14px; }
   .st-go-firm .textbtn { justify-self: center; min-height: 44px; }
@@ -895,12 +907,71 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 
 /* small phones: the options keep their two columns of figures without crowding */
 @media (max-width: 380px) {
-  .st-h1 { font-size: 27px; }
-  .st-q { font-size: 22px; }
   .st-opt { gap: 0 10px; padding: 10px 12px; }
   .st-ol b { font-size: 16px; }
   .st-or b { font-size: 15px; }
   .st-or span, .st-ol span { font-size: 12.5px; }
   .st-chips button { font-size: 13px; }
-  .st-said-big { font-size: 20px; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Identity. The serif carries every sentence that states a deal or asks a
+ * question; the interface stays in the sans and every figure in the mono. A
+ * term filled into a sentence takes the sentence's own type. Motion is one
+ * easing at three speeds: a hover answers at once, a choice settles, a new
+ * page eases up into place. Nothing moves for people who ask for less motion.
+ * ------------------------------------------------------------------------- */
+.h1, .how-title, .st-h1 { font: 500 var(--fs-display)/1.06 var(--display); letter-spacing: -.022em; }
+.h1.small, .st-title { font: 500 var(--fs-title)/1.12 var(--display); letter-spacing: -.016em; }
+.said-big, .st-said-big, .st-firm-h { font: 500 var(--fs-statement)/1.3 var(--display); letter-spacing: -.014em; }
+.st-q { font: 500 var(--fs-question)/1.15 var(--display); letter-spacing: -.016em; }
+.said, .st-said { font: 400 var(--fs-said)/1.5 var(--display); letter-spacing: -.005em; }
+:is(.h1, .how-title, .st-h1, .st-title, .said-big, .st-said-big, .st-firm-h, .st-q, .said, .st-said) { font-optical-sizing: auto; font-variant-numeric: lining-nums proportional-nums; text-wrap: balance; }
+:is(.said, .said-big, .st-said, .st-said-big) .term { padding: 0 .2em; font-family: var(--display); font-weight: 600; letter-spacing: -.01em; }
+
+/* the deal pages: the back link sits above both columns, so the statement
+   and the terms card start on one line */
+.st-dhead { margin: clamp(0px, .6vh, 6px) 0 clamp(8px, 1.4vh, 14px); }
+.st-dhead .st-change { margin: 0; min-height: 28px; }
+@media (max-width: 700px) { .st-dhead { display: none; } }
+
+/* motion */
+a, button, .st-opt, .st-card, .st-amt, .check, .field, .theme, .wallet {
+  transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.btn { transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.btn:active, .connect:active, .st-opt:active, .st-chips button:active { transform: translateY(1px); }
+.st-card-go svg, .st-full svg, .st-change svg, .crosslink svg { transition: transform var(--t) var(--ease); }
+.st-card:hover .st-card-go svg, .st-full:hover svg { transform: translateX(3px); }
+.st-change:hover svg { transform: translateX(-3px); }
+.st-opt[aria-checked="true"] .st-radio::after, .seg button[aria-checked="true"] { animation: settle var(--t) var(--ease); }
+@keyframes settle { from { transform: scale(.6); opacity: .4; } }
+.seg button[aria-checked="true"] { animation-name: fade; }
+.page.enter > * { animation: rise var(--t-slow) var(--ease) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+.st-wait { flex: none; stroke-dasharray: 32; animation: draw 1.4s var(--ease) infinite; }
+@keyframes draw { from { stroke-dashoffset: 32; } 60%, to { stroke-dashoffset: 0; } }
+.st-hero .mono, .hero { transition: color var(--t) var(--ease); }
+
+/* one header rhythm: every page title sits the same distance below the bar
+   and above what follows it */
+.ph, .st-head { margin: clamp(4px, 1.2vh, 12px) 0 clamp(14px, 2.4vh, 24px); }
+.ph .lede { margin-top: clamp(6px, 1vh, 10px); }
+
+/* one back link, wherever it appears */
+.back, .st-change { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; color: var(--ink); font-size: 15px; font-weight: 500; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 4px; }
+.back:hover, .st-change:hover { color: var(--ink); text-decoration-color: currentColor; }
+.back svg { transition: transform var(--t) var(--ease); }
+.back:hover svg { transform: translateX(-3px); }
+.st-backlink { display: flex; width: max-content; margin: clamp(0px, .6vh, 6px) 0 clamp(8px, 1.4vh, 14px); }
+
+/* a term filled into a sentence is coloured, not shouted */
+:is(.said, .said-big, .st-said, .st-said-big) .term { font-weight: 500; }
+
+/* How it works lines up with every other page: the shell's left edge, and
+   each screen's content starting from the top */
+.how-sec { margin: 0; justify-content: flex-start; }
+.how-one { padding-top: clamp(18px, 3.8vh, 40px); }
+.ph + .list { margin-top: 0; }
+.list > .empty:first-child { margin-top: 0; }
+.list > .prow:first-child { border-top: 0; }

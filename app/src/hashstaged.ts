@@ -294,9 +294,9 @@ export function hpDealView(mode: HashpriceMode, d: HpDeal): string {
 <div class="st st-deal">
   <div class="st-top"><a class="st-back" href="${back}" aria-label="Back">${CHEV_L}</a><b>Your deal</b><span class="mono">3 of 3</span></div>
   <div class="st-prog" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i></div>
+  <div class="st-dhead"><a class="st-change" href="${back}">${CHEV_L}Change your choices</a></div>
   <div class="split ts-split st-cols">
     <div class="split-main st-main">
-      <a class="st-change" href="${back}">${CHEV_L}Change your choices</a>
       <h1 class="st-said-big">${said}</h1>
       <div class="st-outs">${outs.map(([h, t]) => `<div class="st-out"><b>${h}</b><p>${t}</p></div>`).join("")}</div>
       <div class="st-narrow">${takeOn}</div>

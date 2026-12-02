@@ -183,9 +183,11 @@ export function positionsListHtml(positions: Position[], address: string, helpHt
     ? `Your positions are held in Bitcoin contracts, not in this browser. Ones the desk announced for <span class="mono">${esc(shortAddress(address))}</span> come back on any device.`
     : `Your positions are held in Bitcoin contracts, not in this browser. <button type="button" class="textbtn" data-act="connect">Connect your wallet</button> to bring back ones opened elsewhere.`;
   return `
-<p class="lede">${who}</p>
+<header class="ph">
+  <h1 id="ptitle" class="h1 small">Your positions${helpHtml}</h1>
+  <p class="lede">${who}</p>
+</header>
 <section class="card pad list" aria-labelledby="ptitle">
-  <h2 id="ptitle" class="h2">Your positions${helpHtml}</h2>
   ${body}
 </section>`;
 }

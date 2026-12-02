@@ -2151,6 +2151,10 @@ function render(): void {
   }
   document.body.classList.toggle("st-focus", focus);
   app.innerHTML = shell(r, content);
+  if (entering) {
+    entering = false;
+    document.getElementById("main")?.classList.add("enter");
+  }
   renderOverlay();
   drawCharts();
 }
@@ -2394,7 +2398,11 @@ document.addEventListener("keydown", (event) => {
   else if (route().name === "positions" && route().id && find(route().id ?? "")) location.hash = "#/positions";
 });
 
+/** Set when the route changes, so the next render eases the new page in once. */
+let entering = true;
+
 window.addEventListener("hashchange", () => {
+  entering = true;
   if (state.review || state.poolReview || state.connect) {
     quoteGen++;
     state.review = null;

@@ -69,6 +69,9 @@ const LABEL: Record<Flow, Partial<Record<Step, string>>> = {
   protect: { amount: "Amount", date: "Date", start: "Where it starts", stop: "Where payout caps", deal: "Your deal" },
 };
 
+/** The mark's rising line, drawn over and over while the desk prices. */
+const WAIT = `<svg class="st-wait" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
+
 export const CHEV_R = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
 export const CHEV_L = `<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
 const ICON_LOCK = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="5" y="11" width="14" height="9"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
@@ -769,7 +772,7 @@ export function dealView(d: Deal): string {
     button = `<button type="button" class="btn" data-act="connect">Connect wallet</button>`;
     status = "Connect the wallet that will send and receive the Bitcoin.";
   } else if (d.quoting) {
-    button = `<button type="button" class="btn" disabled>Asking the desk…</button>`;
+    button = `<button type="button" class="btn" disabled>${WAIT}Asking the desk…</button>`;
   } else if (d.agreed) {
     button = `<button type="button" class="btn" data-act="ask">Get a firm price</button>`;
   } else {
@@ -785,7 +788,6 @@ export function dealView(d: Deal): string {
   const main = d.firm
     ? firmHtml(d, d.firm)
     : `
-<a class="st-change" href="${back}">${CHEV_L}Change your choices</a>
 <h1 class="st-said-big">${dealSaid(d, premium)}</h1>
 <div class="st-outs">${outcomes(d, money).map(([head, text]) => `<div class="st-out"><b>${head}</b><p>${text}</p></div>`).join("")}</div>
 <div class="st-narrow">${takeOn}</div>
@@ -800,6 +802,7 @@ export function dealView(d: Deal): string {
 <div class="st st-deal${d.firm ? " st-firm" : ""}">
   <div class="st-top"><a class="st-back" href="${back}" aria-label="Back">${CHEV_L}</a><b>${d.firm ? "Firm price" : "Your deal"}</b>${steps.length ? `<span class="mono">${steps.length} of ${steps.length}</span>` : ""}</div>
   ${steps.length ? `<div class="st-prog" aria-hidden="true">${steps.map(() => `<i class="on"></i>`).join("")}</div>` : ""}
+  <div class="st-dhead"><a class="st-change" href="${back}">${CHEV_L}Change your choices</a></div>
   <div class="split ts-split st-cols">
     <div class="split-main st-main">${main}</div>
     <aside class="card split-side st-side st-terms" aria-label="Your terms">
