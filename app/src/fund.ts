@@ -138,7 +138,7 @@ export function parseAddress(raw: string): string {
   try {
     decoded = ArkAddress.decode(trimmed);
   } catch {
-    throw new Error(`Paste a ${ACTIVE_PROFILE.label} Arkade address. It starts with ${ACTIVE_PROFILE.hrp}.`);
+    throw new Error(`Paste a ${ACTIVE_PROFILE.label} wallet address. It starts with ${ACTIVE_PROFILE.hrp}.`);
   }
   if (decoded.hrp !== ACTIVE_PROFILE.hrp) {
     throw new Error(`Paste a ${ACTIVE_PROFILE.label} address. It starts with ${ACTIVE_PROFILE.hrp}.`);
@@ -205,7 +205,7 @@ export async function userBinding(address: string, pubkey?: string, exit: bigint
   if (!client.emulatorKey) throw new Error("The emulator key is missing.");
   await assertServerExit(ACTIVE_ARK_URL, exit);
   if (bytesToHex(xOnly(client.serverKey)) !== bytesToHex(xOnly(decoded.serverPubKey))) {
-    throw new Error("That address is for a different Arkade server.");
+    throw new Error("That address belongs to a different wallet service.");
   }
   const payoutKey = xOnly(decoded.vtxoTaprootKey);
   const signerKey = verifiedSignerKey(decoded.encode(), pubkey, client.serverKey, exit);

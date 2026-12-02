@@ -131,8 +131,8 @@ export function positionsListHtml(positions: Position[], address: string, helpHt
         .join("")
     : `<p class="empty">No positions yet. <a href="#/">Earn on your Bitcoin</a> or <a href="#/protect">protect it</a> to open one.</p>`;
   const who = address
-    ? `Your positions are held in Arkade contracts, not in this browser. Ones the desk announced for <span class="mono">${esc(shortAddress(address))}</span> come back on any device.`
-    : `Your positions are held in Arkade contracts, not in this browser. <button type="button" class="textbtn" data-act="connect">Connect your wallet</button> to bring back ones opened elsewhere.`;
+    ? `Your positions are held in Bitcoin contracts, not in this browser. Ones the desk announced for <span class="mono">${esc(shortAddress(address))}</span> come back on any device.`
+    : `Your positions are held in Bitcoin contracts, not in this browser. <button type="button" class="textbtn" data-act="connect">Connect your wallet</button> to bring back ones opened elsewhere.`;
   return `
 <p class="lede">${who}</p>
 <section class="card pad list" aria-labelledby="ptitle">

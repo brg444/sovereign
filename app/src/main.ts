@@ -286,7 +286,7 @@ const HELP: Record<string, { text: string; anchor: string; link: string }> = {
   underwrite: { text: "Downside risk is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Downside risk works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
-  positions: { text: "Each position is a contract on Arkade, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
+  positions: { text: "Each position is a contract on Bitcoin, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
 };
 
 function earnModeRow(mode: EarnMode): string {
@@ -620,7 +620,7 @@ function positionLine(p: Position): string {
   const send = btc(BigInt(p.sendSats));
   switch (p.status) {
     case "sending":
-      if (p.walletTxid) return "Your wallet sent the deposit. Waiting for it to arrive on Arkade.";
+      if (p.walletTxid) return "Your wallet sent the deposit. Waiting for it to arrive in the contract.";
       return t < p.deadline
         ? `Send ${send} from your wallet within <span class="mono" data-until="${p.deadline}">${clock(p.deadline - t)}</span>. Until the desk fills it, the deposit stays yours.`
         : "Checking whether your deposit arrived in time.";
@@ -651,7 +651,7 @@ function positionLine(p: Position): string {
     case "refunded":
       return `No fixing arrived, so the contract refunded both sides. ${btc(BigInt(p.received || "0"))} came back to your wallet.`;
     case "checking":
-      return "Checking this position on Arkade.";
+      return "Checking this position.";
   }
 }
 
@@ -728,9 +728,9 @@ function howView(): string {
   return `
 <section class="how-sec how-one" aria-labelledby="how-what">
   <h1 id="how-what" class="how-title">Bitcoin contracts settled on one signed price</h1>
-  <p class="how-lede">Each position is a contract between you and a market-making desk, priced from Deribit’s Bitcoin options and settled on Arkade. The same four rules hold for every one of them.</p>
+  <p class="how-lede">Each position is a contract between you and a market-making desk, written on Bitcoin and priced from Deribit’s Bitcoin options. The same four rules hold for every one of them.</p>
   <div class="how-money" aria-label="What holds for every contract">
-    <div><h3>Held by a contract, not by us</h3><p>Whatever you lock sits in a contract on Arkade until the date, never in the desk’s account or ours.</p></div>
+    <div><h3>Held by a contract, not by us</h3><p>Whatever you lock sits in a Bitcoin contract until the date, never in the desk’s account or ours.</p></div>
     <div><h3>Every payout is locked up front</h3><p>Before a contract opens, each side locks the most it could ever owe, so the money is already there.</p></div>
     <div><h3>One price decides the outcome</h3><p>Bitcoin’s price at 08:00 UTC on the date. Swings before then can’t trigger margin calls or liquidations.</p></div>
     <div><h3>Paid out in Bitcoin, automatically</h3><p>Straight to your wallet. If no price arrives within 24 hours, both sides get their Bitcoin back.</p></div>
@@ -756,7 +756,7 @@ function howView(): string {
     <li><div class="pic" aria-hidden="true"><span class="tag f">Oracle fixing</span><span class="arr">→</span><span class="outs"><span class="tag">You</span><span class="tag">Desk</span></span></div><strong>The fixing settles it</strong><p>At 08:00 UTC on the date, DIA’s signed BTC/USD price, countersigned by the oracle, goes into the vault. The vault checks both signatures and pays each side by the formula it was opened with. Anyone can submit it.</p></li>
   </ol>
   <div class="how-facts">
-    <section><h3>If the desk doesn’t fill in time</h3><p>A firm price holds for 60 seconds. If the desk has not filled your deposit by then, it is still yours: take it back from Positions, or let Arkade’s executor return it automatically.</p></section>
+    <section><h3>If the desk doesn’t fill in time</h3><p>A firm price holds for 60 seconds. If the desk has not filled your deposit by then, it is still yours: take it back from Positions, or it comes back to you automatically.</p></section>
     <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn returns your Bitcoin less the premium you already received, and Protect returns your premium.</p></section>
     <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
   </div>
@@ -848,7 +848,7 @@ function reviewHtml(r: Review): string {
     const worse = writes ? moved < -0.2 : moved > 0.2;
     if (worse) price_line += `<span class="warn-note">This is ${Math.round(Math.abs(moved) * 100)}% ${writes ? "below" : "above"} the indicative price. Check it before you send.</span>`;
     if (state.pubkey && q.userPubkey !== state.pubkey) {
-      price_line += `<span class="warn-note">Your wallet’s signing key does not produce this address, so recovery on Bitcoin without Arkade is not bound to your key for this position.</span>`;
+      price_line += `<span class="warn-note">Your wallet’s signing key does not produce this address, so recovering this position on your own, without any service, is not tied to your key.</span>`;
     }
   }
   else if (r.note) price_line = esc(r.note);
@@ -889,14 +889,14 @@ function connectHtml(): string {
 <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="ctitle">
   <button type="button" class="back" data-act="close">${BACK}Back</button>
   <div class="scroll">
-    <h2 id="ctitle" class="h2">Connect your Arkade wallet</h2>
+    <h2 id="ctitle" class="h2">Connect your wallet</h2>
     <p class="sub">Premiums, payouts and returned deposits go to this wallet. Nothing is shared until you agree there.</p>
     ${current}
     <button type="button" class="btn wide" data-act="wallet-connect">Open Arkade wallet</button>
-    <label class="paste">Or paste your Arkade address
+    <label class="paste">Or paste your wallet address
       <span class="field"><input class="mono" autocomplete="off" spellcheck="false" placeholder="${ACTIVE_PROFILE.hrp}1…" value="${esc(state.pasted)}" data-input="pasted"></span>
     </label>
-    <p class="fine">A pasted address receives payouts and settles automatically. Recovery on Bitcoin without Arkade needs the wallet connected.</p>
+    <p class="fine">A pasted address receives payouts and settles automatically. Recovering a position on your own, without any service, needs the wallet connected.</p>
     <p class="error" role="status">${esc(state.connectError)}</p>
     <button type="button" class="btn quiet sm" data-act="paste">Use this address</button>
     <p class="fine">No wallet yet? <a href="${esc(WALLET_URL)}" target="_blank" rel="noopener">Get one at ${esc(WALLET_URL.replace(/^https:\/\//, ""))}</a></p>
