@@ -180,7 +180,7 @@ function find(id: string): Position | undefined {
 // Shell
 // ---------------------------------------------------------------------------
 
-const LOGO = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" fill="#0d5c4f"/><rect y="8.5" width="24" height="7" fill="#e2f0ec" opacity=".28"/><rect y="7.75" width="24" height="1.5" fill="#e2f0ec"/><rect y="14.75" width="24" height="1.5" fill="#e2f0ec"/></svg>`;
+const LOGO = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" fill="#0d5c4f"/><path d="M2 7h20M2 17.5h20" stroke="#e2f0ec" stroke-width="1" opacity=".5"/><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" stroke="#e2f0ec" stroke-width="2"/></svg>`;
 const THEME_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>`;
 const BACK = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
 
