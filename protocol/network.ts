@@ -174,8 +174,25 @@ export function networkOf(name: string): Network {
   return BY_NAME[name.toLowerCase()] ?? networks.mutinynet;
 }
 
-export function networkProfile(raw?: string): NetworkProfile {
-  return PROFILES[normalizeNetwork(raw)];
+export function networkProfile(raw?: string | null): NetworkProfile {
+  return PROFILES[normalizeNetwork(raw ?? undefined)];
+}
+
+export function assertNetworkMatch(expected: string | undefined, actual: string): NetworkProfile {
+  const actualProfile = networkProfile(actual);
+  if (expected?.trim()) {
+    const wanted = networkProfile(expected);
+    if (wanted.id !== actualProfile.id) {
+      throw new Error(`NETWORK=${wanted.id} does not match arkd network ${actualProfile.id}`);
+    }
+  }
+  return actualProfile;
+}
+
+export function networkByName(name: string): Network {
+  const network = BY_NAME[name.trim().toLowerCase()];
+  if (!network) throw new Error(`unsupported ark network ${name}`);
+  return network;
 }
 
 export function resolveNetwork(env: Record<string, string | undefined> = process.env): NetworkProfile {
