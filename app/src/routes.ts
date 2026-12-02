@@ -3,14 +3,16 @@ import type { Position, Status } from "./store.ts";
 import type { OptionTerms } from "./terms.ts";
 
 export type EarnMode = "cap" | "carry";
+export type HashpriceMode = "protect" | "exposure";
 export type Product = "earn" | "underwrite" | "protect" | "upside";
-export type RouteName = "earn" | "protect" | "upside" | "positions" | "how";
-export type Route = { name: RouteName; mode?: EarnMode; id?: string };
+export type RouteName = "earn" | "protect" | "hashprice" | "upside" | "positions" | "how";
+export type Route = { name: RouteName; mode?: EarnMode; hpMode?: HashpriceMode; id?: string };
 
 export const NAV_ICON: Record<string, string> = {
   "#/": `<path d="M4 17l5-5 3.5 3L20 7"/><path d="M4 7h7"/>`,
   "#/underwrite": `<path d="M4 6l6 6 3-3 7 8"/><path d="M14 17h6v-6"/><path d="M4 20h16" stroke-dasharray="2 2.5"/>`,
   "#/protect": `<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/>`,
+  "#/hashprice": `<path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/>`,
   "#/upside": `<path d="M4 18l6-6 3 3 7-8"/><path d="M14 7h6v6"/><path d="M4 4h16" stroke-dasharray="2 2.5"/>`,
   "#/positions": `<path d="M4 6h16M4 12h16M4 18h10"/>`,
   "#/how": `<rect x="4" y="4" width="16" height="16"/><path d="M12 11v6M12 7.5v.5"/>`,
@@ -20,6 +22,7 @@ export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const head = parts[0] ?? "";
   if (head === "protect") return { name: "protect" };
+  if (head === "hashprice") return { name: "hashprice", hpMode: parts[1] === "exposure" ? "exposure" : "protect" };
   if (head === "underwrite") return { name: "earn", mode: "carry" };
   if (head === "upside") return { name: "upside" };
   if (head === "positions") return { name: "positions", id: parts[1] };
@@ -35,11 +38,12 @@ export type NavItem = {
   short?: string;
 };
 
-/** Main navigation items: Earn, Protect, Positions, How it works. */
+/** Main navigation items: Earn, Protect, Hashprice, Positions, How it works. */
 export function navItems(r: Route, count: number): NavItem[] {
   return [
     { href: "#/", label: "Earn", active: r.name === "earn" },
     { href: "#/protect", label: "Protect", active: r.name === "protect" },
+    { href: "#/hashprice", label: "Hashprice", active: r.name === "hashprice", short: "Hash" },
     { href: "#/positions", label: "Positions", active: r.name === "positions", extra: count ? `<span class="count">${count}</span>` : "" },
     { href: "#/how", label: "How it works", active: r.name === "how", short: "Guide" },
   ];

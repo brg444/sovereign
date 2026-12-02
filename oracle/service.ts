@@ -7,6 +7,7 @@ import { SingleKey } from "@arkade-os/sdk";
 import { PRICE_MAX } from "../protocol/constants.ts";
 import { centsOf, intentSigned, type DiaIntent } from "../protocol/dia.ts";
 import { btcUsdFixDigest, FIX_DOMAIN, FIX_EXPIRY_LAG, FIX_GRID_S } from "../protocol/fixing.ts";
+import type { NetworkHashprice } from "../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
 import {
   FIXING_GRACE_S,
@@ -44,6 +45,8 @@ export type OracleDeps = {
   gridS?: number;
   /** Latest DIA OracleUpdate. Null when the feed has not answered. */
   pull?: () => Promise<DiaIntent | null>;
+  /** Latest Bitcoin network hashprice snapshot, combined with the oracle's DIA spot. */
+  pullHashprice?: (spotCents: number | null) => Promise<NetworkHashprice | null>;
   /** How often to sample. Unset means the process only records prices it is given. */
   sampleEveryMs?: number;
   /** How often the background finalizer checks for settled close windows. Default 1000ms (0 disables). */
@@ -307,6 +310,19 @@ export async function createOracle(deps: OracleDeps) {
     try {
       if (req.method === "GET" && (url === "/" || url === "/api/status")) return sendJson(res, 200, status());
       if (req.method === "GET" && url === "/api/prices") return sendJson(res, 200, pricePage(parsed.searchParams));
+      if (req.method === "GET" && url === "/api/hashprice") {
+        if (!deps.pullHashprice) throw new HttpError(404, "disabled");
+        const latest = store.latestSample();
+        const spotCents = latest ? Number(latest.price) : null;
+        try {
+          const snap = await deps.pullHashprice(spotCents && Number.isFinite(spotCents) ? spotCents : null);
+          if (!snap) throw new HttpError(503, "hashprice unavailable");
+          return sendJson(res, 200, snap);
+        } catch (err) {
+          if (err instanceof HttpError) throw err;
+          throw new HttpError(503, "hashprice unavailable");
+        }
+      }
       if (req.method === "GET" && url === "/api/fixing") return sendJson(res, 200, getFixing(parsed.searchParams.get("expiry")));
       if (req.method === "POST" && url === "/api/intent") {
         requireAdmin(req);

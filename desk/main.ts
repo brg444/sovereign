@@ -26,6 +26,7 @@ import {
 import { assertServerExit, bindContracts, directPayoutKey, payoutVtxo, type Terms } from "../protocol/contracts.ts";
 import { deribitOptionQuote, fetchSurface, optionVol, surfaceStatus } from "../protocol/deribit.ts";
 import { Executor, reboardVaultDelegation, reboardVaultTemplate } from "../protocol/executor.ts";
+import { fetchNetworkHashprice, type NetworkHashprice } from "../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes, xOnly } from "../protocol/hex.ts";
 import {
   parsePosition,
@@ -49,6 +50,7 @@ import { fillQuote, type OptionFillVerdict } from "./fill.ts";
 import { finalizeDeskSpends, pendingOutpoints } from "./finalize.ts";
 import { adverseSpotCents, coinOutlives, minCoinExpiry, optionFillAllowed, optionSpot } from "./guards.ts";
 import { maintainDeskCoins } from "./maintain.ts";
+import { createArkadePoolAdapter, PoolManager } from "./pools.ts";
 import { AsyncMutex, openQuoteCapRefusal, reserveQuote, RfqLimiter } from "./rate-limit.ts";
 import { spotCents } from "./spot.ts";
 
@@ -136,6 +138,12 @@ if (!Number.isFinite(spreadBps) || spreadBps < 0 || spreadBps >= 5_000) {
 const allowedKinds = parseIntList<OptionKind>(process.env.DESK_ALLOWED_KINDS, [0, 1, 2, 3]);
 const allowedSides = parseIntList<OptionSide>(process.env.DESK_ALLOWED_SIDES, [0, 1]);
 const minTenorS = process.env.DESK_MIN_TENOR_S?.trim() ? Number(process.env.DESK_MIN_TENOR_S) : OPTION_MIN_TENOR_S;
+const poolsEnabled = process.env.DESK_POOLS_ENABLED?.trim() !== "0" && process.env.DESK_POOLS_ENABLED?.trim()?.toLowerCase() !== "false";
+const poolTenors = (process.env.DESK_POOL_TENORS?.trim() || "30,90")
+  .split(",")
+  .map((s) => Number(s.trim()))
+  .filter((n) => Number.isInteger(n) && n >= 7 && n <= 180);
+const poolMaxUnits = bigintEnv("DESK_POOL_MAX_UNITS", 1000n);
 const maxTenorS = process.env.DESK_MAX_TENOR_S?.trim() ? Number(process.env.DESK_MAX_TENOR_S) : OPTION_MAX_TENOR_S;
 if (!Number.isInteger(minTenorS) || minTenorS < 60 || !Number.isInteger(maxTenorS) || maxTenorS < minTenorS) {
   throw new Error("invalid DESK_MIN_TENOR_S / DESK_MAX_TENOR_S");
@@ -751,6 +759,7 @@ async function refreshFloat() {
     const page = await indexer.getVtxos({ scripts: [deskScriptHex], spendableOnly: true });
     deskCoins.clear();
     for (const coin of page.vtxos ?? []) {
+      if ((coin.assets ?? []).length > 0) continue;
       deskCoins.set(`${coin.txid}:${coin.vout}`, {
         txid: coin.txid,
         vout: coin.vout,
@@ -764,9 +773,12 @@ async function refreshFloat() {
   }
 }
 
-function rememberDesk(event: { type: string; vtxos: FloatCoin[] }) {
+function rememberDesk(event: { type: string; vtxos: Array<FloatCoin & { assets?: readonly unknown[] }> }) {
   if (event.type === "vtxo_received") {
-    for (const coin of event.vtxos) deskCoins.set(`${coin.txid}:${coin.vout}`, coin);
+    for (const coin of event.vtxos) {
+      if ((coin.assets ?? []).length > 0) continue;
+      deskCoins.set(`${coin.txid}:${coin.vout}`, coin);
+    }
   } else if (event.type === "vtxo_spent") {
     for (const coin of event.vtxos) deskCoins.delete(`${coin.txid}:${coin.vout}`);
   }
@@ -963,10 +975,80 @@ async function housekeeping() {
       if (finished.length) console.log("dropped", finished.length, "finished quotes");
     }
     await announceFilled();
+    if (poolManager) {
+      try {
+        await poolManager.maintain();
+      } catch (err) {
+        console.error("pools", err instanceof Error ? err.message : err);
+      }
+    }
   } finally {
     polling = false;
   }
 }
+
+async function fetchDeskHashprice(): Promise<NetworkHashprice | null> {
+  const spotNum = spot ? Number(spot.cents) : oracleSpot ? Number(oracleSpot.cents) : null;
+  try {
+    const res = await fetch(`${oracleUrl}/api/hashprice`, { signal: AbortSignal.timeout(6_000) });
+    if (res.ok) {
+      const body = (await res.json()) as NetworkHashprice;
+      if (body && typeof body.satsPerPhDay === "number" && body.satsPerPhDay > 0) {
+        return spotNum && !body.btcSpotCents
+          ? { ...body, btcSpotCents: spotNum, usdPerPhDay: Number(((body.satsPerPhDay / 1e8) * (spotNum / 100)).toFixed(2)) }
+          : body;
+      }
+    }
+  } catch {
+    // Fallback to direct mainnet difficulty fetch.
+  }
+  try {
+    return await fetchNetworkHashprice({
+      apiUrl: process.env.HASHPRICE_API_URL?.trim() || undefined,
+      spotCents: spotNum,
+    });
+  } catch {
+    return null;
+  }
+}
+
+const poolManager = poolsEnabled
+  ? new PoolManager({
+      dataDir,
+      network: netProfile.id,
+      hrp: netProfile.hrp,
+      exit: netProfile.exit,
+      deskPubkey: pubkey,
+      deskSecret: secret,
+      serverKey: client.serverKey,
+      tenors: poolTenors.length ? poolTenors : [30, 90],
+      maxUnitsPerOrder: poolMaxUnits,
+      spreadBps,
+      volOverride,
+      getOraclePubkey: () => oraclePubkey,
+      getSpotCents: () => (spot ? Number(spot.cents) : oracleSpot ? Number(oracleSpot.cents) : null),
+      getSurface: () => fetchSurface().catch(() => null),
+      getHashprice: fetchDeskHashprice,
+      isDraining: () => draining,
+      chain: createArkadePoolAdapter({
+        wallet,
+        client,
+        ark,
+        indexer,
+        emulator: client.emulator!,
+        checkpoint: client.checkpoint,
+        identity,
+        deskSecret: secret,
+        deskAddress: address,
+        deskScript,
+        hrp: netProfile.hrp,
+        exit: netProfile.exit,
+        announcePool: (ann) => transport.publishPool(ann),
+        getExecutor: deskExecutor,
+      }),
+    })
+  : null;
+if (poolManager) await poolManager.open();
 
 function queueOpenFills() {
   for (const row of book.list()) {
@@ -1037,6 +1119,7 @@ function statusBody() {
     quoteCounts: quoteCounts(book.list(), now),
     quotes: page.quotes.map(quoteView),
     quotePage: { status: "live", total: page.total, limit: page.limit, offset: page.offset },
+    pools: { enabled: Boolean(poolManager), deployed: poolManager ? poolManager.listDeployed().length : 0 },
   });
 }
 
@@ -1136,6 +1219,32 @@ function deskAuthorized(header: string | undefined): boolean {
   return timingSafeEqual(left, right);
 }
 
+function readJsonBody(req: http.IncomingMessage, maxBytes = 4096): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        req.destroy();
+        reject(new Error("body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) reject(new Error("json"));
+        else resolve(parsed as Record<string, unknown>);
+      } catch {
+        reject(new Error("json"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
 const server = http.createServer((req, res) => {
   void (async () => {
     let parsed: URL;
@@ -1169,6 +1278,56 @@ const server = http.createServer((req, res) => {
       const page = quotesBody(parsed.searchParams);
       status = page.status;
       body = page.body;
+    } else if (req.method === "GET" && pathname === "/pools") {
+      if (!poolManager) {
+        status = 404;
+        body = JSON.stringify({ error: "pools disabled" });
+      } else {
+        body = JSON.stringify(await poolManager.catalog());
+      }
+    } else if (req.method === "GET" && pathname === "/pools/orders") {
+      if (!poolManager) {
+        status = 404;
+        body = JSON.stringify({ error: "pools disabled" });
+      } else {
+        const addr = parsed.searchParams.get("address") ?? undefined;
+        body = JSON.stringify({ orders: poolManager.listOrders(addr) });
+      }
+    } else if (req.method === "POST" && pathname === "/pools/quote") {
+      if (!poolManager) {
+        status = 404;
+        body = JSON.stringify({ error: "pools disabled" });
+      } else {
+        try {
+          const payload = await readJsonBody(req, 4096);
+          const poolId = typeof payload.poolId === "string" ? payload.poolId.trim() : "";
+          const token = payload.token === "long" || payload.token === "short" ? payload.token : null;
+          const action = payload.action === "buy" || payload.action === "sell" ? payload.action : null;
+          const rawQty = typeof payload.quantity === "number" || typeof payload.quantity === "string" ? String(payload.quantity).trim() : "";
+          const userAddress = typeof payload.userAddress === "string" ? payload.userAddress.trim() : "";
+          if (!poolId || !token || !action || !/^[1-9][0-9]{0,6}$/.test(rawQty) || !userAddress) {
+            status = 400;
+            body = JSON.stringify({ error: "invalid pool quote parameters" });
+          } else {
+            const resOrder = await poolManager.createOrder({
+              poolId,
+              token,
+              action,
+              quantity: BigInt(rawQty),
+              userAddress,
+            });
+            if (resOrder.ok) {
+              body = JSON.stringify({ order: resOrder.order });
+            } else {
+              status = resOrder.status;
+              body = JSON.stringify({ error: resOrder.error });
+            }
+          }
+        } catch (err) {
+          status = 400;
+          body = JSON.stringify({ error: err instanceof Error ? err.message : "bad request" });
+        }
+      }
     } else {
       status = 404;
       body = JSON.stringify({ error: "not found" });

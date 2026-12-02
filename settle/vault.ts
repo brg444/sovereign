@@ -3,7 +3,7 @@ import { base64 } from "@scure/base";
 
 import { VOID_AFTER } from "../protocol/constants.ts";
 import { bindContracts, bindTokenizedPool, type PoolTerms, type Terms } from "../protocol/contracts.ts";
-import { buildOptionRefund, buildOptionSettle, buildPoolSettle, refundOutputs, submit } from "../protocol/cospend.ts";
+import { buildOptionRefund, buildOptionSettle, buildPoolSettle, poolSettledPriceCents, refundOutputs, submit } from "../protocol/cospend.ts";
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { bytesToHex, xOnly } from "../protocol/hex.ts";
 import { settlePayouts } from "../protocol/payoff.ts";
@@ -279,6 +279,8 @@ export async function settleTokenizedPool(env: {
   const raws = await env.chain.getVirtualTxs([poolCoin.txid]);
   const poolPrev = txById(raws.txs ?? [], poolCoin.txid);
   if (!poolPrev) return { result: "waiting", reason: "pool" };
+  const already = poolSettledPriceCents(poolPrev);
+  if (already !== null) return { result: "settled", txid: poolCoin.txid, price: already };
 
   const built = buildPoolSettle({
     pool: {

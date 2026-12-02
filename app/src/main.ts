@@ -1,7 +1,8 @@
 import { DESK_SPREAD_BPS } from "../../protocol/constants.ts";
 import { btcUsdCents, fetchSurface, type SurfacePoint } from "../../protocol/deribit.ts";
+import { usdPerPhDayAt, type NetworkHashprice, type PoolTokenSide, type PoolTradeAction } from "../../protocol/hashprice.ts";
 import type { OptionPosition } from "../../protocol/messages.ts";
-import { valueChart } from "./chart.ts";
+import { poolValueChart, valueChart } from "./chart.ts";
 import { rfqReady } from "./config.ts";
 import { explainError } from "./explain.ts";
 import { btc, btcShort, clock, day, dayTime, esc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
@@ -19,7 +20,24 @@ import {
   registerExecutorDelegations,
   registerIntent,
   saveAddress,
+  sessionKeys,
 } from "./fund.ts";
+import {
+  fetchOracleHashprice,
+  fetchPoolCatalog,
+  fetchPoolOrders,
+  fetchWalletPoolHoldings,
+  HASHPRICE_TENORS,
+  HASHRATE_SIZES,
+  indicativePoolCatalog,
+  requestPoolOrder,
+  tokenPayoutAt,
+  verifyPoolContract,
+  type ClientPool,
+  type ClientPoolCatalog,
+  type ClientPoolOrder,
+  type WalletTokenHolding,
+} from "./hashprice.ts";
 import { requestQuotes, watchMyPositions, type FirmQuote } from "./rfq.ts";
 import {
   navHtml,
@@ -28,6 +46,7 @@ import {
   positionsListHtml,
   termsOf,
   type EarnMode,
+  type HashpriceMode,
   type Product,
   type Route,
 } from "./routes.ts";
@@ -92,6 +111,19 @@ type Review = {
   note: string;
 };
 
+type PoolReview = {
+  pool: ClientPool;
+  token: PoolTokenSide;
+  action: PoolTradeAction;
+  quantity: number;
+  agreed: boolean;
+  quoting: boolean;
+  order: ClientPoolOrder | null;
+  note: string;
+  verified: boolean | null;
+  verifyNote: string;
+};
+
 const state = {
   spot: null as number | null,
   points: null as SurfacePoint[] | null,
@@ -100,10 +132,16 @@ const state = {
   underwrite: { amount: 10_000_000n, days: 30, strike: 10, limit: 50 },
   protect: { amount: 10_000_000n, days: 30, strike: 5, limit: 30 },
   upside: { amount: 10_000_000n, days: 30, strike: 5, cap: 30 },
+  hashprice: { days: 30, ph: 10, token: "long" as PoolTokenSide, action: "buy" as PoolTradeAction },
+  pools: null as ClientPoolCatalog | null,
+  networkHashprice: null as NetworkHashprice | null,
+  poolHoldings: [] as WalletTokenHolding[],
+  poolOrders: [] as ClientPoolOrder[],
   address: "",
   pubkey: "",
   balance: null as bigint | null,
   review: null as Review | null,
+  poolReview: null as PoolReview | null,
   connect: false,
   connectError: "",
   pasted: "",
@@ -285,6 +323,7 @@ const HELP: Record<string, { text: string; anchor: string; link: string }> = {
   earn: { text: "Capped upside is a covered call. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Capped upside works" },
   underwrite: { text: "Downside risk is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Downside risk works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
+  hashprice: { text: "Hashprice pools issue fungible Long and Short tokens backed 100% by Bitcoin locked in a tokenized contract on Arkade. Each token represents 1 PH/s over the term. Protect revenue pools hold put-spread tokens; Buy exposure pools hold call-spread tokens. Both settle on DIA’s signed BTC/USD price at 08:00 UTC, so you trade the Bitcoin-price part of hashprice while difficulty and fees stay with you.", anchor: "how-hashprice", link: "How Hashprice tokens work" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
   positions: { text: "Each position is a contract on Bitcoin, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
 };
@@ -580,6 +619,197 @@ ${phoneBar(`You pay today: <b class="mono">${premiumText(premium)}</b>, the most
 }
 
 // ---------------------------------------------------------------------------
+// Hashprice: TokenizedPool Long & Short trading for Bitcoin miners
+// ---------------------------------------------------------------------------
+
+function activePoolCatalog(): ClientPoolCatalog | null {
+  if (state.pools && state.pools.pools.length > 0) return state.pools;
+  if (state.spot === null) return null;
+  return indicativePoolCatalog(state.spot, state.points, state.networkHashprice, now());
+}
+
+function selectedPool(mode: HashpriceMode): ClientPool | null {
+  const catalog = activePoolCatalog();
+  if (!catalog) return null;
+  return catalog.pools.find((p) => p.role === mode && p.days === state.hashprice.days)
+    ?? catalog.pools.find((p) => p.role === mode)
+    ?? null;
+}
+
+function unitTokenPrice(pool: ClientPool, token: PoolTokenSide, action: PoolTradeAction): bigint | null {
+  if (!pool.quote) return null;
+  const raw = token === "long"
+    ? (action === "buy" ? pool.quote.longAsk : pool.quote.longBid)
+    : (action === "buy" ? pool.quote.shortAsk : pool.quote.shortBid);
+  return BigInt(raw);
+}
+
+function tokenRoleTag(mode: HashpriceMode, token: PoolTokenSide): string {
+  if (mode === "protect") return token === "long" ? "Protect floor" : "Underwrite floor";
+  return token === "long" ? "Upside exposure" : "Cap upside";
+}
+
+function tokenRoleShort(mode: HashpriceMode, token: PoolTokenSide): string {
+  if (mode === "protect") return token === "long" ? "LONG Protect" : "SHORT Underwrite";
+  return token === "long" ? "LONG Upside" : "SHORT Cap upside";
+}
+
+function hpRate(usdPerPhDay: number): string {
+  return `$${usdPerPhDay.toFixed(2)}/PH/d`;
+}
+
+function hashpriceSpotHtml(pool: ClientPool | null): string {
+  const hp = state.pools?.hashprice ?? state.networkHashprice;
+  const spotCents = state.spot ?? state.pools?.spotCents ?? null;
+  if (spotCents === null) return `<p class="spot mono"><span class="muted">${esc(state.feedNote || "Reading Bitcoin’s price")}</span></p>`;
+  const satsPerPhDay = hp?.satsPerPhDay ?? pool?.satsPerPhDay ?? 52_000;
+  const usdDay = hp?.usdPerPhDay ?? Number(usdPerPhDayAt(satsPerPhDay, spotCents).toFixed(2));
+  const tip = hp
+    ? `Mainnet ${hp.networkHashrateEh.toFixed(0)} EH/s · ${Math.round(satsPerPhDay).toLocaleString("en-US")} sats/PH/day · Deribit BTC/USD`
+    : `Deribit BTC/USD index · ~${Math.round(satsPerPhDay).toLocaleString("en-US")} sats/PH/day`;
+  return `<p class="spot mono" title="${esc(tip)}"><span>Hashprice</span><b>$${usdDay.toFixed(2)}/PH/d</b><span class="spot-sep">·</span><span>Bitcoin ${price(spotCents)}</span></p>`;
+}
+
+function hashpriceModeRow(mode: HashpriceMode): string {
+  return sheetRow(
+    "Market",
+    `<nav class="seg mode-seg" aria-label="Hashprice market">
+      <a href="#/hashprice"${mode === "protect" ? ' aria-current="page"' : ""}><b>Protect revenue</b><span>Put spread pool. Floor USD hashprice down to the Protection Limit.</span></a>
+      <a href="#/hashprice/exposure"${mode === "exposure" ? ' aria-current="page"' : ""}><b>Buy exposure</b><span>Call spread pool. Take capped Bitcoin-price upside per PH/s.</span></a>
+    </nav>`,
+    "first mode-row",
+  );
+}
+
+function hashpriceView(mode: HashpriceMode): string {
+  const hp = state.hashprice;
+  const pool = selectedPool(mode);
+  const spot = state.spot ?? state.pools?.spotCents ?? 0;
+  const unitPrice = pool ? unitTokenPrice(pool, hp.token, hp.action) : null;
+  const totalSats = unitPrice !== null ? unitPrice * BigInt(hp.ph) : null;
+  const unitCol = pool ? BigInt(pool.unitCollateral) : 0n;
+  const maxPoolPayout = unitCol * BigInt(hp.ph);
+  const minedTotal = pool ? BigInt(pool.minedSatsPerPh) * BigInt(hp.ph) : 0n;
+  const satsPerPhDay = pool?.satsPerPhDay ?? state.networkHashprice?.satsPerPhDay ?? 52_000;
+
+  const sideNote = mode === "protect"
+    ? hp.token === "long"
+      ? "Pays Bitcoin if price settles below the strike, up to the full locked pool at the Protection Limit."
+      : "Bought at a discount. Pays the full pool at or above the strike; drops to zero at the Protection Limit."
+    : hp.token === "long"
+      ? "Pays Bitcoin if price settles above the strike, up to the full locked pool at the Cap."
+      : "Bought at a discount. Pays the full pool at or below the strike; drops to zero at the Cap.";
+
+  const netInfo = state.pools?.hashprice ?? state.networkHashprice;
+  const poolStatusNote = pool
+    ? pool.live
+      ? `Live tokenized pool · ${Number(pool.issuedUnits).toLocaleString("en-US")} PH/s locked (${btcShort(BigInt(pool.potSats))}) · 1 token = 1 PH/s${netInfo ? ` · ${netInfo.networkHashrateEh.toFixed(0)} EH/s network` : ""}`
+      : `Indicative tokenized series · awaiting desk float to deploy on Arkade${netInfo ? ` · ${netInfo.networkHashrateEh.toFixed(0)} EH/s network` : ""}`
+    : "Reading Bitcoin’s price and network difficulty";
+
+  const bandLabel = mode === "protect" ? "Protection band" : "Upside band";
+  const bandBody = pool
+    ? `<div class="ts-inline"><span class="term">${hpRate(pool.strikeUsdPerPhDay)} → ${hpRate(pool.limitUsdPerPhDay)}</span><span class="ts-d">${price(pool.strikeCents)} → ${price(pool.limitCents)} BTC/USD</span></div><p class="ts-d">Settles in Bitcoin on DIA’s 08:00 UTC BTC/USD fixing. Difficulty and fees stay with you.</p>`
+    : `<span class="term">—</span>`;
+
+  const outcomes = pool
+    ? (mode === "protect"
+        ? ([
+            [pool.strikeCents * 1.08, `${hpRate(usdPerPhDayAt(satsPerPhDay, pool.strikeCents * 1.08))}`],
+            [pool.strikeCents, "Strike"],
+            [(pool.strikeCents + pool.limitCents) / 2, "Midway"],
+            [pool.limitCents, "Protection Limit"],
+          ] as Array<[number, string]>)
+        : ([
+            [pool.strikeCents * 0.92, `${hpRate(usdPerPhDayAt(satsPerPhDay, pool.strikeCents * 0.92))}`],
+            [pool.strikeCents, "Strike"],
+            [(pool.strikeCents + pool.limitCents) / 2, "Midway"],
+            [pool.limitCents, "Cap"],
+          ] as Array<[number, string]>))
+    : [];
+
+  const scenarios = scenarioCard(
+    `${hp.ph} ${hp.token.toUpperCase()} pay`,
+    outcomes.map(([cents, label]) => {
+      const paid = pool ? tokenPayoutAt(pool, hp.token, hp.ph, cents) : 0n;
+      return { cents, label, value: btcShort(paid), sub: paid > 0n ? usd(usdOf(paid, cents)) : "$0" };
+    }),
+  );
+
+  const perPhDayUsd = totalSats !== null && spot > 0 && pool
+    ? usdOf(totalSats, spot) / (hp.ph * pool.days)
+    : null;
+  const actionLabel = hp.action === "buy"
+    ? `You pay today · Buy ${hp.ph} ${hp.token.toUpperCase()}`
+    : `You receive today · Sell ${hp.ph} ${hp.token.toUpperCase()}`;
+
+  let keepLine = "&nbsp;";
+  if (pool && totalSats !== null && spot > 0) {
+    if (hp.action === "sell") {
+      keepLine = `Selling <b class="mono">${hp.ph} ${hp.token.toUpperCase()}</b> locks in <b class="mono">${btc(totalSats)}</b> now instead of waiting for ${shortDate(pool.expiry)}.`;
+    } else if (mode === "protect" && hp.token === "long") {
+      keepLine = `Max payout <b class="mono">${btcShort(maxPoolPayout)}</b> (${usd(usdOf(maxPoolPayout, pool.limitCents))}) at <b class="mono">${price(pool.limitCents)}</b> (${hpRate(pool.limitUsdPerPhDay)}).`;
+    } else if (mode === "protect" && hp.token === "short") {
+      keepLine = `Pays <b class="mono">${btcShort(maxPoolPayout)}</b> (+${btcShort(maxPoolPayout - totalSats)}) if Bitcoin settles at or above <b class="mono">${price(pool.strikeCents)}</b>.`;
+    } else if (mode === "exposure" && hp.token === "long") {
+      keepLine = `Max payout <b class="mono">${btcShort(maxPoolPayout)}</b> (${usd(usdOf(maxPoolPayout, pool.limitCents))}) at <b class="mono">${price(pool.limitCents)}</b> (${hpRate(pool.limitUsdPerPhDay)}).`;
+    } else {
+      keepLine = `Pays <b class="mono">${btcShort(maxPoolPayout)}</b> (+${btcShort(maxPoolPayout - totalSats)}) if Bitcoin settles at or below <b class="mono">${price(pool.strikeCents)}</b>.`;
+    }
+  }
+
+  const legend = hp.action === "sell"
+    ? `<span><i class="l-prot"></i>Hold to expiry</span><span><i class="l-unprot"></i>Sell today</span>`
+    : mode === "protect" && hp.token === "long"
+      ? `<span><i class="l-unprot"></i>Unprotected revenue</span><span><i class="l-prot"></i>With ${hp.ph} LONG tokens</span>`
+      : `<span><i class="l-prot"></i>Your result, after cost</span><span><i class="l-unprot"></i>Not trading</span>`;
+
+  const disabled = !pool || totalSats === null ? " disabled" : "";
+  const note = !pool
+    ? "Waiting for Bitcoin’s price."
+    : pool.live
+      ? "Desk confirms a firm 60-second price when you review. Tokens settle on Arkade."
+      : "Preview mode while the desk awaits float. Review to inspect the tokenized pool terms.";
+
+  const holdingsBadge = state.poolHoldings.find((h) => pool && h.poolId === pool.id);
+  const holdingsLine = holdingsBadge
+    ? `<span class="ts-d">In your wallet: <b class="mono">${holdingsBadge.longUnits} LONG · ${holdingsBadge.shortUnits} SHORT</b></span>`
+    : "";
+
+  return `
+<div class="pagehead home-head">
+  <div>
+    <h1 class="h1">Hashprice tokens for Bitcoin miners${helpButton("hashprice")}</h1>
+    <p class="lede">Trade Long or Short tokens backed by a Bitcoin contract—protect mining revenue or buy Bitcoin price exposure, sized in PH/s. Terms in green are enforced by the pool.</p>
+  </div>
+  ${hashpriceSpotHtml(pool)}
+</div>
+<div class="split ts-split">
+  <div class="split-main ts-col">
+  <section class="card ts" aria-label="Hashprice token term sheet">
+    ${hashpriceModeRow(mode)}
+    ${sheetRow("Token", `<div class="ts-inline">${seg("hpToken", ["long", "short"] as PoolTokenSide[], hp.token, (v) => (v === "long" ? "Long" : "Short"), "Token side")}${seg("hpAction", ["buy", "sell"] as PoolTradeAction[], hp.action, (v) => (v === "buy" ? "Buy" : "Sell"), "Order action")}<span class="ts-d">${tokenRoleTag(mode, hp.token)}</span>${holdingsLine}</div><p class="ts-d">${sideNote}</p>`)}
+    ${sheetRow("Hashrate", `<div class="ts-inline">${seg("hpPh", HASHRATE_SIZES, hp.ph, (v) => `${v} PH/s`, "Hashrate")}<span class="ts-d">${hp.ph} token${hp.ph === 1 ? "" : "s"}${minedTotal > 0n ? ` · ~${btcShort(minedTotal)} mined over ${pool?.days ?? hp.days}d` : ""}</span></div>`)}
+    ${sheetRow("Series", `<div class="ts-inline">${seg("hpDays", HASHPRICE_TENORS, hp.days, tenorLabel, "Term")}<span class="term">${pool ? shortDate(pool.expiry) : "—"}</span></div><p class="ts-d">${poolStatusNote}</p>`)}
+    ${sheetRow(bandLabel, bandBody)}
+    ${scenarios}
+  </section>
+  </div>
+  <aside class="card split-side fit" aria-label="Token quote">
+    <p class="label">${actionLabel}</p>
+    <p class="mono hero">${premiumText(totalSats)}</p>
+    <p class="sub">${totalSats !== null && spot > 0 && perPhDayUsd !== null ? `${usd(usdOf(totalSats, spot))} · $${perPhDayUsd.toFixed(2)}/PH/d · ${btcShort(unitPrice!)}/token · no margin` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="ts-keep">${keepLine}</p>
+    <div class="chart" data-chart="hashprice" data-mode="${mode}"></div>
+    <p class="legend mono">${legend}</p>
+    <button type="button" class="btn wide act-desk" data-act="hpReview" data-v="${mode}"${disabled}>Review token trade</button>
+    <p class="fine center act-desk">${note}</p>
+  </aside>
+</div>
+<div class="act home-act"><p class="act-sum">${actionLabel}: <b class="mono">${premiumText(totalSats)}</b></p><button type="button" class="btn" data-act="hpReview" data-v="${mode}"${disabled}>Review trade</button></div>`;
+}
+
+// ---------------------------------------------------------------------------
 // Positions
 // ---------------------------------------------------------------------------
 
@@ -596,8 +826,48 @@ function sentence(p: Position): string {
     : `You protected <span class="term">${btc(t.notional)}</span> below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
 }
 
+function poolHoldingsHtml(): string {
+  if (!state.poolHoldings.length && !state.poolOrders.length) return "";
+  const holdingRows = state.poolHoldings.map((h) => {
+    const title = `${h.role === "protect" ? "Protect revenue" : "Buy exposure"} · ${h.days}d pool`;
+    const bal = [h.longUnits > 0n ? `${h.longUnits} LONG` : "", h.shortUnits > 0n ? `${h.shortUnits} SHORT` : ""].filter(Boolean).join(" · ");
+    const sub = h.settledPriceCents !== null
+      ? `Settled at ${price(Number(h.settledPriceCents))} · claimable ${btc(h.claimableSats ?? 0n)}`
+      : `Expires ${dayTime(h.expiry)} · ${price(h.strikeCents)} → ${price(h.limitCents)}`;
+    return `<a class="prow" href="#/hashprice${h.role === "exposure" ? "/exposure" : ""}">
+  <span class="kind" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/></svg></span>
+  <span><b>${title}</b><span class="sub">${sub}</span></span>
+  <span class="pr"><span class="pill ${h.status === "open" ? "on" : "plain"} mono">${h.status === "settled" ? "Settled" : "Held"}</span><small class="mono">${bal}</small></span>
+</a>`;
+  }).join("");
+
+  const orderRows = state.poolOrders.slice(0, 10).map((o) => {
+    const verb = o.action === "buy" ? "Buy" : "Sell";
+    const title = `${verb} ${o.quantity} ${o.token.toUpperCase()} · ${o.role === "protect" ? "Protect revenue" : "Buy exposure"}`;
+    const pillText = o.status === "filled" ? "Filled" : o.status === "minting" ? "Minting" : o.status === "refunded" ? "Refunded" : o.status === "expired" ? "Expired" : "Waiting";
+    const pillCls = o.status === "filled" ? "on" : o.status === "waiting" || o.status === "minting" ? "line" : "plain";
+    const sub = o.fillTxid
+      ? `Fill ${txLink(o.fillTxid)}`
+      : o.refundTxid
+        ? `Refund ${txLink(o.refundTxid)}`
+        : o.status === "waiting"
+          ? `Send to ${shortAddress(o.payAddress)} · expires ${dayTime(o.deadline)}`
+          : o.note ? esc(o.note) : `Created ${dayTime(o.createdAt)}`;
+    return `<div class="prow">
+  <span class="kind" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/></svg></span>
+  <span><b>${title}</b><span class="sub">${sub}</span></span>
+  <span class="pr"><span class="pill ${pillCls} mono">${pillText}</span><small class="mono">${btcShort(BigInt(o.totalSats))}</small></span>
+</div>`;
+  }).join("");
+
+  return `<section class="card pad list pool-list" aria-labelledby="hptitle">
+  <h2 id="hptitle" class="h2">Hashprice pool tokens</h2>
+  ${holdingRows}${orderRows}
+</section>`;
+}
+
 function positionsList(): string {
-  return positionsListHtml(state.positions, state.address, helpButton("positions"));
+  return positionsListHtml(state.positions, state.address, helpButton("positions")) + poolHoldingsHtml();
 }
 
 function stepsHtml(labels: string[], reached: number, fixedIndex = -1): string {
@@ -739,12 +1009,13 @@ function howView(): string {
   <button type="button" class="how-next" data-act="how-next" data-v="how-products">The contracts<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
 <section class="how-sec how-two how-products" id="how-products" aria-labelledby="how-products-title">
-  <h2 id="how-products-title" class="how-title">Earn or protect your Bitcoin</h2>
-  <p class="how-lede">With Earn you lock Bitcoin and the desk pays you today, either by capping your upside or by taking on downside risk. With Protect you pay the desk once today and it locks what it could owe you.</p>
+  <h2 id="how-products-title" class="how-title">Earn, protect, or trade hashprice</h2>
+  <p class="how-lede">With Earn you lock Bitcoin and get paid today. With Protect you buy a dollar floor for your Bitcoin. With Hashprice you trade tokenized Long and Short spread pools sized in PH/s.</p>
   <div class="how-roles">
     <section class="card" id="how-earn"><h2>Earn: Capped upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin.</p></section>
-    <section class="card" id="how-underwrite"><h2>Earn: Downside risk</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose, and never more than you locked.</p></section>
+    <section class="card" id="how-underwrite"><h2>Earn: Downside risk</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
+    <section class="card" id="how-hashprice"><h2>Hashprice tokens</h2><p>For Bitcoin miners and desks trading Bitcoin-price exposure in PH/s. Fungible Long and Short tokens are backed 100% by Bitcoin locked in a TokenizedPool contract—either Protect revenue (put spread) or Buy exposure (call spread)—settling on DIA’s BTC/USD fixing.</p></section>
   </div>
   <button type="button" class="how-next" data-act="how-next" data-v="how-settles">How it settles<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
@@ -904,19 +1175,178 @@ function connectHtml(): string {
 </aside>`;
 }
 
+function poolReviewHtml(r: PoolReview): string {
+  const pool = r.pool;
+  const order = r.order;
+  const spot = state.spot ?? state.pools?.spotCents ?? 0;
+  const indUnit = unitTokenPrice(pool, r.token, r.action);
+  const unitSats = order ? BigInt(order.unitPriceSats) : indUnit;
+  const totalSats = order ? BigInt(order.totalSats) : unitSats !== null ? unitSats * BigInt(r.quantity) : null;
+  const unitCol = BigInt(pool.unitCollateral);
+  const maxPayout = unitCol * BigInt(r.quantity);
+  const verb = r.action === "buy" ? "Buy" : "Sell";
+  const label = tokenRoleShort(pool.role, r.token);
+  const firm = order !== null && order.status === "waiting" && order.deadline > now();
+
+  const said = `${verb} <span class="term">${r.quantity} ${label}</span> token${r.quantity === 1 ? "" : "s"} (${r.quantity} PH/s) on <span class="term">${price(pool.strikeCents)} → ${price(pool.limitCents)}</span>, expiring <span class="term">${day(pool.expiry)}</span>.`;
+
+  const verifyLabel = !pool.live
+    ? "Awaiting desk float"
+    : r.verified === true
+      ? "Verified locally"
+      : r.verified === false
+        ? "Verification failed"
+        : "Checking pool…";
+
+  const ledger = [
+    row("Pool", `${pool.role === "protect" ? "Protect revenue (Put spread)" : "Buy exposure (Call spread)"} · ${pool.days}d`),
+    row("Token", `${label} · 1 token = 1 PH/s`),
+    row("Hashrate", `${r.quantity} PH/s (${r.quantity} token${r.quantity === 1 ? "" : "s"})`),
+    row("Strike", `${price(pool.strikeCents)} (${hpRate(pool.strikeUsdPerPhDay)})`),
+    row(pool.role === "protect" ? "Protection Limit" : "Cap", `${price(pool.limitCents)} (${hpRate(pool.limitUsdPerPhDay)})`),
+    row("Max payout at expiry", `${btc(maxPayout)} (${btcShort(unitCol)}/token)`),
+    row("Pool contract", verifyLabel),
+    row("Date", dayTime(pool.expiry)),
+    row(r.action === "buy" ? "You pay today" : "You receive today", totalSats === null ? "—" : btc(totalSats), "tot"),
+  ].join("");
+
+  const risk = r.action === "sell"
+    ? `Selling ${r.quantity} ${label} token${r.quantity === 1 ? "" : "s"} exchanges them for ${totalSats !== null ? btc(totalSats) : "the desk’s bid"} today instead of holding to ${dayTime(pool.expiry)}. Send the exact token quantity to the deposit address shown after confirming; the desk pays Bitcoin directly to your wallet.`
+    : pool.role === "protect" && r.token === "long"
+      ? `Each LONG token pays Bitcoin if DIA’s BTC/USD fixing on ${day(pool.expiry)} is below ${price(pool.strikeCents)}, up to ${btcShort(unitCol)} at ${price(pool.limitCents)}. Below ${price(pool.limitCents)} nothing further is paid; above ${price(pool.strikeCents)} it expires worthless. Network difficulty and fees stay with you.`
+      : pool.role === "protect" && r.token === "short"
+        ? `Each SHORT token pays ${btcShort(unitCol)} if DIA’s BTC/USD fixing is at or above ${price(pool.strikeCents)}, and drops linearly to zero at or below ${price(pool.limitCents)}. You can lose everything you pay for these tokens if Bitcoin falls to the Protection Limit.`
+        : pool.role === "exposure" && r.token === "long"
+          ? `Each LONG token pays Bitcoin if DIA’s BTC/USD fixing on ${day(pool.expiry)} is above ${price(pool.strikeCents)}, up to ${btcShort(unitCol)} at ${price(pool.limitCents)}. At or below ${price(pool.strikeCents)} it expires worthless.`
+          : `Each SHORT token pays ${btcShort(unitCol)} if DIA’s BTC/USD fixing is at or below ${price(pool.strikeCents)}, and drops linearly to zero at or above ${price(pool.limitCents)}. You can lose everything you pay for these tokens if Bitcoin rallies to the Cap.`;
+
+  const ack = r.action === "sell"
+    ? `I understand I am selling ${r.quantity} ${label} token${r.quantity === 1 ? "" : "s"} at the desk’s live bid and giving up their settlement payout on ${day(pool.expiry)}.`
+    : `I understand these tokens settle in Bitcoin on DIA’s BTC/USD price on ${day(pool.expiry)} (not network difficulty), and I can lose the full ${totalSats !== null ? btcShort(totalSats) : "purchase cost"}.`;
+
+  let statusLine = "";
+  if (!pool.live) statusLine = "Pool deployment waits for desk float. Indicative terms only.";
+  else if (r.verified === false) statusLine = `<span class="warn-note">${esc(r.verifyNote || "Pool contract verification failed.")}</span>`;
+  else if (r.quoting) statusLine = "Asking the desk for a firm 60-second token quote…";
+  else if (order?.status === "filled") statusLine = `Filled · ${order.fillTxid ? txLink(order.fillTxid) : "settled to your wallet"}`;
+  else if (order?.status === "minting") statusLine = "Deposit arrived. Minting pool tokens and delivering to your wallet…";
+  else if (order?.status === "refunded") statusLine = `Deposit returned · ${order.refundTxid ? txLink(order.refundTxid) : "back in your wallet"}`;
+  else if (firm && order) {
+    statusLine = r.action === "buy"
+      ? `Firm quote: <b class="mono">${btc(BigInt(order.totalSats))}</b> · holds for <span class="mono" data-until="${order.deadline}">${clock(order.deadline - now())}</span>`
+      : `Firm bid: <b class="mono">${btc(BigInt(order.totalSats))}</b> · send <b class="mono">${order.quantity}</b> tokens to <span class="mono">${esc(shortAddress(order.payAddress))}</span> within <span class="mono" data-until="${order.deadline}">${clock(order.deadline - now())}</span>`;
+  } else if (r.note) statusLine = esc(r.note);
+  else if (order) statusLine = "That quote lapsed. Ask again for a fresh 60-second price.";
+  else statusLine = r.agreed ? "" : "Tick the box to ask the desk for a firm 60-second quote.";
+
+  let button = "";
+  if (!pool.live) button = `<button type="button" class="btn grow" disabled>Awaiting desk float</button>`;
+  else if (r.verified === false) button = `<button type="button" class="btn grow" disabled>Pool verification failed</button>`;
+  else if (!state.address) button = `<button type="button" class="btn grow" data-act="connect">Connect wallet</button>`;
+  else if (order?.status === "filled") button = `<button type="button" class="btn grow" data-act="close">Done</button>`;
+  else if (firm && order && r.agreed && r.action === "buy") button = `<button type="button" class="btn grow" data-act="hpSend">Send ${btc(BigInt(order.totalSats))} from your wallet</button>`;
+  else if (firm && order && r.agreed && r.action === "sell") button = `<button type="button" class="btn grow" disabled>Waiting for ${order.quantity} token${order.quantity === "1" ? "" : "s"} at deposit address</button>`;
+  else if (r.agreed && !r.quoting) button = `<button type="button" class="btn grow" data-act="hpAsk">Ask for a firm price</button>`;
+  else button = `<button type="button" class="btn grow" disabled>${r.action === "buy" ? "Confirm and buy tokens" : "Confirm and sell tokens"}</button>`;
+
+  const sellDepositBlock = firm && order && r.action === "sell"
+    ? `<div class="rows">${row("Send tokens to", esc(order.payAddress))}${row("Asset ID", esc(order.assetId))}${row("Quantity", `${order.quantity} token${order.quantity === "1" ? "" : "s"}`)}</div>`
+    : "";
+
+  const details = pool.live
+    ? `<details class="more"><summary>Tokenized pool details</summary>
+        <dl class="dl mono">
+          <dt>Pool</dt><dd>${esc(pool.poolAddress ?? "—")}</dd>
+          <dt>Control ID</dt><dd>${esc(pool.ctrlId ?? "—")}</dd>
+          <dt>Long token</dt><dd>${esc(pool.longId ?? "—")}</dd>
+          <dt>Short token</dt><dd>${esc(pool.shortId ?? "—")}</dd>
+          <dt>Oracle key</dt><dd>${esc(pool.oraclePubkey ?? "—")}</dd>
+          <dt>PULSE key</dt><dd>${esc(pool.pulseKey ?? "—")}</dd>
+          <dt>Pool pot</dt><dd>${btc(BigInt(pool.potSats))} (${pool.issuedUnits} PH/s)</dd>
+          <dt>Desk inventory</dt><dd>${pool.deskLongUnits} LONG · ${pool.deskShortUnits} SHORT</dd>
+        </dl>
+      </details>`
+    : "";
+
+  return `
+<div class="scrim" data-act="close"></div>
+<aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="hpsaid">
+  <button type="button" class="back" data-act="close">${BACK}Change</button>
+  <div class="scroll">
+    <p id="hpsaid" class="said">${said}</p>
+    <h2 class="h2">${r.action === "buy" ? "You pay today" : "You receive today"} <span class="mono accent">${totalSats === null ? "—" : btc(totalSats)}</span></h2>
+    <p class="sub">${totalSats !== null && spot > 0 ? `${usd(usdOf(totalSats, spot))} at ${price(spot)}. ${order ? "Firm 60s desk quote" : "Indicative until the desk confirms"}.` : "Indicative pricing."}</p>
+    <div class="rows">${ledger}</div>
+    ${sellDepositBlock}
+    <p class="riskbox">${risk}</p>
+    ${details}
+  </div>
+  <div class="stick">
+    <label class="check"><input type="checkbox" data-act="hpAgree"${r.agreed ? " checked" : ""}><span>${ack}</span></label>
+    <div class="foot">${button}</div>
+    <p class="firm-line" role="status">${statusLine}</p>
+  </div>
+</aside>`;
+}
+
 function renderOverlay(): void {
-  overlay.innerHTML = state.connect ? connectHtml() : state.review ? reviewHtml(state.review) : "";
+  overlay.innerHTML = state.connect
+    ? connectHtml()
+    : state.review
+      ? reviewHtml(state.review)
+      : state.poolReview
+        ? poolReviewHtml(state.poolReview)
+        : "";
   const id = route().id;
-  document.body.classList.toggle("locked", state.review !== null || state.connect || Boolean(route().name === "positions" && id && find(id)));
+  document.body.classList.toggle("locked", state.review !== null || state.poolReview !== null || state.connect || Boolean(route().name === "positions" && id && find(id)));
 }
 
 function openReview(product: Product): void {
   const live = liveFor(product);
   if (!live || unquotable(live)) return;
   state.review = { product, terms: live.terms, indicative: live.premium, spotCents: live.spot, agreed: false, quoting: false, quote: null, note: "" };
+  state.poolReview = null;
   state.connect = false;
   renderOverlay();
   overlay.querySelector<HTMLElement>(".back")?.focus();
+}
+
+function openPoolReview(mode: HashpriceMode): void {
+  const pool = selectedPool(mode);
+  if (!pool) return;
+  const r: PoolReview = {
+    pool,
+    token: state.hashprice.token,
+    action: state.hashprice.action,
+    quantity: state.hashprice.ph,
+    agreed: false,
+    quoting: false,
+    order: null,
+    note: "",
+    verified: pool.live ? null : false,
+    verifyNote: pool.live ? "" : "Pool awaits desk float.",
+  };
+  state.poolReview = r;
+  state.review = null;
+  state.connect = false;
+  renderOverlay();
+  overlay.querySelector<HTMLElement>(".back")?.focus();
+  if (pool.live) {
+    void sessionKeys()
+      .then((keys) => {
+        if (state.poolReview !== r) return;
+        const check = verifyPoolContract(pool, keys);
+        r.verified = check.ok;
+        r.verifyNote = check.reason ?? "";
+        renderOverlay();
+      })
+      .catch(() => {
+        if (state.poolReview !== r) return;
+        r.verified = false;
+        r.verifyNote = "Could not fetch Arkade server keys to verify the pool contract.";
+        renderOverlay();
+      });
+  }
 }
 
 /** Back from the connect drawer to the review it was opened from, or close the review. */
@@ -927,8 +1357,61 @@ function closeOverlay(): void {
   } else {
     quoteGen++;
     state.review = null;
+    state.poolReview = null;
   }
   renderOverlay();
+}
+
+async function askPoolQuote(): Promise<void> {
+  const r = state.poolReview;
+  if (!r || !r.agreed || r.quoting || !state.address || !r.pool.live || r.verified === false) return;
+  const gen = ++quoteGen;
+  r.quoting = true;
+  r.order = null;
+  r.note = "";
+  renderOverlay();
+  const got = await requestPoolOrder({
+    poolId: r.pool.id,
+    token: r.token,
+    action: r.action,
+    quantity: r.quantity,
+    userAddress: state.address,
+  });
+  if (gen !== quoteGen || state.poolReview !== r) return;
+  if (got.ok) {
+    r.order = got.order;
+    state.poolOrders = [got.order, ...state.poolOrders.filter((o) => o.orderId !== got.order.orderId)];
+  } else {
+    r.note = got.error;
+  }
+  r.quoting = false;
+  renderOverlay();
+}
+
+function openPoolOrderWallet(order: ClientPoolOrder): void {
+  const params: Record<string, string> = { flow: "send", position: `pool:${order.orderId}` };
+  const back = pageCallback(location.href, { ...params, popup: "1" });
+  if (!callbackAllowed(back)) {
+    state.notice = "The wallet only returns to an https page, or to localhost.";
+    render();
+    return;
+  }
+  const request = paymentUri(order.payAddress, BigInt(order.totalSats));
+  const url = walletAppUrl(WALLET_URL, "send", back, request);
+  if (!remember(`pool:${order.orderId}`)) {
+    state.notice = "This browser is not keeping the wallet’s return. Try again in a moment.";
+    render();
+    return;
+  }
+  try {
+    walletWindow?.close();
+  } catch {
+    // Already closed.
+  }
+  walletWindow = window.open(url, "_blank");
+  if (!walletWindow) {
+    location.assign(walletAppUrl(WALLET_URL, "send", pageCallback(location.href, params), request));
+  }
 }
 
 async function askQuote(): Promise<void> {
@@ -1053,6 +1536,7 @@ function applyHandoff(handoff: WalletHandoff, pending: string): void {
       state.connect = false;
       state.connectError = "";
       if (state.review) void askQuote();
+      if (state.poolReview?.agreed) void askPoolQuote();
       render();
     } catch (err) {
       say(undefined, err instanceof Error ? err.message : "That address was not saved.");
@@ -1064,10 +1548,27 @@ function applyHandoff(handoff: WalletHandoff, pending: string): void {
     return;
   }
   if (handoff.kind === "send-error" && handoff.positionId === pending) {
+    if (pending.startsWith("pool:")) {
+      if (state.poolReview) {
+        state.poolReview.note = "Your wallet didn’t send the Bitcoin. Try again while the quote holds.";
+        renderOverlay();
+      } else {
+        say(undefined, "Your wallet didn’t send the Bitcoin. Try again while the quote holds.");
+      }
+      return;
+    }
     say(find(pending), "Your wallet didn’t send the Bitcoin. Try again while the price holds.");
     return;
   }
   if (handoff.kind === "sent" && handoff.positionId === pending) {
+    if (pending.startsWith("pool:")) {
+      if (state.poolReview) {
+        state.poolReview.note = "Payment sent from your wallet. Waiting for desk token delivery…";
+        renderOverlay();
+      }
+      void refreshPoolAccount();
+      return;
+    }
     const p = find(pending);
     if (p && handoff.txid) {
       p.walletTxid = handoff.txid;
@@ -1122,10 +1623,13 @@ function setAddress(address: string, pubkey: string): void {
   state.address = address;
   state.pubkey = pubkey;
   state.balance = null;
+  state.poolHoldings = [];
+  state.poolOrders = [];
   recovery?.close();
   recovery = null;
   if (!address) return;
   void refreshBalance();
+  void refreshPoolAccount();
   try {
     const script = pkScriptOf(address);
     recovery = watchMyPositions(script, (a) => recover(a, { address, pubkey, pkScript: script }));
@@ -1337,8 +1841,35 @@ async function voidRefund(p: Position, button: HTMLButtonElement): Promise<void>
 // Prices
 // ---------------------------------------------------------------------------
 
+async function refreshPoolAccount(): Promise<void> {
+  const address = state.address;
+  if (!address) return;
+  const catalog = activePoolCatalog();
+  const [orders, holdings] = await Promise.all([
+    fetchPoolOrders(address),
+    catalog ? fetchWalletPoolHoldings(address, catalog.pools) : Promise.resolve([]),
+  ]);
+  if (state.address !== address) return;
+  state.poolOrders = orders;
+  state.poolHoldings = holdings;
+  if (state.poolReview?.order) {
+    const updated = orders.find((o) => o.orderId === state.poolReview!.order!.orderId);
+    if (updated) {
+      state.poolReview.order = updated;
+      renderOverlay();
+    }
+  }
+  const r = route();
+  if (r.name === "positions" && !r.id) render();
+}
+
 async function refreshFeeds(): Promise<void> {
-  const [spot, points] = await Promise.allSettled([btcUsdCents(AbortSignal.timeout(8_000)), fetchSurface()]);
+  const [spot, points, catalog, hp] = await Promise.allSettled([
+    btcUsdCents(AbortSignal.timeout(8_000)),
+    fetchSurface(),
+    fetchPoolCatalog(),
+    fetchOracleHashprice(),
+  ]);
   let changed = false;
   if (spot.status === "fulfilled" && spot.value) {
     const cents = Number(spot.value);
@@ -1350,6 +1881,22 @@ async function refreshFeeds(): Promise<void> {
   if (points.status === "fulfilled") {
     if (!state.points) changed = true;
     state.points = points.value;
+  }
+  if (hp.status === "fulfilled" && hp.value) {
+    if (!state.networkHashprice || state.networkHashprice.satsPerPhDay !== hp.value.satsPerPhDay) changed = true;
+    state.networkHashprice = hp.value;
+  }
+  if (catalog.status === "fulfilled" && catalog.value) {
+    if (!state.pools || state.pools.pools.length !== catalog.value.pools.length) changed = true;
+    state.pools = catalog.value;
+    if (catalog.value.hashprice) state.networkHashprice = catalog.value.hashprice;
+    if (state.spot === null && catalog.value.spotCents) {
+      state.spot = catalog.value.spotCents;
+      changed = true;
+    }
+  }
+  if (state.address && (route().name === "hashprice" || route().name === "positions" || state.poolReview?.order)) {
+    void refreshPoolAccount();
   }
   const note = state.spot === null ? "Bitcoin’s price is unavailable right now" : state.points ? "" : "Deribit’s option prices are unavailable right now";
   if (note !== state.feedNote) changed = true;
@@ -1459,6 +2006,28 @@ function drawChartsOnce(): void {
     if (kind === "earn" || kind === "underwrite" || kind === "protect" || kind === "upside") {
       const live = liveFor(kind);
       if (live) host.innerHTML = valueChart(live.terms, live.premium ?? 0n, { width: W, height: H, spotCents: live.spot });
+    } else if (kind === "hashprice") {
+      const mode: HashpriceMode = host.dataset.mode === "exposure" ? "exposure" : "protect";
+      const pool = selectedPool(mode);
+      const spot = state.spot ?? state.pools?.spotCents ?? null;
+      const unitPrice = pool ? unitTokenPrice(pool, state.hashprice.token, state.hashprice.action) : null;
+      if (pool && spot && unitPrice !== null) {
+        host.innerHTML = poolValueChart({
+          kind: pool.kind,
+          token: state.hashprice.token,
+          action: state.hashprice.action,
+          strikeCents: pool.strikeCents,
+          limitCents: pool.limitCents,
+          unitCollateral: BigInt(pool.unitCollateral),
+          minedSatsPerPh: BigInt(pool.minedSatsPerPh),
+          quantity: state.hashprice.ph,
+          unitPriceSats: unitPrice,
+          width: W,
+          height: H,
+          spotCents: spot,
+          fixCents: pool.settledPriceCents ? Number(pool.settledPriceCents) : undefined,
+        });
+      }
     } else if (kind === "sheet") {
       const p = host.dataset.id ? find(host.dataset.id) : undefined;
       if (!p) continue;
@@ -1473,6 +2042,7 @@ function render(): void {
   let content = "";
   if (r.name === "earn") content = r.mode === "carry" ? underwriteView() : earnView();
   else if (r.name === "protect") content = protectView();
+  else if (r.name === "hashprice") content = hashpriceView(r.hpMode ?? "protect");
   else if (r.name === "upside") content = upsideView();
   else if (r.name === "how") content = howView();
   else {
@@ -1538,6 +2108,7 @@ document.addEventListener("click", (event) => {
         state.connectError = "";
         render();
         if (state.review?.agreed) void askQuote();
+        if (state.poolReview?.agreed) void askPoolQuote();
       } catch (err) {
         state.connectError = err instanceof Error ? err.message : "That address was not saved.";
         renderOverlay();
@@ -1608,6 +2179,41 @@ document.addEventListener("click", (event) => {
     case "upCap":
       state.upside.cap = Number(v);
       break;
+    case "hpToken":
+      state.hashprice.token = v === "short" ? "short" : "long";
+      break;
+    case "hpAction":
+      state.hashprice.action = v === "sell" ? "sell" : "buy";
+      break;
+    case "hpPh":
+      state.hashprice.ph = Number(v);
+      break;
+    case "hpDays":
+      state.hashprice.days = Number(v);
+      break;
+    case "hpReview":
+      openPoolReview(v === "exposure" ? "exposure" : "protect");
+      return;
+    case "hpAgree":
+      if (state.poolReview) {
+        state.poolReview.agreed = (el as HTMLInputElement).checked;
+        if (!state.poolReview.agreed) {
+          quoteGen++;
+          state.poolReview.quoting = false;
+        }
+        renderOverlay();
+        overlay.querySelector<HTMLInputElement>('[data-act="hpAgree"]')?.focus();
+        if (state.poolReview.agreed) void askPoolQuote();
+      }
+      return;
+    case "hpAsk":
+      void askPoolQuote();
+      return;
+    case "hpSend":
+      if (state.poolReview?.order && state.poolReview.order.status === "waiting" && state.poolReview.order.deadline > now()) {
+        openPoolOrderWallet(state.poolReview.order);
+      }
+      return;
     case "review":
       openReview(v === "underwrite" || v === "protect" || v === "upside" ? v : "earn");
       return;
@@ -1669,18 +2275,20 @@ document.addEventListener("keydown", (event) => {
     closeHelp();
     return;
   }
-  if (state.review || state.connect) closeOverlay();
+  if (state.review || state.poolReview || state.connect) closeOverlay();
   else if (route().id && find(route().id ?? "")) location.hash = "#/positions";
 });
 
 window.addEventListener("hashchange", () => {
-  if (state.review || state.connect) {
+  if (state.review || state.poolReview || state.connect) {
     quoteGen++;
     state.review = null;
+    state.poolReview = null;
     state.connect = false;
   }
   render();
   const r = route();
+  if (r.name === "hashprice" || r.name === "positions") void refreshPoolAccount();
   const target = r.name === "how" && r.id ? document.getElementById(`how-${r.id}`) : null;
   if (target) {
     target.scrollIntoView({ block: r.id === "settles" ? "start" : "center" });
@@ -1690,6 +2298,8 @@ window.addEventListener("hashchange", () => {
   }
   else window.scrollTo(0, 0);
 });
+
+let lastPoolPoll = 0;
 
 /** Countdowns tick in place; a lapsed price or a passed deadline re-renders. */
 function tick(): void {
@@ -1701,8 +2311,12 @@ function tick(): void {
     if (until <= t) lapsed = true;
   });
   if (lapsed) {
-    if (state.review) renderOverlay();
+    if (state.review || state.poolReview) renderOverlay();
     else render();
+  }
+  if (state.address && state.poolReview?.order && (state.poolReview.order.status === "waiting" || state.poolReview.order.status === "minting") && t - lastPoolPoll >= 3) {
+    lastPoolPoll = t;
+    void refreshPoolAccount();
   }
   poll();
 }

@@ -2,6 +2,7 @@ export const PAIR = "arkade:BTC->arkade:BTC-OPTION";
 export const RFQ_KIND = 24859;
 export const POSITION_KIND = 30078;
 export const POSITION_TAG = "sovereign-option";
+export const POOL_TAG = "sovereign-pool";
 export const OPTION_VAULT_PROGRAM_ID = "SovereignOptionVaultV1";
 export const TOKENIZED_POOL_PROGRAM_ID = "SovereignTokenizedPoolV1";
 

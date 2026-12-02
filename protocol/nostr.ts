@@ -1,8 +1,9 @@
 import { finalizeEvent, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { getConversationKey, encrypt, decrypt } from "nostr-tools/nip44";
 
-import { POSITION_KIND, POSITION_TAG, RFQ_KIND } from "./constants.ts";
+import { POOL_TAG, POSITION_KIND, POSITION_TAG, RFQ_KIND } from "./constants.ts";
 import { parsePosition, parseWire, type OptionPosition, type Wire } from "./messages.ts";
+import { parsePoolAnnouncement, type PoolAnnouncement } from "./pool.ts";
 
 const ARKADE_RELAY = "wss://nostr.arkade.sh";
 
@@ -58,8 +59,44 @@ export type Transport = {
   publish(recipientPubkey: string, payload: Wire): Promise<void>;
   /** Public, stored record of a filled vault. A third party can read it. */
   publishPosition(position: OptionPosition): Promise<void>;
+  /** Public, stored record of a deployed TokenizedPool. Settlers and clients discover it here. */
+  publishPool(pool: PoolAnnouncement): Promise<void>;
   close(): void;
 };
+
+/** Signed NIP-78 event for a TokenizedPool benchmark series. */
+export function poolEvent(secretKey: Uint8Array, pool: PoolAnnouncement, now = Math.floor(Date.now() / 1000)): Sealed {
+  return finalizeEvent({
+    kind: POSITION_KIND,
+    created_at: now,
+    tags: [["d", pool.pool_id], ["t", POOL_TAG]],
+    content: JSON.stringify(pool),
+  }, secretKey);
+}
+
+/** A verified public TokenizedPool announcement signed by the announcing desk. */
+export function readPoolAnnouncement(event: Sealed): PoolAnnouncement | null {
+  if (event.kind !== POSITION_KIND) return null;
+  if (!event.tags.some((tag) => tag[0] === "t" && tag[1] === POOL_TAG)) return null;
+  if (!event.tags.some((tag) => tag[0] === "d" && tag[1])) return null;
+  try {
+    if (!verifyEvent(event)) return null;
+  } catch {
+    return null;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(event.content);
+  } catch {
+    return null;
+  }
+  const pool = parsePoolAnnouncement(body);
+  if (!pool) return null;
+  if (pool.desk_pubkey !== event.pubkey) return null;
+  const id = event.tags.find((tag) => tag[0] === "d")?.[1];
+  if (id !== pool.pool_id) return null;
+  return pool;
+}
 
 /** Signed NIP-78 event. `d` is the rfq id, so a later publish replaces this one. */
 export function positionEvent(secretKey: Uint8Array, position: OptionPosition, now = Math.floor(Date.now() / 1000)): Sealed {
@@ -240,6 +277,7 @@ export function connectTransport(opts: {
   return {
     publish: (recipientPubkey, payload) => sub.send(seal(opts.secretKey, recipientPubkey, payload)),
     publishPosition: (position) => sub.send(positionEvent(opts.secretKey, position)),
+    publishPool: (pool) => sub.send(poolEvent(opts.secretKey, pool)),
     close: () => sub.close(),
   };
 }
@@ -363,6 +401,26 @@ export function watchPositions(opts: {
     (event) => {
       const position = readPosition(event);
       if (position) opts.onPosition(position);
+    },
+  );
+  return { close: () => sub.close() };
+}
+
+/**
+ * Stored TokenizedPool announcements on nostr.arkade.sh. Replays active pools
+ * and stays open for new ones.
+ */
+export function watchPools(opts: {
+  relays: string[];
+  onPool: (pool: PoolAnnouncement) => void;
+}): { close(): void } {
+  const sub = subscribeRelay(
+    quoteRelay(opts.relays),
+    "pools",
+    { kinds: [POSITION_KIND], "#t": [POOL_TAG] },
+    (event) => {
+      const pool = readPoolAnnouncement(event);
+      if (pool) opts.onPool(pool);
     },
   );
   return { close: () => sub.close() };

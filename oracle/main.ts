@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { fetchNetworkHashprice } from "../protocol/hashprice.ts";
 import { hexToBytes } from "../protocol/hex.ts";
 import { networkProfile } from "../protocol/network.ts";
 import { startDiaFeed } from "./feed.ts";
@@ -8,15 +9,16 @@ import { createOracle } from "./service.ts";
 /**
  * Stateless DIA BTC/USD fixing oracle for Sovereign `OptionVault` and `TokenizedPool`.
  *
- *   NETWORK        optional ("bitcoin" | "mutinynet" | "regtest"). Defaults to mutinynet.
- *   ORACLE_KEY     optional 32-byte hex. Co-signs canonical fixings for direct-CSFS settlement.
- *   ORACLE_ADMIN   optional bearer protecting POST /api/intent.
- *   FIX_GRID_S     expiry grid in seconds (multiple of 300). Default 300.
- *   SAMPLE_MS      how often to read the latest DIA OracleUpdate. Default 20000.
- *   DIA_WS         default wss://rpc.diadata.org. IntentRegistered, then getLatestIntentByType.
- *   DATA_DIR       oracle.sqlite (WAL; auto-migrates legacy oracle.json). Default ./data
- *   PORT           default 8789
- *   HOST           default 127.0.0.1
+ *   NETWORK            optional ("bitcoin" | "mutinynet" | "regtest"). Defaults to mutinynet.
+ *   ORACLE_KEY         optional 32-byte hex. Co-signs canonical fixings for direct-CSFS settlement.
+ *   ORACLE_ADMIN       optional bearer protecting POST /api/intent.
+ *   FIX_GRID_S         expiry grid in seconds (multiple of 300). Default 300.
+ *   SAMPLE_MS          how often to read the latest DIA OracleUpdate. Default 20000.
+ *   DIA_WS             default wss://rpc.diadata.org. IntentRegistered, then getLatestIntentByType.
+ *   HASHPRICE_API_URL  default https://mempool.space/api (Bitcoin mainnet difficulty & fees).
+ *   DATA_DIR           oracle.sqlite (WAL; auto-migrates legacy oracle.json). Default ./data
+ *   PORT               default 8789
+ *   HOST               default 127.0.0.1
  */
 
 function optionalKey(name: string): Uint8Array | undefined {
@@ -37,6 +39,7 @@ if (!Number.isInteger(port) || port < 0) throw new Error("PORT");
 if (!Number.isInteger(sampleEveryMs) || sampleEveryMs < 0) throw new Error("SAMPLE_MS");
 const sampleInterval = sampleEveryMs > 0 ? sampleEveryMs : 20_000;
 
+const hashpriceApiUrl = process.env.HASHPRICE_API_URL?.trim() || undefined;
 let onDiaIntent: ((intent: NonNullable<Awaited<ReturnType<ReturnType<typeof startDiaFeed>["latest"]>>>) => void) | undefined;
 const feed = startDiaFeed(sampleInterval, undefined, (intent) => onDiaIntent?.(intent));
 const oracle = await createOracle({
@@ -48,6 +51,7 @@ const oracle = await createOracle({
   network: profile.id,
   gridS,
   pull: () => feed.latest(),
+  pullHashprice: (spotCents) => fetchNetworkHashprice({ apiUrl: hashpriceApiUrl, spotCents }),
   sampleEveryMs: sampleInterval,
 });
 onDiaIntent = (intent) => {

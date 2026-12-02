@@ -9,15 +9,17 @@ import {
 } from "@arkade-os/sdk";
 
 import { DEFAULT_RELAYS, VOID_AFTER } from "../protocol/constants.ts";
-import { bindContracts } from "../protocol/contracts.ts";
+import { bindContracts, bindTokenizedPool } from "../protocol/contracts.ts";
+import { hexToBytes } from "../protocol/hex.ts";
 import type { OptionPosition } from "../protocol/messages.ts";
 import { assertNetworkMatch, networkProfile } from "../protocol/network.ts";
-import { quoteRelay, watchPositions } from "../protocol/nostr.ts";
+import { quoteRelay, watchPools, watchPositions } from "../protocol/nostr.ts";
+import type { PoolAnnouncement } from "../protocol/pool.ts";
 import { revision } from "../protocol/sqlite-storage.ts";
 import { fetchOracleFixing, fetchOracleStatus, parseOracleKey, serviceOrigin, type OracleFixing } from "./oracle.ts";
 import { duePositions, manualPositions, settlementPositions, termsFor } from "./positions.ts";
 import { Progress } from "./progress.ts";
-import { refundOptionQuote, settleOptionQuote } from "./vault.ts";
+import { refundOptionQuote, settleOptionQuote, settleTokenizedPool } from "./vault.ts";
 
 /**
  * Permissionless settler for Sovereign `OptionVault` positions.
@@ -70,8 +72,10 @@ if (!client.emulatorKey || !client.emulator) throw new Error("emulator missing")
 
 let polling = false;
 let watching = 0;
+let watchingPools = 0;
 let oraclePkFilter: string | null = null;
 const noted = new Set<string>();
+const knownPools = new Map<string, PoolAnnouncement>();
 
 function matchesOurOracle(oraclePkHex: string): boolean {
   if (!oraclePkFilter) return true;
@@ -128,6 +132,12 @@ function onPosition(position: OptionPosition) {
   });
 }
 
+function onPool(pool: PoolAnnouncement) {
+  if (!matchesOurOracle(pool.oracle_pubkey)) return;
+  knownPools.set(pool.pool_id, pool);
+  watchingPools = knownPools.size;
+}
+
 async function tryVoid(
   position: ReturnType<typeof settlementPositions>[number],
   terms: ReturnType<typeof termsFor>,
@@ -168,7 +178,10 @@ async function progressDue() {
   const positions = settlementPositions(progress.positions());
   watching = positions.length;
   const due = duePositions(positions, now, progress.ids());
-  if (!due.length) return;
+  const poolRows = [...knownPools.values()].map((pool) => ({ id: `pool:${pool.pool_id}`, expiry: pool.expiry, pool }));
+  watchingPools = poolRows.length;
+  const duePools = duePositions(poolRows, now, progress.ids());
+  if (!due.length && !duePools.length) return;
 
   let statusBody: unknown;
   try {
@@ -248,6 +261,70 @@ async function progressDue() {
       console.error(`settle ${position.rfqId} ${position.expiry} ${message}`);
     }
   }
+
+  for (const entry of duePools) {
+    const pool = entry.pool;
+    if (pool.expiry + lag > now) continue;
+    if (!matchesOurOracle(pool.oracle_pubkey)) {
+      once(`pool-oracle:${pool.pool_id}`, `skip pool ${pool.pool_id} oracle mismatch`, true);
+      continue;
+    }
+    const poolTerms = {
+      kind: pool.kind,
+      strike: BigInt(pool.strike),
+      limit: BigInt(pool.limit),
+      collateral: BigInt(pool.collateral),
+      expiry: BigInt(pool.expiry),
+      oraclePk: hexToBytes(pool.oracle_pubkey),
+      pulseKey: hexToBytes(pool.pulse_key),
+      ctrlId: pool.ctrl_id,
+      longId: pool.long_id,
+      shortId: pool.short_id,
+      operatorExitDelay: BigInt(pool.operator_exit_delay),
+      serverKey: client.serverKey,
+      emulatorKey: client.emulatorKey!,
+      hrp: profile.hrp,
+    };
+    const bound = bindTokenizedPool(poolTerms);
+    if (bound.poolAddress !== pool.pool_address) {
+      once(`pool-addr:${pool.pool_id}`, `skip pool ${pool.pool_id} address mismatch`, true);
+      continue;
+    }
+    let fetched = fixingCache.get(pool.expiry);
+    if (!fetched) {
+      try {
+        fetched = await fetchOracleFixing(oracleUrl, pool.expiry, pool.oracle_pubkey, AbortSignal.timeout(10_000));
+      } catch (err) {
+        fetched = { status: 0, fixing: null, error: err instanceof Error ? err.message : String(err) };
+      }
+      fixingCache.set(pool.expiry, fetched);
+    }
+    if (!fetched.fixing) {
+      once(`pool-fix:${pool.expiry}:${fetched.error ?? fetched.status}`, `pool fixing ${pool.expiry} ${fetched.error ?? fetched.status}`, true);
+      continue;
+    }
+    try {
+      const outcome = await settleTokenizedPool({
+        chain: client.indexer!,
+        emulator: client.emulator!,
+        checkpoint: client.checkpoint,
+        terms: poolTerms,
+        fixing: fetched.fixing,
+        now,
+      });
+      if (outcome.result === "settled") {
+        progress.note(entry.id, outcome.txid);
+        await progress.save().catch((err) => {
+          console.error("progress save", pool.pool_id, err instanceof Error ? err.message : err);
+        });
+        console.log("settled pool", pool.pool_id, outcome.txid);
+      } else if (outcome.result === "waiting") {
+        once(`pool-wait:${pool.pool_id}:${outcome.reason}`, `waiting pool ${pool.pool_id} ${outcome.reason}`);
+      }
+    } catch (err) {
+      console.error(`settle pool ${pool.pool_id} ${pool.expiry} ${err instanceof Error ? err.message : err}`);
+    }
+  }
 }
 
 async function tick() {
@@ -282,6 +359,7 @@ const server = http.createServer((req, res) => {
     oraclePubkey: oraclePkFilter,
     relay,
     watching,
+    watchingPools,
     settled: [...progress.ids()].length,
   }));
 });
@@ -302,6 +380,7 @@ try {
 }
 
 const positions = watchPositions({ relays: relayList, onPosition });
+const pools = watchPools({ relays: relayList, onPool });
 
 const timer = setInterval(() => {
   void tick();
@@ -311,6 +390,7 @@ void tick();
 function shutdown() {
   clearInterval(timer);
   positions.close();
+  pools.close();
   server.close();
   process.exit(0);
 }

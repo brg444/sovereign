@@ -504,9 +504,10 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 
 
 /* Sovereign Bitcoin additions: today's price, the review's price line, connect */
-.spot { display: flex; align-items: baseline; gap: 10px; margin: 0 0 4px; color: var(--ink2); font-size: 14px; white-space: nowrap; }
+.spot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 4px; color: var(--ink2); font-size: 14px; white-space: nowrap; }
 .spot b { color: var(--ink); font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
-.spot .muted { color: var(--muted); }
+.spot .muted, .spot-sep { color: var(--muted); }
+.pool-list { margin-top: 20px; }
 .wallet .bal { color: var(--ink2); }
 .ch .today { stroke: var(--ink2); stroke-width: 1; stroke-dasharray: 2 4; }
 .ch .tick.t { fill: var(--term); font-weight: 500; }
@@ -529,9 +530,9 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .outcomes .tr { padding: clamp(5px, .9vh, 8px) 0; }
 .hero { font-size: clamp(30px, 4.4vh, 40px); }
 .ch .todaylabel { fill: var(--muted); font: 400 11px var(--mono); }
-/* How it works runs over three screens: what it is, the three contracts, how it settles */
-.how-products .how-roles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.how-products .how-roles p { font-size: 16px; }
+/* How it works runs over three screens: what it is, the four contracts, how it settles */
+.how-products .how-roles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.how-products .how-roles p { font-size: 15.5px; }
 .how-one .how-money { margin-top: clamp(18px, 3.4vh, 36px); }
 @media (max-width: 700px) {
   .how-products .how-roles { grid-template-columns: minmax(0, 1fr); }
@@ -539,6 +540,10 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 @media (min-width: 701px) and (max-height: 660px) {
   .how-two { padding-top: 14px; padding-bottom: 12px; }
   .how-title { font-size: 26px; }
+  .how-products .how-roles { margin-top: 14px; gap: 12px; }
+  .how-products .how-roles .card { padding: 12px 16px; }
+  .how-products .how-roles h2 { font-size: 17px; }
+  .how-products .how-roles p { margin-top: 4px; font-size: 13.5px; line-height: 1.4; }
   .how-steps { margin-top: 12px; gap: 12px; }
   .how-steps li { gap: 6px; padding: 11px 14px; }
   .how-steps li::before { width: 22px; height: 22px; font-size: 12px; }

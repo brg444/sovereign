@@ -70,6 +70,7 @@ const statusState = {
   stage: "starting",
   oracle: { pubkey: "" },
   desk: { pubkey: "", address: "", balance: "0" },
+  pools: { enabled: true, deployed: 0 },
 };
 
 function say(line = "") {
@@ -329,6 +330,100 @@ function startPageServer(siteDir) {
       return;
     }
 
+    if (url.pathname === "/oracle/hashprice" && req.method === "GET") {
+      fetch(`${oracleUrl}/api/hashprice`, { signal: AbortSignal.timeout(8_000) })
+        .then(async (upstream) => {
+          const text = await upstream.text();
+          if (res.headersSent) return;
+          res.writeHead(upstream.status, {
+            ...SECURITY_HEADERS,
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(text);
+        })
+        .catch(() => sendJson(res, 502, { error: "oracle" }));
+      return;
+    }
+
+    if (url.pathname === "/api/pools" && req.method === "GET") {
+      fetch(`${deskUrl}/pools`, { signal: AbortSignal.timeout(8_000) })
+        .then(async (upstream) => {
+          const text = await upstream.text();
+          if (res.headersSent) return;
+          res.writeHead(upstream.status, {
+            ...SECURITY_HEADERS,
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(text);
+        })
+        .catch(() => sendJson(res, 502, { error: "desk" }));
+      return;
+    }
+
+    if (url.pathname === "/api/pools/orders" && req.method === "GET") {
+      const address = url.searchParams.get("address")?.trim() ?? "";
+      if (address && !/^[a-z0-9]{10,120}$/.test(address)) {
+        sendJson(res, 400, { error: "address" });
+        return;
+      }
+      const query = address ? `?address=${encodeURIComponent(address)}` : "";
+      fetch(`${deskUrl}/pools/orders${query}`, { signal: AbortSignal.timeout(8_000) })
+        .then(async (upstream) => {
+          const text = await upstream.text();
+          if (res.headersSent) return;
+          res.writeHead(upstream.status, {
+            ...SECURITY_HEADERS,
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(text);
+        })
+        .catch(() => sendJson(res, 502, { error: "desk" }));
+      return;
+    }
+
+    if (url.pathname === "/api/pools/quote" && req.method === "POST") {
+      const chunks = [];
+      let size = 0;
+      let tooBig = false;
+      req.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > 4096) {
+          if (!tooBig) {
+            tooBig = true;
+            sendJson(res, 413, { error: "body too large" });
+            req.destroy();
+          }
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (tooBig || res.headersSent) return;
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        fetch(`${deskUrl}/pools/quote`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: rawBody,
+          signal: AbortSignal.timeout(10_000),
+        })
+          .then(async (upstream) => {
+            const text = await upstream.text();
+            if (res.headersSent) return;
+            res.writeHead(upstream.status, {
+              ...SECURITY_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(text);
+          })
+          .catch(() => sendJson(res, 502, { error: "desk" }));
+      });
+      return;
+    }
+
     let rel;
     try {
       rel = decodeURIComponent(url.pathname);
@@ -383,6 +478,7 @@ async function oracleUp(key) {
     ORACLE_KEY: key.oracleKey,
     ORACLE_ADMIN: key.admin,
     SAMPLE_MS: process.env.SAMPLE_MS?.trim() || "20000",
+    ...(process.env.HASHPRICE_API_URL?.trim() ? { HASHPRICE_API_URL: process.env.HASHPRICE_API_URL.trim() } : {}),
     DATA_DIR: path.join(home, "oracle"),
     HOST: "127.0.0.1",
     PORT: String(PORTS.oracle),
@@ -415,6 +511,10 @@ async function deskUp(key, oraclePubkey) {
     "DESK_ALLOWED_SIDES",
     "DESK_MIN_TENOR_S",
     "DESK_MAX_TENOR_S",
+    "DESK_POOLS_ENABLED",
+    "DESK_POOL_TENORS",
+    "DESK_POOL_MAX_UNITS",
+    "HASHPRICE_API_URL",
     "DESK_LOG",
   ]) {
     const val = process.env[name]?.trim();
@@ -446,6 +546,12 @@ async function watchDesk() {
         statusState.desk.address = desk.address;
         statusState.desk.balance = String(desk.balance ?? "0");
         statusState.stage = BigInt(desk.balance ?? 0) > 0n ? "ready" : "fund-desk";
+      }
+      if (desk.pools && typeof desk.pools === "object") {
+        statusState.pools = {
+          enabled: Boolean(desk.pools.enabled),
+          deployed: Number(desk.pools.deployed ?? 0),
+        };
       }
     } catch {
       // Keep last status reading.

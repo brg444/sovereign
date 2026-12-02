@@ -330,3 +330,45 @@ test("windowSettled, pruneFixings, and parseOracleFixing verify signatures clean
   assert.equal(parseOracleFixing(inWindow, "00".repeat(32)), null);
   assert.equal(parseOracleFixing({ ...inWindow, oracleSig: "aa".repeat(64) }, oraclePkHex), null);
 });
+
+test("GET /api/hashprice combines latest DIA spot with the hashprice feed", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "sovereign-oracle-hp-"));
+  const oracleKey = secret(12);
+  let seenSpot: number | null = null;
+  const oracle = await createOracle({
+    dataDir: dir,
+    adminToken: "tok",
+    oracleKey,
+    finalizeEveryMs: 0,
+    now: () => RECORDED.time,
+    pullHashprice: async (spotCents) => {
+      seenSpot = spotCents;
+      return {
+        difficulty: 115e12,
+        networkHashrateEh: 823.2,
+        avgBlockRewardSats: 315_000_000,
+        avgFeeSats: 2_500_000,
+        blockHeight: 920_000,
+        satsPerPhDay: 55_100,
+        usdPerPhDay: spotCents ? Number(((55_100 / 1e8) * (spotCents / 100)).toFixed(2)) : null,
+        btcSpotCents: spotCents,
+        difficultyChangePct: 1.5,
+        remainingBlocks: 500,
+        estimatedRetargetAt: RECORDED.time + 300_000,
+        updatedAt: RECORDED.time,
+        source: "test",
+      };
+    },
+  });
+  try {
+    await call(oracle.url, "/api/intent", recordedBody(), "tok");
+    const hp = await call(oracle.url, "/api/hashprice");
+    assert.equal(hp.status, 200);
+    assert.equal(seenSpot, Number(centsOf(RECORDED.price)));
+    assert.equal(hp.json.satsPerPhDay, 55_100);
+    assert.equal(hp.json.btcSpotCents, Number(centsOf(RECORDED.price)));
+  } finally {
+    await oracle.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

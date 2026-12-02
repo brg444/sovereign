@@ -16,6 +16,7 @@ import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle
 import { clock } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
 import { NAV_ICON, navHtml, navItems, parseRoute, positionsListHtml } from "./routes.ts";
+import { indicativePoolCatalog, tokenPayoutAt, verifyPoolContract } from "./hashprice.ts";
 import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
 import { clientAt, clientBitcoinAt, earnTerms, expiryFor, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
@@ -500,31 +501,53 @@ test("appConfig rejects empty desk pubkeys and missing or reused mainnet backup 
   assert.deepEqual(ok.desks, [{ name: "Sovereign", pubkey: k1 }]);
 });
 
-test("route mapping resolves Earn modes and Upside, and the nav has four items with Earn active on #/ and #/underwrite", () => {
+test("route mapping resolves Earn modes, Hashprice modes, and Upside, and the nav has five items", () => {
   const cap = parseRoute("#/");
   const carry = parseRoute("#/underwrite");
+  const hpProtect = parseRoute("#/hashprice");
+  const hpExposure = parseRoute("#/hashprice/exposure");
   const upside = parseRoute("#/upside");
   const protect = parseRoute("#/protect");
   assert.deepEqual(cap, { name: "earn", mode: "cap" });
   assert.deepEqual(carry, { name: "earn", mode: "carry" });
+  assert.deepEqual(hpProtect, { name: "hashprice", hpMode: "protect" });
+  assert.deepEqual(hpExposure, { name: "hashprice", hpMode: "exposure" });
   assert.deepEqual(upside, { name: "upside" });
   assert.deepEqual(protect, { name: "protect" });
 
   const capNav = navItems(cap, 0);
   const carryNav = navItems(carry, 0);
-  assert.equal(capNav.length, 4);
-  assert.deepEqual(capNav.map((item) => item.label), ["Earn", "Protect", "Positions", "How it works"]);
+  const hpNav = navItems(hpExposure, 0);
+  assert.equal(capNav.length, 5);
+  assert.deepEqual(capNav.map((item) => item.label), ["Earn", "Protect", "Hashprice", "Positions", "How it works"]);
   assert.equal(capNav[0]!.active, true);
   assert.equal(capNav.filter((item) => item.active).length, 1);
   assert.equal(carryNav[0]!.active, true);
   assert.equal(carryNav.filter((item) => item.active).length, 1);
+  assert.equal(hpNav[2]!.active, true);
+  assert.equal(hpNav.filter((item) => item.active).length, 1);
 
   const capHtml = navHtml(cap, 0);
   const carryHtml = navHtml(carry, 0);
   assert.ok(capHtml.includes('href="#/" aria-current="page"'));
   assert.ok(carryHtml.includes('href="#/" aria-current="page"'));
+  assert.ok(capHtml.includes('href="#/hashprice"'));
   assert.equal(capHtml.includes("#/underwrite"), false);
   assert.equal(capHtml.includes("#/upside"), false);
+});
+
+test("indicativePoolCatalog builds Protect revenue and Buy exposure pools and token payouts conserve collateral", () => {
+  const cat = indicativePoolCatalog(7_000_000, null, null, NOW);
+  assert.equal(cat.pools.length, 4);
+  for (const pool of cat.pools) {
+    const col = BigInt(pool.unitCollateral);
+    for (const px of [4_000_000, pool.limitCents, (pool.strikeCents + pool.limitCents) / 2, pool.strikeCents, 10_000_000]) {
+      const longPay = tokenPayoutAt(pool, "long", 5, px);
+      const shortPay = tokenPayoutAt(pool, "short", 5, px);
+      assert.equal(longPay + shortPay, 5n * col);
+    }
+    assert.equal(verifyPoolContract(pool, { serverKey, emulatorKey }).ok, false, "un-deployed preview pool is not verified live");
+  }
 });
 
 test("positions list renders a side-1 kind-3 Upside position with its icon and cost", () => {
