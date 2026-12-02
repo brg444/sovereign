@@ -69,29 +69,8 @@ const LABEL: Record<Flow, Partial<Record<Step, string>>> = {
   protect: { amount: "Amount", date: "Date", start: "Where it starts", stop: "Where it stops", deal: "Your deal" },
 };
 
-/** What a step will ask, shown on a desktop window before the person reaches it. */
-const HINT: Record<Flow, Partial<Record<Step, string>>> = {
-  cap: {
-    date: "How long your Bitcoin stays locked.",
-    cap: "The price above which your gains stop.",
-    deal: "The two outcomes and what you take on, before anything is sent.",
-  },
-  carry: {
-    date: "How long your Bitcoin stays locked.",
-    start: "The price below which you start losing Bitcoin.",
-    stop: "The lower price at which none of it comes back.",
-    deal: "The three outcomes and what you take on, before anything is sent.",
-  },
-  protect: {
-    date: "How long the protection lasts.",
-    start: "The price below which the contract begins to pay.",
-    stop: "The lower price at which the payout stops growing.",
-    deal: "The three outcomes and what you take on, before anything is sent.",
-  },
-};
-
-const CHEV_R = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
-const CHEV_L = `<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
+export const CHEV_R = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
+export const CHEV_L = `<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
 const ICON_LOCK = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="5" y="11" width="14" height="9"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
 const ICON_DAY = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="4" y="5" width="16" height="15"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>`;
 
@@ -162,7 +141,7 @@ function aChance(text: string): string {
 // The deal as a sentence
 // ---------------------------------------------------------------------------
 
-function term(text: string, href?: string): string {
+export function term(text: string, href?: string): string {
   return href ? `<a class="term" href="${href}">${text}</a>` : `<span class="term">${text}</span>`;
 }
 
@@ -225,7 +204,7 @@ export function startView(ctx: Ctx, capped: Picks, downside: Picks): string {
     <div><b>Nothing to liquidate</b><span>One price on the last day decides the outcome, so there are no margin calls before then.</span></div>
     <div><b>Paid automatically</b><span>The payout arrives in your wallet in Bitcoin, and both sides are refunded if no price is published.</span></div>
   </div>
-  <p class="st-miners"><a href="#/hashprice">Hashprice positions for miners</a></p>
+  <p class="st-miners"><a href="#/hashprice">Hashprice contracts for miners</a></p>
 </div>`;
 }
 
@@ -233,10 +212,10 @@ export function startView(ctx: Ctx, capped: Picks, downside: Picks): string {
 // One step: its question, its choices and what each choice pays or costs
 // ---------------------------------------------------------------------------
 
-type Opt = { act: string; v: string | number | bigint; on: boolean; main: string; sub: string; lead: string; tail: string; mono?: boolean };
+export type Opt = { act: string; v: string | number | bigint; on: boolean; main: string; sub: string; lead: string; tail: string; mono?: boolean };
 
-function optsHtml(aria: string, opts: Opt[]): string {
-  return `<div class="st-opts" role="radiogroup" aria-label="${aria}">${opts
+export function optsHtml(aria: string, opts: Opt[], cls = ""): string {
+  return `<div class="st-opts${cls ? ` ${cls}` : ""}" role="radiogroup" aria-label="${aria}">${opts
     .map(
       (o) => `<button type="button" role="radio" aria-checked="${o.on}" class="st-opt" data-act="${o.act}" data-v="${String(o.v)}">
   <span class="st-radio" aria-hidden="true"></span>
@@ -320,7 +299,7 @@ function todayLine(ctx: Ctx): string {
 /** "$120 today · 15% chance" under a yield. */
 function paidTail(q: Quoted | null, chance: string, ctx: Ctx): string {
   const paid = q && q.premium !== null && ctx.spot !== null ? `${dollars(q.premium, ctx.spot)} today` : "";
-  return [paid, chance].filter(Boolean).join(" · ");
+  return [paid, chance].filter(Boolean).join(`<i class="st-sep"> · </i>`);
 }
 
 function yieldLead(q: Quoted | null, ctx: Ctx): string {
@@ -386,7 +365,7 @@ function carryStopBody(p: Picks, ctx: Ctx): Body {
       v: limit,
       on: limit === p.far,
       main: q ? price(q.terms.floor) : `−${limit}%`,
-      sub: q ? `${limit}% below ${price(q.terms.strike)}` : `${limit}% lower`,
+      sub: `${limit}% below the start`,
       lead: yieldLead(q, ctx),
       tail: paidTail(q, q ? chanceText(q.terms.floor, false, q.terms.expiry, ctx) : "", ctx),
       mono: true,
@@ -463,16 +442,12 @@ function bodyFor(flow: Flow, step: Step, p: Picks, ctx: Ctx): Body {
   return step === "start" ? protectStartBody(p, ctx) : protectStopBody(p, ctx);
 }
 
-/** An answered step, as the one line a desktop window keeps above the open step. */
-function answered(flow: Flow, step: Step, p: Picks, ctx: Ctx, q: Quoted | null): string {
-  if (step === "amount") return `${btc(p.amount)}${ctx.spot === null ? "" : `, worth ${dollars(p.amount, ctx.spot)} today`}`;
-  if (step === "date") {
-    const expiry = expiryFor(p.days, ctx.now);
-    return `${daysOf(expiry, ctx.now)} days, until ${dayLocal(expiry)}`;
-  }
+/** An answered step in a few words, for the line of answers above the open step. */
+function short(flow: Flow, step: Step, p: Picks, ctx: Ctx, q: Quoted | null): string {
+  if (step === "amount") return btc(p.amount);
+  if (step === "date") return dayLocal(expiryFor(p.days, ctx.now));
   if (!q) return "";
-  if (step === "cap") return `${price(q.terms.strike)}, which is ${p.near}% above today`;
-  if (step === "start") return p.near === 0 ? `${price(q.terms.strike)}, today’s price` : `${price(q.terms.strike)}, which is ${p.near}% below today`;
+  if (step === "cap" || step === "start") return price(q.terms.strike);
   return price(q.terms.floor);
 }
 
@@ -505,7 +480,7 @@ ${chartHtml(CHART[flow], LEGEND[flow])}
       flow === "protect" ? "its cost appears" : "what it pays appears"
     } once you have picked ${flow === "cap" ? "a cap" : "both prices"}.</p>`;
   }
-  return `<aside class="card st-side" aria-label="Your deal so far">
+  return `<aside class="card split-side fit st-side" aria-label="Your deal so far">
   <p class="st-said">${saidHtml(flow, step, p, ctx, false)}</p>
   ${rest}
 </aside>`;
@@ -530,14 +505,12 @@ export function stepView(flow: Flow, step: Step, p: Picks, ctx: Ctx, why: string
     ? `<p class="st-line warn-note">${why}</p><button type="button" class="btn" disabled>${cta}</button>`
     : `${body.line ? `<p class="st-line">${body.line}</p>` : ""}<a class="btn" href="${flowHref(flow, next)}">${cta}</a>`;
   const back = at === 0 ? "#/" : flowHref(flow, steps[at - 1]!);
-  const done = steps
-    .slice(0, at)
-    .map((s, i) => `<div class="st-row"><span class="st-n" aria-hidden="true">${i + 1}</span><b>${LABEL[flow][s]}</b><span class="st-val">${answered(flow, s, p, ctx, q)}</span><a href="${flowHref(flow, s)}">Change</a></div>`)
-    .join("");
-  const later = steps
-    .slice(at + 1)
-    .map((s, i) => `<div class="st-row next"><span class="st-n" aria-hidden="true">${at + 2 + i}</span><b>${LABEL[flow][s]}</b><span class="st-val">${HINT[flow][s] ?? ""}</span></div>`)
-    .join("");
+  const done = at > 0
+    ? `<nav class="st-done" aria-label="Your answers">${steps
+        .slice(0, at)
+        .map((s) => `<a href="${flowHref(flow, s)}" title="Change this"><span>${LABEL[flow][s]}</span> <b>${short(flow, s, p, ctx, q)}</b></a>`)
+        .join("")}</nav>`
+    : "";
   const head = landing
     ? `<div class="st-land">
     <h1 class="st-h1">Protect the dollar value of your Bitcoin</h1>
@@ -549,11 +522,11 @@ export function stepView(flow: Flow, step: Step, p: Picks, ctx: Ctx, why: string
   return `
 <div class="st${landing ? " landing" : ""}">
   ${head}
-  <div class="st-cols">
-    <section class="card st-steps" aria-label="Steps">
+  <div class="split ts-split st-cols">
+    <section class="card split-main st-steps" aria-label="Steps">
       ${done}
       <div class="st-open">
-        <div class="st-lab"><span class="st-n" aria-hidden="true">${at + 1}</span><span>${LABEL[flow][step] ?? ""}</span></div>
+        <div class="st-lab"><span class="st-n" aria-hidden="true">${at + 1}</span><span>${LABEL[flow][step] ?? ""}</span><span class="st-of">Step ${at + 1} of ${steps.length}</span></div>
         ${landing ? "" : `<p class="st-said">${saidHtml(flow, step, p, ctx, true)}</p>`}
         <h2 class="st-q">${body.ask}</h2>
         ${body.sub ? `<p class="st-sub">${body.sub}</p>` : ""}
@@ -561,7 +534,6 @@ export function stepView(flow: Flow, step: Step, p: Picks, ctx: Ctx, why: string
         ${body.caption ? `<p class="st-cap">${body.caption}</p>` : ""}
         <div class="st-go">${go}</div>
       </div>
-      ${later}
     </section>
     ${sideHtml(flow, step, p, ctx, q, ready)}
   </div>
@@ -673,7 +645,7 @@ function acknowledgment(d: Deal, money: string): string {
   return `I understand that this pays nothing at or below ${price(t.strike)}, that the payout stops growing above ${price(t.floor)}, and that I can lose the whole ${money}.`;
 }
 
-function kv(label: string, value: string, strong = false): string {
+export function kv(label: string, value: string, strong = false): string {
   return `<div class="kv${strong ? " tot" : ""}"><span>${label}</span><span class="${/\d/.test(value) ? "mono" : "txt"}">${value}</span></div>`;
 }
 
@@ -784,15 +756,16 @@ export function dealView(d: Deal): string {
   if (d.note) status = esc(d.note);
   else if (d.lapsed && !d.quoting) status = "That price ran out. Ask again for a new one.";
 
+  const takeOn = `<h2 class="st-h">What you take on</h2>
+<p class="st-take">${takesOn(d, money)}</p>
+<a class="st-full" href="${full}"><span>Full terms, four worked prices and how it settles</span>${CHEV_R}</a>`;
   const main = d.firm
     ? firmHtml(d, d.firm)
     : `
 <a class="st-change" href="${back}">${CHEV_L}Change your choices</a>
 <h1 class="st-said-big">${dealSaid(d, premium)}</h1>
 <div class="st-outs">${outcomes(d, money).map(([head, text]) => `<div class="st-out"><b>${head}</b><p>${text}</p></div>`).join("")}</div>
-<h2 class="st-h">What you take on</h2>
-<p class="st-take">${takesOn(d, money)}</p>
-<a class="st-full" href="${full}"><span>Full terms, four worked prices and how it settles</span>${CHEV_R}</a>
+<div class="st-narrow">${takeOn}</div>
 <label class="check"><input type="checkbox" data-act="agree"${d.agreed ? " checked" : ""}><span>${acknowledgment(d, money)}</span></label>
 <div class="st-go">
   ${button}
@@ -804,12 +777,16 @@ export function dealView(d: Deal): string {
 <div class="st st-deal${d.firm ? " st-firm" : ""}">
   <div class="st-top"><a class="st-back" href="${back}" aria-label="Back">${CHEV_L}</a><b>${d.firm ? "Firm price" : "Your deal"}</b>${steps.length ? `<span class="mono">${steps.length} of ${steps.length}</span>` : ""}</div>
   ${steps.length ? `<div class="st-prog" aria-hidden="true">${steps.map(() => `<i class="on"></i>`).join("")}</div>` : ""}
-  <div class="st-cols">
-    <div class="st-main">${main}</div>
-    <aside class="card st-side st-terms" aria-label="Your terms">
+  <div class="split ts-split st-cols">
+    <div class="split-main st-main">${main}</div>
+    <aside class="card split-side st-side st-terms" aria-label="Your terms">
       <div class="rows">${termRows(d, premium)}</div>
-      ${dealChart(d)}
+      ${d.firm ? "" : `<div class="st-wide">${takeOn}</div>`}
     </aside>
   </div>
+  <section class="st-more" aria-label="What it pays at each price">
+    <h2 class="st-more-h">What it pays at each price on ${dayLocal(d.terms.expiry)}</h2>
+    ${dealChart(d)}
+  </section>
 </div>`;
 }

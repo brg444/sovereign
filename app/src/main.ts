@@ -42,6 +42,7 @@ import { requestQuotes, watchMyPositions, type FirmQuote } from "./rfq.ts";
 import {
   flowHref,
   flowOf,
+  hpHref,
   navHtml,
   parseRoute,
   pill,
@@ -53,6 +54,7 @@ import {
   type Product,
   type Route,
 } from "./routes.ts";
+import { hpDealView, hpStartView, hpStepView, type HpCtx } from "./hashstaged.ts";
 import { FLOW_PRODUCT, dealView, startView, stepView, type Ctx, type Picks } from "./staged.ts";
 import {
   LAPSE_WATCH_S,
@@ -683,12 +685,26 @@ function hashpriceSpotHtml(pool: ClientPool | null): string {
   return `<p class="spot mono" title="${esc(tipParts.join(" · "))}"><span>Hashprice</span><b>${Math.round(satsPerPhDay).toLocaleString("en-US")} sats/PH/d</b>${height > 0 ? `<span class="spot-sep">·</span><span>Block ${blockNum(height)}</span>` : ""}</p>`;
 }
 
+/** What the Hashprice views read from the page's state. */
+function hpCtx(): HpCtx {
+  const pool = selectedPool();
+  const net = state.pools?.hashprice ?? state.networkHashprice;
+  return {
+    pools: activePoolCatalog().pools,
+    ph: state.hashprice.ph,
+    days: state.hashprice.days,
+    satsPerPhDay: net?.satsPerPhDay ?? pool?.satsPerPhDay ?? 44_000,
+    spotHtml: hashpriceSpotHtml(pool),
+    feedNote: state.feedNote,
+  };
+}
+
 function hashpriceModeRow(mode: HashpriceMode): string {
   return sheetRow(
     "Position",
     `<nav class="seg mode-seg" aria-label="Hashprice position">
-      <a href="#/hashprice"${mode === "protect" ? ' aria-current="page"' : ""}><b>Protect revenue</b><span>Lock in the Bitcoin your PH/s earns. Pays more if difficulty rises or fees fall.</span></a>
-      <a href="#/hashprice/exposure"${mode === "exposure" ? ' aria-current="page"' : ""}><b>Buy exposure</b><span>Receive the Bitcoin 1 PH/s mines over the block range, up to the cap.</span></a>
+      <a href="${hpHref("protect", "terms")}"${mode === "protect" ? ' aria-current="page"' : ""}><b>Protect revenue</b><span>Lock in the Bitcoin your PH/s earns. Pays more if difficulty rises or fees fall.</span></a>
+      <a href="${hpHref("exposure", "terms")}"${mode === "exposure" ? ' aria-current="page"' : ""}><b>Buy exposure</b><span>Receive the Bitcoin 1 PH/s mines over the block range, up to the cap.</span></a>
     </nav>`,
     "first mode-row",
   );
@@ -729,7 +745,7 @@ function hashpriceView(mode: HashpriceMode): string {
   const poolStatusNote = pool
     ? pool.live
       ? `Live 4-leg contract · ${Number(pool.issuedUnits).toLocaleString("en-US")} PH/s locked (${btcShort(BigInt(pool.potSats))}) · ${pool.blockCount.toLocaleString("en-US")} blocks${netInfo ? ` · ${netInfo.networkHashrateEh.toFixed(0)} EH/s network` : ""}`
-      : `Indicative 4-leg series · awaiting desk float to deploy on Arkade · ${pool.blockCount.toLocaleString("en-US")} blocks${netInfo ? ` · ${netInfo.networkHashrateEh.toFixed(0)} EH/s network` : ""}`
+      : `Indicative 4-leg series · awaiting the desk’s float · ${pool.blockCount.toLocaleString("en-US")} blocks${netInfo ? ` · ${netInfo.networkHashrateEh.toFixed(0)} EH/s network` : ""}`
     : "Reading Bitcoin block height and network difficulty";
 
   const strikeCapBody = pool
@@ -801,7 +817,7 @@ function hashpriceView(mode: HashpriceMode): string {
   const note = !pool
     ? "Waiting for Bitcoin network data."
     : pool.live
-      ? "Desk confirms a firm 60-second price when you review. All four legs settle on Arkade."
+      ? "The desk confirms a firm price when you review, and it holds for 60 seconds. All four legs settle in Bitcoin."
       : "Preview mode while the desk awaits float. Review to inspect the 4-leg contract terms.";
 
   const holding = state.poolHoldings.find((h) => pool && h.poolId === pool.id);
@@ -823,7 +839,7 @@ function hashpriceView(mode: HashpriceMode): string {
 <div class="pagehead home-head">
   <div>
     <h1 class="h1">Hashprice contracts for Bitcoin miners${helpButton("hashprice")}</h1>
-    <p class="lede">Lock in the Bitcoin your hashrate earns over a block range, or buy synthetic mining output—backed 100% by Bitcoin in a 4-leg contract on Arkade. Terms in green are enforced by the pool.</p>
+    <p class="lede">Settle in advance what your hashrate earns over a block range, or buy what a machine would mine, in a four-leg contract fully funded in Bitcoin. Terms in green are enforced by the contract.</p>
   </div>
   ${hashpriceSpotHtml(pool)}
 </div>
@@ -2021,8 +2037,35 @@ function fitTermSheet(): void {
   drawChartsOnce();
 }
 
+/**
+ * The staged steps follow the same rule as the term sheets: on a desktop
+ * window a step fits the screen without scrolling. Their spacing already
+ * follows the window's height; when a short window still runs over, the
+ * spacing closes up, then secondary lines give way (.st-fit-1 and .st-fit-2 in
+ * brand.css); the type never shrinks. Past that the page scrolls, as one
+ * column and phones always do.
+ */
+const STAGED_FIT = ["st-fit-1", "st-fit-2"];
+
+function fitStaged(): void {
+  const main = document.getElementById("main");
+  main?.classList.remove(...STAGED_FIT);
+  drawChartsOnce();
+  if (!main || !matchMedia("(min-width: 1101px)").matches) return;
+  // Only the first screen has to fit: the deal page's chart is a second section below it.
+  const first = main.querySelector<HTMLElement>(".st-cols, .st-start");
+  if (!first) return;
+  const fits = () => first.getBoundingClientRect().bottom + window.scrollY + 16 <= window.innerHeight;
+  for (const level of STAGED_FIT) {
+    if (fits()) return;
+    main.classList.add(level);
+    drawChartsOnce();
+  }
+}
+
 function drawCharts(): void {
   if (document.querySelector(".ts-col")) fitTermSheet();
+  else if (document.querySelector(".st, .st-start")) fitStaged();
   else drawChartsOnce();
 }
 
@@ -2081,7 +2124,21 @@ function render(): void {
       focus = !(flow === "protect" && step === "amount");
     }
   } else if (r.name === "earn") content = startView(flowCtx(), picksOf("cap"), picksOf("carry"));
-  else if (r.name === "hashprice") content = hashpriceView(r.hpMode ?? "protect");
+  else if (r.name === "hashprice") {
+    const mode = r.hpMode;
+    if (!mode) content = hpStartView(hpCtx());
+    else if (r.step === "terms") {
+      content = `<a class="back st-backlink" href="${hpHref(mode, "deal")}">${BACK}Back to your deal</a>${hashpriceView(mode)}`;
+    } else {
+      // The staged flow buys; selling a held contract back is on the full terms.
+      state.hashprice.action = "buy";
+      if (r.step === "deal") {
+        const pool = selectedPool();
+        content = hpDealView(mode, { ...hpCtx(), ready: Boolean(pool && unitBundlePrice(pool, bundleSideFor(mode), "buy") !== null), live: Boolean(pool?.live) });
+      } else content = hpStepView(mode, r.step ?? "hashrate", hpCtx());
+      focus = true;
+    }
+  }
   else if (r.name === "upside") {
     if (r.step === "deal") {
       content = dealPage("upside", "#/upside");
@@ -2098,6 +2155,9 @@ function render(): void {
   renderOverlay();
   drawCharts();
 }
+
+// The fit is measured in the page's own type, so it runs again once the fonts are in.
+void document.fonts?.ready.then(() => drawCharts());
 
 let resizeFrame = 0;
 window.addEventListener("resize", () => {

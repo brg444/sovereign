@@ -513,8 +513,10 @@ test("route mapping resolves Earn's start, each flow's steps, the full term shee
   assert.deepEqual(parseRoute("#/underwrite"), { name: "earn", mode: "carry", step: "terms" });
   assert.deepEqual(parseRoute("#/protect"), { name: "protect", step: "amount" });
   assert.deepEqual(parseRoute("#/protect/deal"), { name: "protect", step: "deal" });
-  assert.deepEqual(parseRoute("#/hashprice"), { name: "hashprice", hpMode: "protect" });
-  assert.deepEqual(parseRoute("#/hashprice/exposure"), { name: "hashprice", hpMode: "exposure" });
+  assert.deepEqual(parseRoute("#/hashprice"), { name: "hashprice" });
+  assert.deepEqual(parseRoute("#/hashprice/exposure"), { name: "hashprice", hpMode: "exposure", step: "hashrate" });
+  assert.deepEqual(parseRoute("#/hashprice/protect/range"), { name: "hashprice", hpMode: "protect", step: "range" });
+  assert.deepEqual(parseRoute("#/hashprice/exposure/terms"), { name: "hashprice", hpMode: "exposure", step: "terms" });
   assert.deepEqual(parseRoute("#/upside"), { name: "upside" });
   assert.deepEqual(parseRoute("#/upside/deal"), { name: "upside", step: "deal" });
 
@@ -756,4 +758,27 @@ test("the deal states both outcomes and the risk before the acknowledgment, and 
   assert.ok(dealView(deals[2]!).includes("is the most you can lose"));
   const worse = dealView({ ...deals[0]!, agreed: true, firm: { desk: "Sovereign", premium: (deals[0]!.indicative! * 7n) / 10n, sendSats: 10_000_000n, until: now + 30, keyMismatch: true } });
   assert.ok(worse.includes("30% below the estimate") && worse.includes("signing key"));
+});
+
+test("hashprice is staged like Earn and Protect: two positions, two questions, a deal, and the same copy rules", async () => {
+  const { hpStartView, hpStepView, hpDealView } = await import("./hashstaged.ts");
+  const cat = indicativePoolCatalog(null, 9_500_000);
+  const ctx = { pools: cat.pools, ph: 10, days: 30, satsPerPhDay: 44_000, spotHtml: "", feedNote: "" };
+  const pages = [
+    hpStartView(ctx),
+    ...(["protect", "exposure"] as const).flatMap((mode) => [
+      hpStepView(mode, "hashrate", ctx),
+      hpStepView(mode, "range", ctx),
+      hpDealView(mode, { ...ctx, ready: true, live: false }),
+    ]),
+  ];
+  assert.ok(pages[0]!.includes("#/hashprice/protect/hashrate") && pages[0]!.includes("#/hashprice/exposure/hashrate"));
+  assert.equal((pages[1]!.match(/role="radio"/g) ?? []).length, 4, "four hashrate choices");
+  assert.equal((pages[2]!.match(/role="radio"/g) ?? []).length, cat.pools.length, "one choice per block range");
+  assert.ok(pages[3]!.includes('data-act="hpReview"'), "the deal opens the review");
+  for (const html of pages) {
+    const text = html.replace(/<[^>]+>/g, " ");
+    assert.equal(/Arkade|Switzerland|Discount Certificate|—/.test(text), false);
+    assert.equal(/\bbitcoin\b/.test(text), false, "Bitcoin is capitalized");
+  }
 });

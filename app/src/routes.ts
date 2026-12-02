@@ -7,7 +7,7 @@ export type HashpriceMode = "protect" | "exposure";
 export type Product = "earn" | "underwrite" | "protect" | "upside";
 export type RouteName = "earn" | "protect" | "hashprice" | "upside" | "positions" | "how";
 /** One question of a staged flow, its closing "deal" step, or the full term sheet behind it. */
-export type Step = "amount" | "date" | "cap" | "start" | "stop" | "deal" | "terms";
+export type Step = "amount" | "date" | "cap" | "start" | "stop" | "hashrate" | "range" | "deal" | "terms";
 /** The three staged flows: Earn with capped upside, Earn with downside risk, Protect. */
 export type Flow = "cap" | "carry" | "protect";
 export type Route = { name: RouteName; mode?: EarnMode; hpMode?: HashpriceMode; id?: string; step?: Step };
@@ -32,6 +32,14 @@ export function flowOf(r: Route): Flow | null {
   return null;
 }
 
+/** Hashprice asks the same two questions for either position, then shows the deal. */
+export const HP_STEPS: Step[] = ["hashrate", "range", "deal"];
+
+/** #/hashprice/protect/range · #/hashprice/exposure/terms */
+export function hpHref(mode: HashpriceMode, step: Step): string {
+  return `#/hashprice/${mode}/${step}`;
+}
+
 function stepOf(flow: Flow, raw: string | undefined): Step {
   if (raw === "terms") return "terms";
   return FLOW_STEPS[flow].find((s) => s === raw) ?? "amount";
@@ -51,7 +59,12 @@ export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const head = parts[0] ?? "";
   if (head === "protect") return { name: "protect", step: stepOf("protect", parts[1]) };
-  if (head === "hashprice") return { name: "hashprice", hpMode: parts[1] === "exposure" ? "exposure" : "protect" };
+  if (head === "hashprice") {
+    // Hashprice opens on the choice between its two positions.
+    if (parts[1] !== "protect" && parts[1] !== "exposure") return { name: "hashprice" };
+    const step = parts[2] === "terms" ? "terms" : (HP_STEPS.find((s) => s === parts[2]) ?? "hashrate");
+    return { name: "hashprice", hpMode: parts[1], step };
+  }
   // The old address of the written put's term sheet.
   if (head === "underwrite") return { name: "earn", mode: "carry", step: "terms" };
   if (head === "upside") return parts[1] === "deal" ? { name: "upside", step: "deal" } : { name: "upside" };
