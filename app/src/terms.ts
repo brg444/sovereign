@@ -5,7 +5,7 @@ import { holderPayoff, settlementOutputs } from "../../protocol/payoff.ts";
 /**
  * The two client products, as the contract sees them.
  *
- * Earn is the Bitcoin Discount Certificate: the client writes a covered call
+ * Earn (Capped upside): the client writes a covered call
  * (side 0, kind 0), locks Bitcoin and is paid the premium today. Above the cap
  * the client receives the cap's dollar value in Bitcoin instead of the full amount.
  *

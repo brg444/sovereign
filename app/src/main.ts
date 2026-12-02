@@ -282,7 +282,7 @@ function shortDate(unix: number): string {
 }
 
 const HELP: Record<string, { text: string; anchor: string; link: string }> = {
-  earn: { text: "Capped upside is a covered call, known in Switzerland as a Bitcoin Discount Certificate. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Capped upside works" },
+  earn: { text: "Capped upside is a covered call. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Capped upside works" },
   underwrite: { text: "Downside risk is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Downside risk works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
@@ -312,7 +312,7 @@ function premiumText(premium: bigint | null): string {
 }
 
 // ---------------------------------------------------------------------------
-// Earn: the Bitcoin Discount Certificate term sheet
+// Earn: the covered call term sheet
 // ---------------------------------------------------------------------------
 
 function earnView(): string {
@@ -728,21 +728,21 @@ function howView(): string {
   return `
 <section class="how-sec how-one" aria-labelledby="how-what">
   <h1 id="how-what" class="how-title">Bitcoin contracts settled on one signed price</h1>
-  <p class="how-lede">Each position is a contract between you and a market-making desk on Arkade. The desk quotes a price from Deribit’s Bitcoin options, everything either side could owe is locked before the contract opens, and on the date the oracle’s signed BTC/USD price decides who receives what.</p>
-  <div class="how-money" aria-label="What the contract fixes in advance">
-    <div><p>Locked before it opens</p><p class="mono">Everything owed</p></div>
-    <div><p>Measured on</p><p class="mono">One fixing</p></div>
-    <div><p>Settled in</p><p class="mono">Bitcoin</p></div>
-    <div><p>Margin calls</p><p class="mono">None</p></div>
+  <p class="how-lede">Each position is a contract between you and a market-making desk, priced from Deribit’s Bitcoin options and settled on Arkade. The same four rules hold for every one of them.</p>
+  <div class="how-money" aria-label="What holds for every contract">
+    <div><h3>Held by a contract, not by us</h3><p>Whatever you lock sits in a contract on Arkade until the date, never in the desk’s account or ours.</p></div>
+    <div><h3>Every payout is locked up front</h3><p>Before a contract opens, each side locks the most it could ever owe, so the money is already there.</p></div>
+    <div><h3>One price decides the outcome</h3><p>Bitcoin’s price at 08:00 UTC on the date. Swings before then can’t trigger margin calls or liquidations.</p></div>
+    <div><h3>Paid out in Bitcoin, automatically</h3><p>Straight to your wallet. If no price arrives within 24 hours, both sides get their Bitcoin back.</p></div>
   </div>
-  <p class="how-note">The desk’s price includes a spread of ${DESK_SPREAD_BPS / 100}% of the option’s fair value. Nobody can owe more than is locked, so there are no margin calls and no liquidations.</p>
+  <p class="how-note">The desk’s price includes a spread of ${DESK_SPREAD_BPS / 100}% of the option’s fair value.</p>
   <button type="button" class="how-next" data-act="how-next" data-v="how-products">The contracts<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
 <section class="how-sec how-two how-products" id="how-products" aria-labelledby="how-products-title">
   <h2 id="how-products-title" class="how-title">Earn or protect your Bitcoin</h2>
   <p class="how-lede">With Earn you lock Bitcoin and the desk pays you today, either by capping your upside or by taking on downside risk. With Protect you pay the desk once today and it locks what it could owe you.</p>
   <div class="how-roles">
-    <section class="card" id="how-earn"><h2>Earn: Capped upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
+    <section class="card" id="how-earn"><h2>Earn: Capped upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin.</p></section>
     <section class="card" id="how-underwrite"><h2>Earn: Downside risk</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose, and never more than you locked.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
   </div>
@@ -760,7 +760,6 @@ function howView(): string {
     <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn returns your Bitcoin less the premium you already received, and Protect returns your premium.</p></section>
     <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
   </div>
-  <p class="how-note">Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
 </section>`;
 }
 
