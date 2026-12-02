@@ -6,7 +6,36 @@ export type EarnMode = "cap" | "carry";
 export type HashpriceMode = "protect" | "exposure";
 export type Product = "earn" | "underwrite" | "protect" | "upside";
 export type RouteName = "earn" | "protect" | "hashprice" | "upside" | "positions" | "how";
-export type Route = { name: RouteName; mode?: EarnMode; hpMode?: HashpriceMode; id?: string };
+/** One question of a staged flow, its closing "deal" step, or the full term sheet behind it. */
+export type Step = "amount" | "date" | "cap" | "start" | "stop" | "deal" | "terms";
+/** The three staged flows: Earn with capped upside, Earn with downside risk, Protect. */
+export type Flow = "cap" | "carry" | "protect";
+export type Route = { name: RouteName; mode?: EarnMode; hpMode?: HashpriceMode; id?: string; step?: Step };
+
+/** The questions each flow asks, in order, ending on the deal. */
+export const FLOW_STEPS: Record<Flow, Step[]> = {
+  cap: ["amount", "date", "cap", "deal"],
+  carry: ["amount", "date", "start", "stop", "deal"],
+  protect: ["amount", "date", "start", "stop", "deal"],
+};
+
+const FLOW_BASE: Record<Flow, string> = { cap: "#/earn/capped", carry: "#/earn/downside", protect: "#/protect" };
+
+/** #/earn/capped/date · #/protect/stop · #/earn/downside/terms */
+export function flowHref(flow: Flow, step: Step): string {
+  return `${FLOW_BASE[flow]}/${step}`;
+}
+
+export function flowOf(r: Route): Flow | null {
+  if (r.name === "protect") return "protect";
+  if (r.name === "earn" && r.mode) return r.mode;
+  return null;
+}
+
+function stepOf(flow: Flow, raw: string | undefined): Step {
+  if (raw === "terms") return "terms";
+  return FLOW_STEPS[flow].find((s) => s === raw) ?? "amount";
+}
 
 export const NAV_ICON: Record<string, string> = {
   "#/": `<path d="M4 17l5-5 3.5 3L20 7"/><path d="M4 7h7"/>`,
@@ -21,13 +50,17 @@ export const NAV_ICON: Record<string, string> = {
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const head = parts[0] ?? "";
-  if (head === "protect") return { name: "protect" };
+  if (head === "protect") return { name: "protect", step: stepOf("protect", parts[1]) };
   if (head === "hashprice") return { name: "hashprice", hpMode: parts[1] === "exposure" ? "exposure" : "protect" };
-  if (head === "underwrite") return { name: "earn", mode: "carry" };
-  if (head === "upside") return { name: "upside" };
+  // The old address of the written put's term sheet.
+  if (head === "underwrite") return { name: "earn", mode: "carry", step: "terms" };
+  if (head === "upside") return parts[1] === "deal" ? { name: "upside", step: "deal" } : { name: "upside" };
   if (head === "positions") return { name: "positions", id: parts[1] };
   if (head === "how") return { name: "how", id: parts[1] };
-  return { name: "earn", mode: "cap" };
+  if (head === "earn" && parts[1] === "capped") return { name: "earn", mode: "cap", step: stepOf("cap", parts[2]) };
+  if (head === "earn" && parts[1] === "downside") return { name: "earn", mode: "carry", step: stepOf("carry", parts[2]) };
+  // Earn opens on the choice between its two trade-offs.
+  return { name: "earn" };
 }
 
 export type NavItem = {
@@ -38,12 +71,11 @@ export type NavItem = {
   short?: string;
 };
 
-/** Main navigation items: Earn, Protect, Hashprice, Positions, How it works. */
+/** Main navigation items: Earn, Protect, Positions, How it works. Hashprice is for miners and is linked beside them. */
 export function navItems(r: Route, count: number): NavItem[] {
   return [
-    { href: "#/", label: "Earn", active: r.name === "earn" },
+    { href: "#/", label: "Earn", active: r.name === "earn" || r.name === "upside" },
     { href: "#/protect", label: "Protect", active: r.name === "protect" },
-    { href: "#/hashprice", label: "Hashprice", active: r.name === "hashprice", short: "Hash" },
     { href: "#/positions", label: "Positions", active: r.name === "positions", extra: count ? `<span class="count">${count}</span>` : "" },
     { href: "#/how", label: "How it works", active: r.name === "how", short: "Guide" },
   ];

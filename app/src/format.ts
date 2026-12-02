@@ -77,3 +77,31 @@ export function shortAddress(address: string): string {
 export function esc(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
 }
+
+/** 0.1 · 0.00412375: an amount as a person would type it. */
+export function btcPlain(sats: bigint): string {
+  return btc(sats).replace("₿", "");
+}
+
+/** Sats from an amount a person typed in Bitcoin, or null when it is not a number. */
+export function parseBtc(text: string): bigint | null {
+  const clean = text.trim().replace(",", ".");
+  if (!/^\d*\.?\d{0,8}$/.test(clean) || clean === "" || clean === ".") return null;
+  const [whole = "0", frac = ""] = clean.split(".");
+  return BigInt(whole || "0") * SATS + BigInt(frac.padEnd(8, "0") || "0");
+}
+
+/** Fri 1 Jan, in the reader's own time zone. */
+export function dayLocal(unix: number): string {
+  return new Date(unix * 1000).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+}
+
+/** 16:00, in the reader's own time zone. */
+export function timeLocal(unix: number): string {
+  return new Date(unix * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** 16.4% · 219%: a yearly yield, without decimals once it is past 100. */
+export function apyText(value: number): string {
+  return value >= 100 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
+}

@@ -1,6 +1,7 @@
 import { DESK_SPREAD_BPS, OPTION_MAX_TENOR_S, type OptionKind, type OptionSide } from "../../protocol/constants.ts";
-import { deribitOptionQuote, type SurfacePoint } from "../../protocol/deribit.ts";
+import { deribitOptionQuote, optionVol, type SurfacePoint } from "../../protocol/deribit.ts";
 import { holderPayoff, settlementOutputs } from "../../protocol/payoff.ts";
+import { normCdf } from "../../protocol/pricing.ts";
 
 /**
  * The two client products, as the contract sees them.
@@ -206,9 +207,36 @@ export function valueAt(terms: OptionTerms, premium: bigint, priceCents: number)
   };
 }
 
-/** Premium as a share of the client's Bitcoin, for the term and a year. */
-export function premiumRate(terms: OptionTerms, premium: bigint, now: number): { term: number; year: number; days: number } {
+/** A rate earned once per term, compounded over a year: 1.26% for 30 days is 16.4% APY. */
+export function apy(termPct: number, days: number): number {
+  return (Math.pow(1 + termPct / 100, 365 / Math.max(1, days)) - 1) * 100;
+}
+
+/** Premium as a share of the client's Bitcoin: for the term, a year of simple interest, and compounded (APY). */
+export function premiumRate(terms: OptionTerms, premium: bigint, now: number): { term: number; year: number; apy: number; days: number } {
   const share = (Number(premium) / Number(terms.notional)) * 100;
   const days = Math.max(1, Math.round((terms.expiry - now) / DAY));
-  return { term: share, year: share * (365 / days), days };
+  return { term: share, year: share * (365 / days), apy: apy(share, days), days };
+}
+
+/**
+ * The chance, as Deribit's option prices imply it, that Bitcoin's price ends
+ * beyond a level on the date: N(d2) above it, 1 − N(d2) below. It is what the
+ * market prices, not a forecast. Null without a volatility for that level.
+ */
+export function chanceBeyond(input: {
+  levelCents: number;
+  above: boolean;
+  spotCents: number;
+  points: SurfacePoint[];
+  expiry: number;
+  now: number;
+}): number | null {
+  if (!(input.levelCents > 0) || !(input.spotCents > 0)) return null;
+  const vol = optionVol({ points: input.points, strikeUsd: input.levelCents / 100, expiry: input.expiry, call: input.above, now: input.now });
+  if (vol == null || !(vol > 0)) return null;
+  const years = Math.max(input.expiry - input.now, 1) / (365 * DAY);
+  const d2 = (Math.log(input.spotCents / input.levelCents) - 0.5 * vol * vol * years) / (vol * Math.sqrt(years));
+  const above = normCdf(d2);
+  return input.above ? above : 1 - above;
 }

@@ -5,7 +5,7 @@ import type { OptionPosition } from "../../protocol/messages.ts";
 import { poolValueChart, valueChart } from "./chart.ts";
 import { rfqReady } from "./config.ts";
 import { explainError } from "./explain.ts";
-import { btc, btcShort, clock, day, dayTime, esc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
+import { apyText, btc, btcShort, clock, day, dayTime, esc, parseBtc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
 import {
   ACTIVE_PROFILE,
   EXPLORER_TX_URL,
@@ -40,16 +40,20 @@ import {
 } from "./hashprice.ts";
 import { requestQuotes, watchMyPositions, type FirmQuote } from "./rfq.ts";
 import {
+  flowHref,
+  flowOf,
   navHtml,
   parseRoute,
   pill,
   positionsListHtml,
   termsOf,
   type EarnMode,
+  type Flow,
   type HashpriceMode,
   type Product,
   type Route,
 } from "./routes.ts";
+import { FLOW_PRODUCT, dealView, startView, stepView, type Ctx, type Picks } from "./staged.ts";
 import {
   LAPSE_WATCH_S,
   RANK,
@@ -145,6 +149,8 @@ const state = {
   connect: false,
   connectError: "",
   pasted: "",
+  /** Why the amount being typed cannot be used, or "". */
+  amountError: "",
   positions: loadPositions(),
   notice: "",
   status: {} as Record<string, string>,
@@ -196,6 +202,7 @@ function shell(r: Route, content: string): string {
 <div class="bar"><header class="top">
   <a class="brand" href="#/">${LOGO}<span class="b1">Sovereign</span><span class="b2">Bitcoin</span></a>
   ${navHtml(r, count)}
+  <a class="miners" href="#/hashprice"${r.name === "hashprice" ? ' aria-current="page"' : ""}>For miners</a>
   <button type="button" class="theme" data-act="theme" aria-label="Switch between light and dark">${THEME_ICON}</button>
   ${walletHtml()}
 </header></div>
@@ -291,9 +298,9 @@ function reviewButtons(product: Product, live: Live | null): { desk: string; pho
   const why = unquotable(live);
   const off = why ? " disabled" : "";
   return {
-    desk: `<button type="button" class="btn wide act-desk" data-act="review" data-v="${product}"${off}>Review terms</button>`,
-    phone: `<button type="button" class="btn" data-act="review" data-v="${product}"${off}>Review terms</button>`,
-    note: `<p class="fine center act-desk${why ? " warn-note" : ""}">${why || "The desk confirms a firm price when you review. It holds for 60 seconds."}</p>`,
+    desk: `<button type="button" class="btn wide act-desk" data-act="review" data-v="${product}"${off}>See your deal</button>`,
+    phone: `<button type="button" class="btn" data-act="review" data-v="${product}"${off}>See your deal</button>`,
+    note: `<p class="fine center act-desk${why ? " warn-note" : ""}">${why || "Your deal comes next, where you can ask the desk for a firm price that holds for 60 seconds."}</p>`,
     why,
   };
 }
@@ -332,8 +339,8 @@ function earnModeRow(mode: EarnMode): string {
   return sheetRow(
     "Your trade-off",
     `<nav class="seg mode-seg" aria-label="Your trade-off">
-      <a href="#/"${mode === "cap" ? ' aria-current="page"' : ""}><b>Capped upside</b><span>You keep every Bitcoin in a fall. Gains stop at your cap.</span></a>
-      <a href="#/underwrite"${mode === "carry" ? ' aria-current="page"' : ""}><b>Downside risk</b><span>Every gain is yours. Below your price you lose Bitcoin, up to all of it.</span></a>
+      <a href="${flowHref("cap", "terms")}"${mode === "cap" ? ' aria-current="page"' : ""}><b>Capped upside</b><span>You keep every Bitcoin in a fall. Gains stop at your cap.</span></a>
+      <a href="${flowHref("carry", "terms")}"${mode === "carry" ? ' aria-current="page"' : ""}><b>Downside risk</b><span>Every gain is yours. Below your price you lose Bitcoin, up to all of it.</span></a>
     </nav>`,
     "first mode-row",
   );
@@ -402,7 +409,7 @@ function earnView(): string {
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · about ${pct(rate.year, 1)} a year` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${apyText(rate.apy)} APY` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">At or below <b class="mono">${cap}</b>, all <b class="mono">${btcShort(e.amount)}</b> comes back too.</p>
     <div class="chart" data-chart="earn"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Capped upside</span></p>
@@ -544,7 +551,7 @@ function underwriteView(): string {
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · about ${pct(rate.year, 1)} a year` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${apyText(rate.apy)} APY` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">${t ? `At or above <b class="mono">${price(t.strike)}</b>, all <b class="mono">${btcShort(t.collateral)}</b> comes back too.` : "&nbsp;"}</p>
     <div class="chart" data-chart="underwrite"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Downside risk</span></p>
@@ -1075,121 +1082,108 @@ function howView(): string {
 }
 
 // ---------------------------------------------------------------------------
-// Review drawer: firm price, then the wallet
+// Staged flows: one question per step, then the deal and its firm price
 // ---------------------------------------------------------------------------
 
-function reviewHtml(r: Review): string {
-  const t = r.terms;
-  const earn = r.product === "earn";
-  const uw = r.product === "underwrite";
-  const writes = earn || uw;
-  const up = r.product === "upside";
-  const q = r.quote;
-  const premium = q ? BigInt(q.premium) : r.indicative;
-  const pay = premium ?? 0n;
-  const firm = q !== null && q.validUntil > now() && q.deadline > now();
-  const said = uw
-    ? `Lock <span class="term">${btc(t.collateral)}</span> until <span class="term">${day(t.expiry)}</span>, take on the fall below <span class="term">${price(t.strike)}</span> down to <span class="term">${price(t.floor)}</span>, and be paid today.`
-    : up
-    ? `Take part in a rise on <span class="term">${btc(t.notional)}</span> from <span class="term">${price(t.strike)}</span> up to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`
-    : earn
-    ? `Lock <span class="term">${btc(t.collateral)}</span> until <span class="term">${day(t.expiry)}</span> with a cap at <span class="term">${price(t.strike)}</span>, and be paid today.`
-    : `Protect <span class="term">${btc(t.notional)}</span> below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
-  const ledger = uw
-    ? [
-        row("You send now", `${btc(t.collateral)} to the contract`),
-        row("Strike", price(t.strike)),
-        row("Loses everything at", price(t.floor)),
-        row("Date", dayTime(t.expiry)),
-        row("At or above the strike", `${btc(t.collateral)} comes back`),
-        row(`At or below ${price(t.floor)}`, "Nothing comes back"),
-        row("Paid to you today", premium === null ? "—" : btc(premium), "tot"),
-        row("Margin calls", "None"),
-      ].join("")
-    : earn
-    ? [
-        row("You send now", `${btc(t.collateral)} to the contract`),
-        row("Cap", price(t.strike)),
-        row("Date", dayTime(t.expiry)),
-        row("At or below the cap", `${btc(t.collateral)} comes back`),
-        row("Above the cap", `${btc(t.collateral)} × ${price(t.strike)} ÷ the fixing`),
-        row("Paid to you today", premium === null ? "—" : btc(premium), "tot"),
-        row("Settlement", "Automatic, after the fixing"),
-      ].join("")
-    : up
-    ? [
-        row("Bitcoin exposure", btc(t.notional)),
-        row("Strike", price(t.strike)),
-        row("Cap", price(t.floor)),
-        row("Most you can receive", `${btc(t.collateral)}, locked by the desk`),
-        row("Date", dayTime(t.expiry)),
-        row("You pay now", premium === null ? "—" : btc(premium), "tot"),
-        row("Most you can lose", premium === null ? "—" : btc(premium)),
-      ].join("")
-    : [
-        row("Bitcoin protected", `${btc(t.notional)}, stays in your wallet`),
-        row("Strike", price(t.strike)),
-        row(t.kind === 1 ? "Protection stops" : "Protection Limit", price(t.floor)),
-        row("Most you can receive", `${btc(t.collateral)}, locked by the desk`),
-        row("Date", dayTime(t.expiry)),
-        row("You pay now", premium === null ? "—" : btc(premium), "tot"),
-        row("Margin required", "None"),
-      ].join("");
-  const risk = uw
-    ? `Your ${btcShort(t.collateral)} is locked until the fixing and cannot be withdrawn early, and all of it is at risk. Below ${price(t.strike)} the desk takes Bitcoin from the contract as the price falls${t.kind === 1 ? ", so your position loses dollars twice as fast as simply holding Bitcoin" : ", in a straight line"}; at or below ${price(t.floor)} nothing comes back. A fall that recovers by the date costs nothing. The premium is yours once the contract settles; if no fixing ever arrives, the refund returns your original ${btcShort(t.collateral)} instead.`
-    : up
-    ? `Settlement follows the oracle’s price at 08:00 UTC on the date, not the price on any other day, so a rise that fades by then pays nothing and the premium is lost. Between the strike and the cap the payout grows in a straight line, in Bitcoin; above ${price(t.floor)} it stays at ${btc(t.collateral)}.`
-    : earn
-    ? `Your ${btcShort(t.collateral)} is locked until the fixing and cannot be sold or withdrawn early, so a fall in Bitcoin’s price before then is yours in full, as it would be holding. If Bitcoin settles above ${price(t.strike)}, you receive the cap’s dollar value in Bitcoin, which is less Bitcoin than you locked; the further above, the less. The premium is yours once the contract settles; if no fixing ever arrives, the refund returns your original ${btcShort(t.collateral)} instead.`
-    : `Settlement follows the oracle’s price at 08:00 UTC on the date, not the price on any other day, so a fall that recovers by then pays nothing. ${t.kind === 1 ? "Between the strike and half of it, the payout matches the dollar fall on the Bitcoin protected." : "Between the strike and the Protection Limit the payout grows in a straight line, in Bitcoin."} Below ${price(t.floor)} nothing further is paid. The premium is not returned.`;
-  const ack = uw
-    ? `I understand I can lose all ${btcShort(t.collateral)} if Bitcoin settles at or below ${price(t.floor)} on ${day(t.expiry)}, and that below ${price(t.strike)} I lose Bitcoin as the price falls.`
-    : up
-    ? `I understand this pays only if Bitcoin settles above ${price(t.strike)} on the date’s fixing, that the payout stops growing at ${price(t.floor)}, and that I can lose the whole premium.`
-    : earn
-    ? `I understand my ${btcShort(t.collateral)} is locked until ${day(t.expiry)} with its full exposure to a fall in price, and that above ${price(t.strike)} I receive the cap’s dollar value in Bitcoin instead of all of it.`
-    : `I understand protection pays nothing at or above ${price(t.strike)} on the date’s fixing, that the payout stops growing at ${price(t.floor)} and leaves me exposed to any further fall, and that the premium is not returned.`;
-  let price_line = "";
-  if (!rfqReady()) price_line = "No desk is pinned for this page, so it shows indicative prices only.";
-  else if (r.quoting) price_line = "Asking the desk for a firm price…";
-  else if (firm && q) {
-    const paid = writes ? "paid to you" : "you pay";
-    price_line = `Firm from ${esc(q.desk)}: <b class="mono">${btc(BigInt(q.premium))}</b> ${paid} · holds for <span class="mono" data-until="${Math.min(q.validUntil, q.deadline)}">${clock(Math.min(q.validUntil, q.deadline) - now())}</span>`;
-    const moved = r.indicative !== null && r.indicative > 0n ? Number(BigInt(q.premium) - r.indicative) / Number(r.indicative) : 0;
-    const worse = writes ? moved < -0.2 : moved > 0.2;
-    if (worse) price_line += `<span class="warn-note">This is ${Math.round(Math.abs(moved) * 100)}% ${writes ? "below" : "above"} the indicative price. Check it before you send.</span>`;
-    if (state.pubkey && q.userPubkey !== state.pubkey) {
-      price_line += `<span class="warn-note">Your wallet’s signing key does not produce this address, so recovering this position on your own, without any service, is not tied to your key.</span>`;
-    }
-  }
-  else if (r.note) price_line = esc(r.note);
-  else if (q) price_line = "That price lapsed. Ask again for a new one.";
-  else price_line = r.agreed ? "" : "Tick the box to ask the desk for a firm price.";
-  let button = "";
-  if (!rfqReady()) button = `<button type="button" class="btn grow" disabled>Firm prices unavailable</button>`;
-  else if (!state.address) button = `<button type="button" class="btn grow" data-act="connect">Connect wallet</button>`;
-  else if (firm && q && r.agreed) button = `<button type="button" class="btn grow" data-act="place">Send ${btc(BigInt(q.sendSats))} from your wallet</button>`;
-  else if (r.agreed && !r.quoting && rfqReady()) button = `<button type="button" class="btn grow" data-act="ask">Ask for a firm price</button>`;
-  else button = `<button type="button" class="btn grow" disabled>${writes ? "Confirm and lock" : "Confirm and pay"}</button>`;
-  const delta = q && r.indicative !== null ? ` · indicative was ${btc(r.indicative)}` : "";
-  return `
-<div class="scrim" data-act="close"></div>
-<aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="said">
-  <button type="button" class="back" data-act="close">${BACK}Change</button>
-  <div class="scroll">
-    <p id="said" class="said">${said}</p>
-    <h2 class="h2">${writes ? "Paid to you today" : "You pay today"} <span class="mono accent">${premium === null ? "—" : btc(premium)}</span></h2>
-    <p class="sub">${premium === null ? "The desk prices it when you ask." : `${usd(usdOf(pay, r.spotCents))} at ${price(r.spotCents)}. ${q ? "Firm price" : "Indicative until the desk confirms"}${delta}.`}</p>
-    <div class="rows">${ledger}</div>
-    <p class="riskbox">${risk}</p>
-  </div>
-  <div class="stick">
-    <label class="check"><input type="checkbox" data-act="agree"${r.agreed ? " checked" : ""}><span>${ack}</span></label>
-    <div class="foot">${button}</div>
-    <p class="firm-line" role="status">${price_line}</p>
-  </div>
-</aside>`;
+function flowCtx(): Ctx {
+  return {
+    spot: state.spot,
+    points: state.points,
+    now: now(),
+    balance: state.address ? state.balance : null,
+    min: ACTIVE_PROFILE.collateralMin,
+    max: ACTIVE_PROFILE.collateralMax,
+    feedNote: state.feedNote,
+    spotHtml: spotHtml(),
+  };
 }
+
+function picksOf(flow: Flow): Picks {
+  if (flow === "cap") return { amount: state.earn.amount, days: state.earn.days, near: state.earn.cap, far: 0 };
+  const picked = flow === "carry" ? state.underwrite : state.protect;
+  return { amount: picked.amount, days: picked.days, near: picked.strike, far: picked.limit };
+}
+
+function setAmount(flow: Flow, sats: bigint): void {
+  if (flow === "cap") state.earn.amount = sats;
+  else if (flow === "carry") state.underwrite.amount = sats;
+  else state.protect.amount = sats;
+}
+
+function stepHtml(flow: Flow, step: NonNullable<Route["step"]>): string {
+  return stepView(flow, step, picksOf(flow), flowCtx(), state.amountError || unquotable(liveFor(FLOW_PRODUCT[flow])));
+}
+
+/** Everything in the open step but the field being typed in, redrawn as the amount changes. */
+function patchStep(): void {
+  const r = route();
+  const flow = flowOf(r);
+  if (!flow || !r.step || r.step === "deal" || r.step === "terms") return;
+  const fresh = document.createElement("div");
+  fresh.innerHTML = stepHtml(flow, r.step);
+  for (const selector of [".st-go", ".st-chips", ".st-side", ".st-open > .st-said", "[data-amt-usd]"]) {
+    const from = fresh.querySelector(selector);
+    const to = app.querySelector(selector);
+    if (from && to) to.innerHTML = from.innerHTML;
+  }
+  if (state.amountError) {
+    const usdHint = app.querySelector("[data-amt-usd]");
+    if (usdHint) usdHint.textContent = "";
+  }
+  drawCharts();
+}
+
+/** The deal page for a product: the last step of its flow, or Upside's own. */
+function dealHref(product: Product): string {
+  if (product === "upside") return "#/upside/deal";
+  return flowHref(product === "earn" ? "cap" : product === "underwrite" ? "carry" : "protect", "deal");
+}
+
+/**
+ * The deal keeps the terms it opened with, so a price that moves while the
+ * person reads does not move the deal under them. Leaving the page drops it.
+ */
+function dealPage(product: Product, backHref: string): string {
+  let r = state.review;
+  if (!r || r.product !== product) {
+    const live = liveFor(product);
+    const why = unquotable(live);
+    if (!live || why) {
+      state.review = null;
+      return `<div class="st st-deal"><p class="st-take">${why}</p><p><a class="textbtn" href="${backHref}">Change your choices</a></p></div>`;
+    }
+    r = state.review = { product, terms: live.terms, indicative: live.premium, spotCents: live.spot, agreed: false, quoting: false, quote: null, note: "" };
+  }
+  const t = now();
+  const q = r.quote;
+  const firm = q !== null && q.validUntil > t && q.deadline > t;
+  return dealView({
+    product,
+    terms: r.terms,
+    indicative: r.indicative,
+    spotCents: r.spotCents,
+    now: t,
+    agreed: r.agreed,
+    quoting: r.quoting,
+    note: r.note,
+    canQuote: rfqReady(),
+    connected: Boolean(state.address),
+    firm: firm && q
+      ? {
+          desk: q.desk,
+          premium: BigInt(q.premium),
+          sendSats: BigInt(q.sendSats),
+          until: Math.min(q.validUntil, q.deadline),
+          keyMismatch: Boolean(state.pubkey && q.userPubkey !== state.pubkey),
+        }
+      : null,
+    lapsed: q !== null && !firm,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Drawers: connecting a wallet, and the hashprice pool review
+// ---------------------------------------------------------------------------
 
 function connectHtml(): string {
   const current = state.address
@@ -1329,25 +1323,16 @@ function poolReviewHtml(r: PoolReview): string {
 }
 
 function renderOverlay(): void {
-  overlay.innerHTML = state.connect
-    ? connectHtml()
-    : state.review
-      ? reviewHtml(state.review)
-      : state.poolReview
-        ? poolReviewHtml(state.poolReview)
-        : "";
+  overlay.innerHTML = state.connect ? connectHtml() : state.poolReview ? poolReviewHtml(state.poolReview) : "";
   const id = route().id;
-  document.body.classList.toggle("locked", state.review !== null || state.poolReview !== null || state.connect || Boolean(route().name === "positions" && id && find(id)));
+  document.body.classList.toggle("locked", state.poolReview !== null || state.connect || Boolean(route().name === "positions" && id && find(id)));
 }
 
+/** From a term sheet to its deal. */
 function openReview(product: Product): void {
   const live = liveFor(product);
   if (!live || unquotable(live)) return;
-  state.review = { product, terms: live.terms, indicative: live.premium, spotCents: live.spot, agreed: false, quoting: false, quote: null, note: "" };
-  state.poolReview = null;
-  state.connect = false;
-  renderOverlay();
-  overlay.querySelector<HTMLElement>(".back")?.focus();
+  location.hash = dealHref(product);
 }
 
 function openPoolReview(mode: HashpriceMode): void {
@@ -1388,14 +1373,12 @@ function openPoolReview(mode: HashpriceMode): void {
   }
 }
 
-/** Back from the connect drawer to the review it was opened from, or close the review. */
+/** Close the connect drawer, or the pool review under it. The deal is a page, so it stays. */
 function closeOverlay(): void {
   if (state.connect) {
     state.connect = false;
     state.connectError = "";
   } else {
-    quoteGen++;
-    state.review = null;
     state.poolReview = null;
   }
   renderOverlay();
@@ -1460,7 +1443,7 @@ async function askQuote(): Promise<void> {
   r.quoting = true;
   r.quote = null;
   r.note = "";
-  renderOverlay();
+  render();
   try {
     const got = await requestQuotes({ terms: r.terms, userAddress: state.address, userPubkey: state.pubkey || undefined });
     if (gen !== quoteGen) return;
@@ -1471,7 +1454,8 @@ async function askQuote(): Promise<void> {
     r.note = explainError("quote", err);
   }
   r.quoting = false;
-  renderOverlay();
+  render();
+  window.scrollTo(0, 0);
 }
 
 /** Synchronous from the click to window.open, so the wallet popup is not blocked. */
@@ -2082,16 +2066,34 @@ function drawChartsOnce(): void {
 function render(): void {
   const r = route();
   let content = "";
-  if (r.name === "earn") content = r.mode === "carry" ? underwriteView() : earnView();
-  else if (r.name === "protect") content = protectView();
+  // A step on a phone is its own screen: the app's bar and tabs give way to the step's.
+  let focus = false;
+  const flow = flowOf(r);
+  if (flow) {
+    const step = r.step ?? "amount";
+    if (step === "terms") {
+      content = `<a class="back st-backlink" href="${flowHref(flow, "deal")}">${BACK}Back to your deal</a>${flow === "cap" ? earnView() : flow === "carry" ? underwriteView() : protectView()}`;
+    } else if (step === "deal") {
+      content = dealPage(FLOW_PRODUCT[flow], flowHref(flow, "amount"));
+      focus = true;
+    } else {
+      content = stepHtml(flow, step);
+      focus = !(flow === "protect" && step === "amount");
+    }
+  } else if (r.name === "earn") content = startView(flowCtx(), picksOf("cap"), picksOf("carry"));
   else if (r.name === "hashprice") content = hashpriceView(r.hpMode ?? "protect");
-  else if (r.name === "upside") content = upsideView();
-  else if (r.name === "how") content = howView();
+  else if (r.name === "upside") {
+    if (r.step === "deal") {
+      content = dealPage("upside", "#/upside");
+      focus = true;
+    } else content = upsideView();
+  } else if (r.name === "how") content = howView();
   else {
     content = positionsList();
     const p = r.id ? find(r.id) : undefined;
     if (p) content += positionSheet(p);
   }
+  document.body.classList.toggle("st-focus", focus);
   app.innerHTML = shell(r, content);
   renderOverlay();
   drawCharts();
@@ -2266,9 +2268,16 @@ document.addEventListener("click", (event) => {
           quoteGen++;
           state.review.quoting = false;
         }
-        renderOverlay();
-        overlay.querySelector<HTMLInputElement>('[data-act="agree"]')?.focus();
-        if (state.review.agreed) void askQuote();
+        render();
+        app.querySelector<HTMLInputElement>('[data-act="agree"]')?.focus();
+      }
+      return;
+    case "unfirm":
+      if (state.review) {
+        quoteGen++;
+        state.review.quote = null;
+        state.review.note = "";
+        render();
       }
       return;
     case "ask":
@@ -2300,12 +2309,20 @@ document.addEventListener("click", (event) => {
     default:
       return;
   }
+  state.amountError = "";
   render();
 });
 
 document.addEventListener("input", (event) => {
   const el = event.target as HTMLInputElement | null;
   if (el?.dataset.input === "pasted") state.pasted = el.value;
+  if (el?.dataset.input === "amount") {
+    const flow: Flow = el.dataset.flow === "carry" ? "carry" : el.dataset.flow === "protect" ? "protect" : "cap";
+    const sats = parseBtc(el.value);
+    state.amountError = sats === null || sats <= 0n ? "Enter an amount in Bitcoin, such as 0.05." : "";
+    if (sats !== null && sats > 0n) setAmount(flow, sats);
+    patchStep();
+  }
 });
 
 document.addEventListener("keydown", (event) => {
@@ -2314,8 +2331,8 @@ document.addEventListener("keydown", (event) => {
     closeHelp();
     return;
   }
-  if (state.review || state.poolReview || state.connect) closeOverlay();
-  else if (route().id && find(route().id ?? "")) location.hash = "#/positions";
+  if (state.poolReview || state.connect) closeOverlay();
+  else if (route().name === "positions" && route().id && find(route().id ?? "")) location.hash = "#/positions";
 });
 
 window.addEventListener("hashchange", () => {
@@ -2325,6 +2342,7 @@ window.addEventListener("hashchange", () => {
     state.poolReview = null;
     state.connect = false;
   }
+  state.amountError = "";
   render();
   const r = route();
   if (r.name === "hashprice" || r.name === "positions") void refreshPoolAccount();
@@ -2350,7 +2368,7 @@ function tick(): void {
     if (until <= t) lapsed = true;
   });
   if (lapsed) {
-    if (state.review || state.poolReview) renderOverlay();
+    if (state.poolReview) renderOverlay();
     else render();
   }
   if (state.address && state.poolReview?.order && (state.poolReview.order.status === "waiting" || state.poolReview.order.status === "minting") && t - lastPoolPoll >= 3) {

@@ -13,12 +13,14 @@ import { parseWire, type RfqQuote } from "../../protocol/messages.ts";
 import { settlePayouts } from "../../protocol/payoff.ts";
 import { optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
-import { clock } from "./format.ts";
+import { apyText, clock, parseBtc } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
-import { NAV_ICON, navHtml, navItems, parseRoute, positionsListHtml } from "./routes.ts";
+import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, parseRoute, positionsListHtml } from "./routes.ts";
 import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
 import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
-import { clientAt, clientBitcoinAt, earnTerms, expiryFor, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
+import type { SurfacePoint } from "../../protocol/deribit.ts";
+import { dealView, flowTerms, saidHtml, startView, stepView, yieldRange, type Ctx, type Deal, type Picks } from "./staged.ts";
+import { apy, chanceBeyond, clientAt, clientBitcoinAt, earnTerms, expiryFor, indicativePremium, premiumRate, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
 
 function priv(seed: number): Uint8Array {
@@ -501,39 +503,51 @@ test("appConfig rejects empty desk pubkeys and missing or reused mainnet backup 
   assert.deepEqual(ok.desks, [{ name: "Sovereign", pubkey: k1 }]);
 });
 
-test("route mapping resolves Earn modes, Hashprice modes, and Upside, and the nav has five items", () => {
-  const cap = parseRoute("#/");
-  const carry = parseRoute("#/underwrite");
-  const hpProtect = parseRoute("#/hashprice");
-  const hpExposure = parseRoute("#/hashprice/exposure");
-  const upside = parseRoute("#/upside");
-  const protect = parseRoute("#/protect");
-  assert.deepEqual(cap, { name: "earn", mode: "cap" });
-  assert.deepEqual(carry, { name: "earn", mode: "carry" });
-  assert.deepEqual(hpProtect, { name: "hashprice", hpMode: "protect" });
-  assert.deepEqual(hpExposure, { name: "hashprice", hpMode: "exposure" });
-  assert.deepEqual(upside, { name: "upside" });
-  assert.deepEqual(protect, { name: "protect" });
+test("route mapping resolves Earn's start, each flow's steps, the full term sheets, Hashprice modes and Upside, and the nav has four items", () => {
+  assert.deepEqual(parseRoute("#/"), { name: "earn" });
+  assert.deepEqual(parseRoute("#/earn/capped"), { name: "earn", mode: "cap", step: "amount" });
+  assert.deepEqual(parseRoute("#/earn/capped/cap"), { name: "earn", mode: "cap", step: "cap" });
+  assert.deepEqual(parseRoute("#/earn/capped/stop"), { name: "earn", mode: "cap", step: "amount" });
+  assert.deepEqual(parseRoute("#/earn/downside/stop"), { name: "earn", mode: "carry", step: "stop" });
+  assert.deepEqual(parseRoute("#/earn/downside/terms"), { name: "earn", mode: "carry", step: "terms" });
+  assert.deepEqual(parseRoute("#/underwrite"), { name: "earn", mode: "carry", step: "terms" });
+  assert.deepEqual(parseRoute("#/protect"), { name: "protect", step: "amount" });
+  assert.deepEqual(parseRoute("#/protect/deal"), { name: "protect", step: "deal" });
+  assert.deepEqual(parseRoute("#/hashprice"), { name: "hashprice", hpMode: "protect" });
+  assert.deepEqual(parseRoute("#/hashprice/exposure"), { name: "hashprice", hpMode: "exposure" });
+  assert.deepEqual(parseRoute("#/upside"), { name: "upside" });
+  assert.deepEqual(parseRoute("#/upside/deal"), { name: "upside", step: "deal" });
 
-  const capNav = navItems(cap, 0);
+  for (const flow of ["cap", "carry", "protect"] as const) {
+    assert.equal(FLOW_STEPS[flow][0], "amount");
+    assert.equal(FLOW_STEPS[flow][FLOW_STEPS[flow].length - 1], "deal");
+    for (const step of [...FLOW_STEPS[flow], "terms" as const]) {
+      const r = parseRoute(flowHref(flow, step));
+      assert.equal(flowOf(r), flow);
+      assert.equal(r.step, step);
+    }
+  }
+  assert.equal(flowOf(parseRoute("#/")), null);
+
+  const start = parseRoute("#/");
+  const carry = parseRoute("#/earn/downside/date");
+  const startNav = navItems(start, 0);
   const carryNav = navItems(carry, 0);
-  const hpNav = navItems(hpExposure, 0);
-  assert.equal(capNav.length, 5);
-  assert.deepEqual(capNav.map((item) => item.label), ["Earn", "Protect", "Hashprice", "Positions", "How it works"]);
-  assert.equal(capNav[0]!.active, true);
-  assert.equal(capNav.filter((item) => item.active).length, 1);
+  const hpNav = navItems(parseRoute("#/hashprice/exposure"), 0);
+  assert.deepEqual(startNav.map((item) => item.label), ["Earn", "Protect", "Positions", "How it works"]);
+  assert.equal(startNav[0]!.active, true);
+  assert.equal(startNav.filter((item) => item.active).length, 1);
   assert.equal(carryNav[0]!.active, true);
   assert.equal(carryNav.filter((item) => item.active).length, 1);
-  assert.equal(hpNav[2]!.active, true);
-  assert.equal(hpNav.filter((item) => item.active).length, 1);
+  assert.equal(navItems(parseRoute("#/protect/stop"), 0)[1]!.active, true);
+  // Hashprice is for miners: reachable, but not one of the consumer tabs.
+  assert.equal(hpNav.filter((item) => item.active).length, 0);
 
-  const capHtml = navHtml(cap, 0);
-  const carryHtml = navHtml(carry, 0);
-  assert.ok(capHtml.includes('href="#/" aria-current="page"'));
-  assert.ok(carryHtml.includes('href="#/" aria-current="page"'));
-  assert.ok(capHtml.includes('href="#/hashprice"'));
-  assert.equal(capHtml.includes("#/underwrite"), false);
-  assert.equal(capHtml.includes("#/upside"), false);
+  const startHtml = navHtml(start, 0);
+  assert.ok(startHtml.includes('href="#/" aria-current="page"'));
+  assert.equal(startHtml.includes("#/hashprice"), false);
+  assert.equal(startHtml.includes("#/underwrite"), false);
+  assert.equal(startHtml.includes("#/upside"), false);
 });
 
 test("indicativePoolCatalog builds 30d and 90d BTC-denominated HashpricePosition pools and bundle payouts conserve collateral", () => {
@@ -601,4 +615,145 @@ test("positions list renders a side-1 kind-3 Upside position with its icon and c
   assert.ok(html.includes(NAV_ICON["#/upside"]!));
   assert.ok(html.includes("Active"));
   assert.ok(html.includes("Cost ₿0.0015"));
+});
+
+/** A flat 50% volatility surface on Deribit's Fridays, enough to price every step. */
+function flatSurface(now: number, iv = 0.5): SurfacePoint[] {
+  const points: SurfacePoint[] = [];
+  for (let week = 0; week < 30; week++) {
+    const expiry = expiryFor(7 * (week + 1), now);
+    for (let strike = 20_000; strike <= 300_000; strike += 2_500) {
+      for (const call of [true, false]) points.push({ expiry, strike, call, mark: 0.01, iv });
+    }
+  }
+  return points;
+}
+
+function stagedCtx(now: number): Ctx {
+  return { spot: 95_000_00, points: flatSurface(now), now, balance: 42_170_000n, min: 1_000_000n, max: 100_000_000n, feedNote: "", spotHtml: "" };
+}
+
+test("APY compounds the term's rate over a year, and amounts typed in Bitcoin parse to sats", () => {
+  assert.ok(Math.abs(apy(1.258, 30) - 16.4) < 0.1);
+  assert.ok(Math.abs(apy(5.206, 93) - 22.0) < 0.1);
+  assert.ok(apy(1, 30) > 1 * (365 / 30), "compounding beats simple interest");
+  assert.equal(apyText(16.44), "16.4%");
+  assert.equal(apyText(219.4), "219%");
+  const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
+  const terms = earnTerms({ collateral: 10_000_000n, days: 30, capPct: 15, spotCents: 95_000_00, now });
+  const rate = premiumRate(terms, 125_800n, now);
+  assert.ok(rate.apy > rate.year);
+
+  assert.equal(parseBtc("0.1"), 10_000_000n);
+  assert.equal(parseBtc("1"), 100_000_000n);
+  assert.equal(parseBtc(".5"), 50_000_000n);
+  assert.equal(parseBtc("0,05"), 5_000_000n);
+  assert.equal(parseBtc("0.00000001"), 1n);
+  assert.equal(parseBtc("0.123456789"), null);
+  assert.equal(parseBtc("abc"), null);
+  assert.equal(parseBtc(""), null);
+});
+
+test("the market-implied chance falls as a cap moves away, and a level far below is unlikely", () => {
+  const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
+  const points = flatSurface(now);
+  const expiry = expiryFor(30, now);
+  const above = (levelCents: number) => chanceBeyond({ levelCents, above: true, spotCents: 95_000_00, points, expiry, now })!;
+  const below = (levelCents: number) => chanceBeyond({ levelCents, above: false, spotCents: 95_000_00, points, expiry, now })!;
+  assert.ok(above(106_500_00) > above(109_500_00) && above(109_500_00) > above(114_000_00));
+  assert.ok(above(109_500_00) > 0.05 && above(109_500_00) < 0.3);
+  assert.ok(below(90_500_00) > below(63_500_00));
+  assert.ok(below(63_500_00) < 0.05);
+  assert.ok(Math.abs(above(95_000_00) + below(95_000_00) - 1) < 1e-9);
+  assert.equal(chanceBeyond({ levelCents: 109_500_00, above: true, spotCents: 95_000_00, points: [], expiry, now }), null);
+});
+
+test("each staged step asks one question, prices every choice, and holds the person when the terms cannot be quoted", () => {
+  const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
+  const ctx = stagedCtx(now);
+  const capped: Picks = { amount: 10_000_000n, days: 30, near: 15, far: 0 };
+  const downside: Picks = { amount: 10_000_000n, days: 30, near: 10, far: 50 };
+  const protect: Picks = { amount: 10_000_000n, days: 30, near: 5, far: 30 };
+
+  const start = startView(ctx, capped, downside);
+  assert.ok(start.includes('href="#/earn/capped/amount"') && start.includes('href="#/earn/downside/amount"'));
+  assert.match(start, /\d+ to \d+% APY/);
+  const range = yieldRange("cap", capped, ctx)!;
+  assert.ok(range.hi > range.lo && range.lo > 0);
+
+  // The sentence fills in up to the step the person is on.
+  assert.ok(saidHtml("cap", "amount", capped, ctx, true).includes("a date"));
+  assert.ok(saidHtml("cap", "date", capped, ctx, true).includes("a price"));
+  const full = saidHtml("cap", "cap", capped, ctx, true);
+  assert.equal(full.includes("st-blank"), false);
+  assert.ok(full.includes(`href="${"#/earn/capped/amount"}"`));
+  assert.equal(saidHtml("cap", "cap", capped, ctx, false).includes("href="), false);
+
+  const amount = stepView("cap", "amount", capped, ctx, "");
+  assert.ok(amount.includes("How much Bitcoin do you want to lock?"));
+  assert.ok(amount.includes('data-input="amount"') && amount.includes('value="0.1"'));
+  assert.ok(amount.includes(">Max<"), "a connected wallet offers its balance");
+  assert.ok(amount.includes('href="#/earn/capped/date"'));
+  assert.equal(stepView("cap", "amount", capped, { ...ctx, balance: null }, "").includes(">Max<"), false);
+
+  const cap = stepView("cap", "cap", capped, ctx, "");
+  assert.ok(cap.includes("Where should your gains stop?"));
+  assert.equal((cap.match(/class="st-opt"/g) ?? []).length, 3);
+  assert.equal((cap.match(/% APY<\/b>/g) ?? []).length >= 3, true);
+  assert.ok(cap.includes("% chance"));
+  assert.ok(cap.includes('href="#/earn/capped/deal"') && cap.includes("See your deal"));
+  assert.ok(cap.includes('data-chart="earn"'), "the last question shows the chart beside it");
+  assert.equal(stepView("cap", "date", capped, ctx, "").includes("data-chart"), false);
+
+  // Terms that cannot be quoted hold the person on the first step and on the last question.
+  const held = stepView("cap", "cap", capped, ctx, "Too small to quote.");
+  assert.ok(held.includes("Too small to quote.") && held.includes("disabled"));
+  assert.equal(held.includes('href="#/earn/capped/deal"'), false);
+  assert.ok(stepView("cap", "date", capped, ctx, "Too small to quote.").includes('href="#/earn/capped/cap"'));
+
+  const stop = stepView("protect", "stop", protect, ctx, "");
+  assert.ok(stop.includes("How far down should it keep paying?") && stop.includes("pays up to"));
+  assert.ok(stop.includes("once, today"));
+  assert.ok(stepView("protect", "amount", protect, ctx, "").includes("Protect the dollar value of your Bitcoin"));
+  assert.ok(stepView("carry", "stop", downside, ctx, "").includes("At what price is all of it lost?"));
+
+  // The copy rules: the price falls, not Bitcoin; no venue or product names that the site keeps out.
+  const all = [start, amount, cap, stop, stepView("carry", "start", downside, ctx, ""), stepView("protect", "date", protect, ctx, ""), stepView("cap", "date", capped, ctx, "")].join("\n");
+  for (const banned of ["Arkade", "Switzerland", "Discount Certificate", "bitcoin", "\u2014"]) assert.equal(all.includes(banned), false, banned);
+  assert.equal(/Bitcoin (falls|has fallen|ends)/.test(all), false);
+});
+
+test("the deal states both outcomes and the risk before the acknowledgment, and a firm price replaces it with what to send", () => {
+  const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
+  const ctx = stagedCtx(now);
+  const base = { spotCents: 95_000_00, now, agreed: false, quoting: false, note: "", canQuote: true, connected: true, firm: null, lapsed: false };
+  const deals: Deal[] = (["cap", "carry", "protect"] as const).map((flow) => {
+    const picks: Picks = flow === "cap" ? { amount: 10_000_000n, days: 30, near: 15, far: 0 } : { amount: 10_000_000n, days: 30, near: flow === "carry" ? 10 : 5, far: flow === "carry" ? 50 : 30 };
+    const terms = flowTerms(flow, picks, 95_000_00, now);
+    const indicative = indicativePremium(terms, 95_000_00, ctx.points!, now)!.premium;
+    return { ...base, product: flow === "cap" ? "earn" : flow === "carry" ? "underwrite" : "protect", terms, indicative };
+  });
+  const upsideT = upsideTerms({ notional: 10_000_000n, days: 30, strikePct: 5, capPct: 30, spotCents: 95_000_00, now });
+  deals.push({ ...base, product: "upside", terms: upsideT, indicative: indicativePremium(upsideT, 95_000_00, ctx.points!, now)!.premium });
+
+  for (const d of deals) {
+    const html = dealView(d);
+    assert.ok(html.indexOf("What you take on") < html.indexOf('data-act="agree"'), `${d.product}: the risk comes before the box`);
+    assert.ok(html.includes("If Bitcoin’s price ends"));
+    assert.ok(html.includes("disabled>Get a firm price"), "nothing is asked until the box is ticked");
+    assert.equal(html.includes('data-act="ask"'), false);
+    assert.ok(dealView({ ...d, agreed: true }).includes('data-act="ask"'));
+    assert.ok(dealView({ ...d, connected: false }).includes('data-act="connect"'));
+    assert.ok(dealView({ ...d, canQuote: false }).includes("Firm prices unavailable"));
+    const firm = dealView({ ...d, agreed: true, firm: { desk: "Sovereign", premium: d.indicative!, sendSats: 10_000_000n, until: now + 52, keyMismatch: false } });
+    assert.ok(firm.includes('data-act="place"') && firm.includes(`data-until="${now + 52}"`));
+    assert.ok(firm.includes("the same as the estimate you saw"));
+    assert.equal(firm.includes('data-act="agree"'), false);
+    for (const banned of ["Arkade", "Switzerland", "Discount Certificate", "bitcoin", "\u2014"]) assert.equal((html + firm).includes(banned), false, banned);
+  }
+  assert.ok(dealView(deals[0]!).includes('href="#/earn/capped/terms"'));
+  assert.ok(dealView(deals[0]!).includes("APY"));
+  assert.ok(dealView(deals[2]!).includes("is the most you can lose"));
+  const worse = dealView({ ...deals[0]!, agreed: true, firm: { desk: "Sovereign", premium: (deals[0]!.indicative! * 7n) / 10n, sendSats: 10_000_000n, until: now + 30, keyMismatch: true } });
+  assert.ok(worse.includes("30% below the estimate") && worse.includes("signing key"));
 });
