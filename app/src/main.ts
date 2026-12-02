@@ -169,9 +169,7 @@ function openCount(): number {
 
 function shell(r: Route, content: string): string {
   const count = openCount();
-  const net = ACTIVE_PROFILE.isMainnet ? "" : `<span aria-hidden="true">·</span><span>${ACTIVE_PROFILE.label}: coins have no value</span>`;
   return `
-<p class="strip" role="note"><span>Swiss professional clients only</span><span aria-hidden="true">·</span><span>Prices from the desk</span>${net}</p>
 <div class="bar"><header class="top">
   <a class="brand" href="#/">${LOGO}<span class="b1">Sovereign</span><span class="b2">Bitcoin</span></a>
   <nav class="nav" aria-label="Main">

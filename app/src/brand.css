@@ -68,7 +68,6 @@ a:hover { color: var(--term); }
 ::selection { background: var(--term2); }
 
 /* shell */
-.strip { margin: 0; min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; padding: 4px 16px; background: var(--ink); color: var(--bg); font: 500 11.5px/1.4 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 /* The glass sits on a pseudo-element: a backdrop-filter on .bar itself would make
    it the containing block of anything fixed inside it, like the phone tab bar. */
 .bar { position: sticky; top: 0; z-index: 30; border-bottom: 1px solid var(--rule); }
@@ -376,7 +375,6 @@ a:hover { color: var(--term); }
 /* phones */
 @media (max-width: 700px) {
   :root { --gutter: 16px; --barh: 56px; }
-  .strip { font-size: 10px; letter-spacing: .05em; }
   .top { min-height: 56px; gap: 8px 12px; }
   .brand { font-size: 16px; }
   .theme, .wallet, .connect { height: 34px; }
@@ -425,7 +423,7 @@ body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-ins
 /* How it works: two screens, scrolled one to the next. Each fills the view and
    centres its content; desktop snaps between them, phones just scroll. */
 .how-sec { display: flex; flex-direction: column; justify-content: center; max-width: 1120px; margin: 0 auto; scroll-margin-top: var(--barh); }
-.how-one { min-height: calc(100dvh - var(--barh) - 28px - clamp(14px, 2.6vh, 28px)); }
+.how-one { min-height: calc(100dvh - var(--barh) - clamp(14px, 2.6vh, 28px)); }
 .how-two { min-height: calc(100dvh - var(--barh)); border-top: 1px solid var(--rule); padding-top: clamp(24px, 4vh, 48px); padding-bottom: clamp(16px, 3vh, 32px); }
 html:has(.how-sec) { scroll-snap-type: y proximity; }
 .how-sec { scroll-snap-align: start; }
