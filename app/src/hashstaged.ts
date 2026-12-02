@@ -310,10 +310,5 @@ export function hpDealView(mode: HashpriceMode, d: HpDeal): string {
       <div class="st-wide">${takeOn}</div>
     </aside>
   </div>
-  <section class="st-more" aria-label="What it pays at each hashprice">
-    <h2 class="st-more-h">What it pays at each hashprice</h2>
-    <div class="chart" data-chart="hashprice" data-mode="${mode}"></div>
-    <p class="legend mono">${mode === "protect" ? `<span><i class="l-unprot"></i>Mining alone</span><span><i class="l-prot"></i>With the contract</span>` : `<span><i class="l-prot"></i>Your result, after the cost</span><span><i class="l-unprot"></i>Not trading</span>`}</p>
-  </section>
 </div>`;
 }

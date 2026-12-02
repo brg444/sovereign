@@ -759,9 +759,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-terms .st-take { font-size: 15px; line-height: 1.55; }
 .st-narrow { display: none; }
 .st-deal .st-change { margin-top: clamp(0px, 1vh, 8px); }
-.st-more { margin-top: clamp(40px, 8vh, 80px); padding-top: clamp(24px, 4vh, 40px); border-top: 1px solid var(--rule); }
-.st-more-h { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
-.st-more .chart { max-width: 1000px; }
 
 /* your deal */
 .st-change { display: inline-flex; align-items: center; gap: 6px; min-height: clamp(28px, 4.9vh, 44px); color: var(--ink); font-size: 14.5px; font-weight: 500; }
@@ -843,7 +840,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   body.st-focus .bar { display: none; }
   body.st-focus .page { padding-top: 0; }
   body.st-focus .st { min-height: 100dvh; }
-  .st-head, .st-done, .st-lab, .st-side, .st-change, .st-more { display: none; }
+  .st-head, .st-done, .st-lab, .st-side, .st-change { display: none; }
   .st-top { display: flex; align-items: center; height: 52px; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter) 0 4px; border-bottom: 1px solid var(--rule); }
   .st-top b { min-width: 0; overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
   .st-top .mono { margin-left: auto; padding-left: 12px; color: var(--muted); font-size: 13px; white-space: nowrap; }

@@ -680,15 +680,6 @@ function termRows(d: Deal, premium: bigint | null): string {
   ].join("");
 }
 
-function dealChart(d: Deal): string {
-  const legend = d.product === "earn" ? "Capped upside" : d.product === "underwrite" ? "Downside risk" : d.product === "protect" ? "With protection" : "Your result, after the cost";
-  if (d.product === "upside") {
-    return `<div class="chart" data-chart="upside"></div>
-<p class="legend mono"><span><i class="l-prot"></i>${legend}</span><span><i class="l-unprot"></i>Not trading</span></p>`;
-  }
-  return chartHtml(d.product, legend);
-}
-
 function firmHtml(d: Deal, firm: NonNullable<Deal["firm"]>): string {
   const t = d.terms;
   const sells = writes(d.product);
@@ -784,9 +775,5 @@ export function dealView(d: Deal): string {
       ${d.firm ? "" : `<div class="st-wide">${takeOn}</div>`}
     </aside>
   </div>
-  <section class="st-more" aria-label="What it pays at each price">
-    <h2 class="st-more-h">What it pays at each price on ${dayLocal(d.terms.expiry)}</h2>
-    ${dealChart(d)}
-  </section>
 </div>`;
 }

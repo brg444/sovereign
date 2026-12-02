@@ -2052,7 +2052,6 @@ function fitStaged(): void {
   main?.classList.remove(...STAGED_FIT);
   drawChartsOnce();
   if (!main || !matchMedia("(min-width: 1101px)").matches) return;
-  // Only the first screen has to fit: the deal page's chart is a second section below it.
   const first = main.querySelector<HTMLElement>(".st-cols, .st-start");
   if (!first) return;
   const fits = () => first.getBoundingClientRect().bottom + window.scrollY + 16 <= window.innerHeight;
