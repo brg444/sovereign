@@ -1,0 +1,78 @@
+pragma arkade ^0.1.0;
+
+// Bilateral RFQ fill intent supporting both option directions:
+//   side 0 (Earn / Covered Call writer): user locks collateral, solver pays upfront premium to user
+//   side 1 (Protect / option buyer):     user locks premium, solver locks full collateral in vault
+contract OptionIntent(
+  pubkey userPk,
+  ScriptPubKey userScript,
+  ScriptPubKey solverScript,
+  ScriptPubKey optionScript,
+  int side,
+  int collateral,
+  int premium,
+  int deadline,
+  int exit
+) {
+  const int DUST = 330;
+
+  @allow(unsigned-spend-path, "permissionless fill constrained to committed outputs before deadline")
+  function finalize() {
+    require(this.activeInputIndex == 0, "intent is input 0");
+    require(side == 0 || side == 1, "side");
+    require(collateral > DUST, "collateral");
+    require(premium > DUST, "premium");
+    require(!checkTime(deadline), "expired");
+    int locked = tx.input.current.value;
+    let out0 = tx.outputs[0].script;
+    let out1 = tx.outputs[1].script;
+    if (side == 0) {
+      require(locked >= collateral, "short collateral");
+      int change = locked - collateral;
+      require(tx.outputs[0].value >= premium + change, "premium");
+      require(out0 == userScript, "user");
+      require(tx.outputs[1].value >= collateral, "option size");
+      require(out1 == optionScript, "option");
+    }
+    if (side == 1) {
+      require(locked >= premium, "short premium");
+      require(tx.outputs[0].value >= premium, "premium");
+      require(out0 == solverScript, "solver");
+      require(tx.outputs[1].value >= collateral, "option size");
+      require(out1 == optionScript, "option");
+      int change = locked - premium;
+      if (change > DUST) {
+        require(tx.outputs[2].value >= change, "change");
+        require(tx.outputs[2].script == userScript, "change");
+      }
+    }
+  }
+
+  private function refundToUser() {
+    require(tx.numInputs == 1, "one input");
+    require(checkTime(deadline), "open");
+    require(tx.outputs[0].value >= tx.input.current.value, "refund");
+    require(tx.outputs[0].script == userScript, "user");
+  }
+
+  @allow(unsigned-spend-path, "permissionless wall-clock refund after deadline pays userScript")
+  function cancel() {
+    refundToUser();
+  }
+
+  // Duplicate Arkade body paired with a CLTV tapleaf so executord can auto-refund without tripping failure limits.
+  @allow(unsigned-spend-path, "permissionless CLTV refund for executord after deadline pays userScript")
+  function cancelAuto() {
+    refundToUser();
+  }
+
+  function cancelCltv(signature opSig) tapscript {
+    require(after(deadline));
+    require(checkSig(opSig, tweak(operator, cancelAuto)));
+  }
+
+  function unilateral(signature userSig) tapscript {
+    require(older(exit));
+    require(checkSig(userSig, userPk));
+  }
+}

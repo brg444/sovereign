@@ -1,0 +1,140 @@
+pragma arkade ^0.1.0;
+
+import "./dia_csfs.ark";
+import "./payoffs.ark";
+
+// Shell B: Standardized TokenizedPool (2-token benchmark series rail).
+// Supports standalone Bitcoin Discount Certificate / Covered Call pools (kind 0),
+// Inverse Limited Put pools (kind 1), and Bounded Put/Call Spread pools (kind 2/3)
+// using the exact same DiaCsfs and Payoffs libraries as OptionVault.
+//
+// Each 1 unit of collateral mints 1 longId (option holder) + 1 shortId (option writer / Discount Certificate).
+// Settle locks the dual-CSFS verified settlement price into STATE_PACKET; holders redeem any mix of legs.
+contract TokenizedPool(
+  int kind,
+  int strike,
+  int limit,
+  int collateral,
+  int expiry,
+  pubkey oraclePk,
+  pubkey pulseKey,
+  AssetId ctrlId,
+  AssetId longId,
+  AssetId shortId
+) {
+  const int DUST = 330;
+  const int STATE_PACKET = 32;
+  const int UNITS_MAX = 1000000;
+
+  private function keepPool(int nextValue) {
+    require(this.activeInputIndex == 0, "pool input 0");
+    let poolScript = tx.input.current.script;
+    require(tx.outputs[0].script == poolScript, "pool script");
+    require(tx.outputs[0].value == nextValue, "pool value");
+    require(tx.inputs[0].assets.lookup(ctrlId) == 1, "ctrl in");
+    require(tx.outputs[0].assets.lookup(ctrlId) == 1, "ctrl out");
+    require(tx.outputs[0].assets.length == 1, "ctrl only");
+    require(tx.assetGroups.lookup(ctrlId).delta == 0, "ctrl delta");
+  }
+
+  @allow(unsigned-spend-path, "anyone posting q * collateral can mint q long and short units; operator cosigns")
+  function issue(int q) {
+    Payoffs.validateParams(kind, strike, limit, collateral);
+    require(q > 0 && q <= UNITS_MAX, "quantity");
+    require(tx.numInputs >= 2, "inputs");
+    require(!tx.inputs[0].packet.has(STATE_PACKET), "settled in");
+    require(!tx.packet.has(STATE_PACKET), "settled out");
+    keepPool(tx.inputs[0].value + q * collateral);
+    require(tx.assetGroups.lookup(longId).delta == q, "long delta");
+    require(tx.assetGroups.lookup(shortId).delta == q, "short delta");
+  }
+
+  @allow(unsigned-spend-path, "anyone returning q long and q short units withdraws q * collateral; operator cosigns")
+  function burn(int q) {
+    Payoffs.validateParams(kind, strike, limit, collateral);
+    require(q > 0 && q <= UNITS_MAX, "quantity");
+    require(tx.numInputs >= 2, "inputs");
+    require(!tx.inputs[0].packet.has(STATE_PACKET), "settled in");
+    require(!tx.packet.has(STATE_PACKET), "settled out");
+    int poolIn = tx.inputs[0].value;
+    int returned = q * collateral;
+    require(poolIn >= DUST + returned, "pot short");
+    keepPool(poolIn - returned);
+    let longGroup = tx.assetGroups.lookup(longId);
+    require(longGroup.sumInputs == longGroup.sumOutputs + q, "burn long");
+    let shortGroup = tx.assetGroups.lookup(shortId);
+    require(shortGroup.sumInputs == shortGroup.sumOutputs + q, "burn short");
+  }
+
+  @allow(unsigned-spend-path, "authorized by pinned DIA EIP-712 signature and oraclePk canonical fixing signature")
+  function settle(int price, int time, int nonce, int intentExpiry, signature sig, signature oracleSig) {
+    Payoffs.validateParams(kind, strike, limit, collateral);
+    require(tx.numInputs == 1, "one input");
+    require(tx.assetGroups.length == 1, "one group");
+    require(!tx.inputs[0].packet.has(STATE_PACKET), "already settled");
+    int st = DiaCsfs.verifyFixing(expiry, oraclePk, price, time, nonce, intentExpiry, sig, oracleSig);
+    bytes encoded = int2bytes(st, 8);
+    require(tx.packet(STATE_PACKET) == encoded, "state packet");
+    keepPool(tx.inputs[0].value);
+  }
+
+  @allow(unsigned-spend-path, "holders burn settled long/short tokens for exact Payoffs payouts; operator cosigns")
+  @allow(repeated-inspection, "unredeemed legs are checked for zero supply delta")
+  function redeem(int qLong, int qShort) {
+    require(qLong >= 0 && qLong <= UNITS_MAX, "long qty");
+    require(qShort >= 0 && qShort <= UNITS_MAX, "short qty");
+    require(qLong + qShort > 0, "empty redeem");
+    require(tx.numInputs >= 2, "inputs");
+    bytes state = tx.inputs[0].packet(STATE_PACKET);
+    require(size(state) == 8, "state size");
+    require(tx.packet(STATE_PACKET) == state, "keep state");
+    int st = bytes2int(state);
+
+    int longPay = Payoffs.holderPayoff(kind, st, strike, limit, collateral);
+    int shortPay = collateral - longPay;
+    int payout = qLong * longPay + qShort * shortPay;
+
+    int poolIn = tx.inputs[0].value;
+    require(poolIn >= DUST + payout, "pot short");
+    keepPool(poolIn - payout);
+
+    if (qLong > 0) {
+      let longGroup = tx.assetGroups.lookup(longId);
+      require(longGroup.sumInputs == longGroup.sumOutputs + qLong, "burn long");
+    } else {
+      if (tx.assetGroups.has(longId)) {
+        require(tx.assetGroups.lookup(longId).delta == 0, "long delta");
+      }
+    }
+    if (qShort > 0) {
+      let shortGroup = tx.assetGroups.lookup(shortId);
+      require(shortGroup.sumInputs == shortGroup.sumOutputs + qShort, "burn short");
+    } else {
+      if (tx.assetGroups.has(shortId)) {
+        require(tx.assetGroups.lookup(shortId).delta == 0, "short delta");
+      }
+    }
+  }
+
+  @allow(unsigned-spend-path, "permissionless batch reboard/renewal preserving pool script, value, ctrlId, and settled state")
+  function reboard() {
+    require(tx.version == 2, "intent only");
+    bytes intentType = tx.intent.field(bytes("type"));
+    require(intentType == bytes("register") || intentType == bytes("delete"), "intent type");
+    if (intentType == bytes("register")) {
+      require(tx.intent.field(bytes("onchain_output_indexes")) == bytes("[]"), "onchain output");
+    }
+    require(this.activeInputIndex >= 1, "intent input");
+    int outIdx = this.activeInputIndex - 1;
+    require(this.tunnel(outIdx), "same pool");
+    require(tx.outputs[outIdx].assets.lookup(ctrlId) == 1, "ctrl out");
+    if (tx.inputs[this.activeInputIndex].packet.has(STATE_PACKET)) {
+      require(tx.packet(STATE_PACKET) == tx.inputs[this.activeInputIndex].packet(STATE_PACKET), "keep state");
+    }
+  }
+
+  function exit(signature pulseSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(pulseSig, pulseKey));
+  }
+}
