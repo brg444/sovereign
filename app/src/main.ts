@@ -282,8 +282,8 @@ function shortDate(unix: number): string {
 }
 
 const HELP: Record<string, { text: string; anchor: string; link: string }> = {
-  earn: { text: "Cap gains is a covered call, sold in Switzerland as a Bitcoin Discount Certificate. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Cap gains works" },
-  underwrite: { text: "Carry a fall is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for carrying a fall below the strike. At or above the strike all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Carry a fall works" },
+  earn: { text: "Capped upside is a covered call, known in Switzerland as a Bitcoin Discount Certificate. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Capped upside works" },
+  underwrite: { text: "Downside risk is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Downside risk works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
   positions: { text: "Each position is a contract on Arkade, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
@@ -291,10 +291,10 @@ const HELP: Record<string, { text: string; anchor: string; link: string }> = {
 
 function earnModeRow(mode: EarnMode): string {
   return sheetRow(
-    "Way to earn",
-    `<nav class="seg mode-seg" aria-label="Way to earn">
-      <a href="#/"${mode === "cap" ? ' aria-current="page"' : ""}><b>Cap gains</b><span>All your Bitcoin comes back in a fall; gains above the cap go to the desk.</span></a>
-      <a href="#/underwrite"${mode === "carry" ? ' aria-current="page"' : ""}><b>Carry a fall</b><span>The rise is yours; below the strike you lose Bitcoin, all of it at the limit.</span></a>
+    "Your trade-off",
+    `<nav class="seg mode-seg" aria-label="Your trade-off">
+      <a href="#/"${mode === "cap" ? ' aria-current="page"' : ""}><b>Capped upside</b><span>You keep every Bitcoin in a fall. Gains stop at your cap.</span></a>
+      <a href="#/underwrite"${mode === "carry" ? ' aria-current="page"' : ""}><b>Downside risk</b><span>Every gain is yours. Below your price you lose Bitcoin, up to all of it.</span></a>
     </nav>`,
     "first mode-row",
   );
@@ -344,7 +344,7 @@ function earnView(): string {
 <div class="pagehead home-head">
   <div>
     <h1 class="h1">Be paid today on Bitcoin you hold${helpButton("earn")}</h1>
-    <p class="lede">A Bitcoin Discount Certificate: lock Bitcoin until a date, receive the premium now, and give up the rise above a cap. Terms in green are enforced by the contract.</p>
+    <p class="lede">Lock Bitcoin until a date and be paid now. In return, your gains stop at the cap you choose. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
 </div>
@@ -366,7 +366,7 @@ function earnView(): string {
     <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · about ${pct(rate.year, 1)} a year` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">At or below <b class="mono">${cap}</b>, all <b class="mono">${btcShort(e.amount)}</b> comes back too.</p>
     <div class="chart" data-chart="earn"></div>
-    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>With the certificate</span></p>
+    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Capped upside</span></p>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -463,15 +463,15 @@ function underwriteView(): string {
   const limitLabel = (v: number) => (v >= 50 ? "Half" : `−${v}%`);
   const stopsNote = t
     ? t.kind === 1
-      ? "Half the strike. Down to it, you lose dollars twice as fast as holding."
-      : "The limit. Down to it, you lose Bitcoin in a straight line."
+      ? "Half the price where losses start. Down to it, you lose dollars twice as fast as holding."
+      : "Down to it, you lose Bitcoin in a straight line; here none is left."
     : "";
   const outcomes = t
     ? ([
         [spot, "Today’s price"],
-        [t.strike, "The strike"],
+        [t.strike, "Losses start"],
         [(t.strike + t.floor) / 2, "Midway"],
-        [t.floor, t.kind === 1 ? "Half the strike" : "The limit"],
+        [t.floor, "Loses everything"],
       ] as Array<[number, string]>)
     : [];
   const scenarios = scenarioCard(
@@ -484,8 +484,8 @@ function underwriteView(): string {
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Be paid today to carry a fall in Bitcoin${helpButton("underwrite")}</h1>
-    <p class="lede">Lock Bitcoin until a date and be paid now. Below your strike the desk takes Bitcoin from the contract as the price falls, all of it at your limit. Terms in green are enforced by the contract.</p>
+    <h1 class="h1">Be paid today on Bitcoin you hold${helpButton("underwrite")}</h1>
+    <p class="lede">Lock Bitcoin until a date and be paid now. In return, below the price you choose you lose Bitcoin as the price falls, up to all you lock. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
 </div>
@@ -493,10 +493,10 @@ function underwriteView(): string {
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
     ${earnModeRow("carry")}
-    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below the strike. Held by the contract, never by the desk.</p>`)}
+    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below your price. Held by the contract, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
-    ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. At or above it, all your Bitcoin comes back.</p>`)}
-    ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
+    ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Where losses start, below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">At or above this price, all your Bitcoin comes back.</p>`)}
+    ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Where everything is lost")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
     ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">Yours whatever the price does next.</p>`, "dup")}
     ${sheetRow("Settled", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. Nothing beyond what you lock can be taken: no margin calls</p>`)}
     ${scenarios}
@@ -508,12 +508,12 @@ function underwriteView(): string {
     <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · about ${pct(rate.year, 1)} a year` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">${t ? `At or above <b class="mono">${price(t.strike)}</b>, all <b class="mono">${btcShort(t.collateral)}</b> comes back too.` : "&nbsp;"}</p>
     <div class="chart" data-chart="underwrite"></div>
-    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Carry a fall</span></p>
+    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Downside risk</span></p>
     ${buttons.desk}
     ${buttons.note}
   </aside>
 </div>
-${phoneBar(`Paid to you today: <b class="mono">${premiumText(premium)}</b> · strike ${t ? price(t.strike) : "—"}`, buttons)}`;
+${phoneBar(`Paid to you today: <b class="mono">${premiumText(premium)}</b> · risk below ${t ? price(t.strike) : "—"}`, buttons)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -586,7 +586,7 @@ ${phoneBar(`You pay today: <b class="mono">${premiumText(premium)}</b>, the most
 function sentence(p: Position): string {
   const t = termsOf(p);
   if (p.side === 0 && p.kind !== 0) {
-    return `You locked <span class="term">${btc(t.collateral)}</span> to carry a fall below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>, and were paid <span class="term">${btc(BigInt(p.premium))}</span>.`;
+    return `You locked <span class="term">${btc(t.collateral)}</span> and took on the fall below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>, and were paid <span class="term">${btc(BigInt(p.premium))}</span>.`;
   }
   if (p.kind === 3) {
     return `You took part in a rise on <span class="term">${btc(t.notional)}</span> from <span class="term">${price(t.strike)}</span> up to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
@@ -714,7 +714,7 @@ function positionSheet(p: Position): string {
       <h3 class="h3">${p.kind === 3 ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
       <p class="sub">${p.side === 0 ? "What comes back and the premium, against simply holding." : p.kind === 3 ? "The payout less the cost, against not trading." : "Your Bitcoin and the payout, after the cost, against simply holding."} One fixing decides it.</p>
       <div class="chart" data-chart="sheet" data-id="${p.rfqId}"></div>
-      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "With the certificate" : "Carry a fall") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
+      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "Capped upside" : "Downside risk") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
     </section>
   </div>
 </section>`;
@@ -740,10 +740,10 @@ function howView(): string {
 </section>
 <section class="how-sec how-two how-products" id="how-products" aria-labelledby="how-products-title">
   <h2 id="how-products-title" class="how-title">Earn or protect your Bitcoin</h2>
-  <p class="how-lede">With Earn you lock Bitcoin and the desk pays you today, either by capping gains or by carrying a fall. With Protect you pay the desk once today and it locks what it could owe you.</p>
+  <p class="how-lede">With Earn you lock Bitcoin and the desk pays you today, either by capping your upside or by taking on downside risk. With Protect you pay the desk once today and it locks what it could owe you.</p>
   <div class="how-roles">
-    <section class="card" id="how-earn"><h2>Earn: Cap gains</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
-    <section class="card" id="how-underwrite"><h2>Earn: Carry a fall</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and receive a higher premium than capping gains pays. At or above the strike all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit you choose, and never more than you locked.</p></section>
+    <section class="card" id="how-earn"><h2>Earn: Capped upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
+    <section class="card" id="how-underwrite"><h2>Earn: Downside risk</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose, and never more than you locked.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
   </div>
   <button type="button" class="how-next" data-act="how-next" data-v="how-settles">How it settles<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
@@ -779,7 +779,7 @@ function reviewHtml(r: Review): string {
   const pay = premium ?? 0n;
   const firm = q !== null && q.validUntil > now() && q.deadline > now();
   const said = uw
-    ? `Lock <span class="term">${btc(t.collateral)}</span> until <span class="term">${day(t.expiry)}</span> to carry a fall below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, and be paid today.`
+    ? `Lock <span class="term">${btc(t.collateral)}</span> until <span class="term">${day(t.expiry)}</span>, take on the fall below <span class="term">${price(t.strike)}</span> down to <span class="term">${price(t.floor)}</span>, and be paid today.`
     : up
     ? `Take part in a rise on <span class="term">${btc(t.notional)}</span> from <span class="term">${price(t.strike)}</span> up to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`
     : earn

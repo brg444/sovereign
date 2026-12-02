@@ -109,9 +109,9 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
     parts.push(`<text class="${label.cls}" x="${at}" y="${baseY + 18}" text-anchor="middle">${label.text}</text>`);
   }
   const what = terms.kind === 0
-    ? "Dollar value on the date, holding only and with the certificate"
+    ? "Dollar value on the date, holding only and with capped upside"
     : terms.side === 0
-    ? "Dollar value on the date, holding only and carrying a fall"
+    ? "Dollar value on the date, holding only and with downside risk"
     : terms.kind === 3
       ? "Your result in dollars on the date, after the cost"
       : "Dollar value on the date, holding only and with protection";
