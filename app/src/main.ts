@@ -22,6 +22,16 @@ import {
 } from "./fund.ts";
 import { requestQuotes, watchMyPositions, type FirmQuote } from "./rfq.ts";
 import {
+  navHtml,
+  parseRoute,
+  pill,
+  positionsListHtml,
+  termsOf,
+  type EarnMode,
+  type Product,
+  type Route,
+} from "./routes.ts";
+import {
   LAPSE_WATCH_S,
   RANK,
   TERMINAL,
@@ -70,10 +80,6 @@ import {
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-
-type Product = "earn" | "underwrite" | "protect" | "upside";
-type RouteName = Product | "positions" | "how";
-type Route = { name: RouteName; id?: string };
 
 type Review = {
   product: Product;
@@ -131,30 +137,9 @@ function find(id: string): Position | undefined {
 const LOGO = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" fill="#0d5c4f"/><rect y="8.5" width="24" height="7" fill="#e2f0ec" opacity=".28"/><rect y="7.75" width="24" height="1.5" fill="#e2f0ec"/><rect y="14.75" width="24" height="1.5" fill="#e2f0ec"/></svg>`;
 const THEME_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>`;
 const BACK = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
-const NAV_ICON: Record<string, string> = {
-  "#/": `<path d="M4 17l5-5 3.5 3L20 7"/><path d="M4 7h7"/>`,
-  "#/underwrite": `<path d="M4 6l6 6 3-3 7 8"/><path d="M14 17h6v-6"/><path d="M4 20h16" stroke-dasharray="2 2.5"/>`,
-  "#/protect": `<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/>`,
-  "#/upside": `<path d="M4 18l6-6 3 3 7-8"/><path d="M14 7h6v6"/><path d="M4 4h16" stroke-dasharray="2 2.5"/>`,
-  "#/positions": `<path d="M4 6h16M4 12h16M4 18h10"/>`,
-  "#/how": `<rect x="4" y="4" width="16" height="16"/><path d="M12 11v6M12 7.5v.5"/>`,
-};
 
 function route(): Route {
-  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  const head = parts[0] ?? "";
-  if (head === "protect") return { name: "protect" };
-  if (head === "underwrite") return { name: "underwrite" };
-  if (head === "upside") return { name: "upside" };
-  if (head === "positions") return { name: "positions", id: parts[1] };
-  if (head === "how") return { name: "how", id: parts[1] };
-  return { name: "earn" };
-}
-
-function navLink(href: string, label: string, on: boolean, extra = "", short = ""): string {
-  const icon = `<svg class="ti" viewBox="0 0 24 24" aria-hidden="true">${NAV_ICON[href] ?? ""}</svg>`;
-  const text = short ? `<span class="tl">${label}</span><span class="ts">${short}</span>` : label;
-  return `<a href="${href}"${on ? ' aria-current="page"' : ""}${short ? ` aria-label="${label}"` : ""}>${icon}<span>${text}</span>${extra}</a>`;
+  return parseRoute(location.hash);
 }
 
 function walletHtml(): string {
@@ -172,14 +157,7 @@ function shell(r: Route, content: string): string {
   return `
 <div class="bar"><header class="top">
   <a class="brand" href="#/">${LOGO}<span class="b1">Sovereign</span><span class="b2">Bitcoin</span></a>
-  <nav class="nav" aria-label="Main">
-    ${navLink("#/", "Earn", r.name === "earn")}
-    ${navLink("#/underwrite", "Underwrite", r.name === "underwrite")}
-    ${navLink("#/protect", "Protect", r.name === "protect")}
-    ${navLink("#/upside", "Upside", r.name === "upside")}
-    ${navLink("#/positions", "Positions", r.name === "positions", count ? `<span class="count">${count}</span>` : "")}
-    ${navLink("#/how", "How it works", r.name === "how", "", "Guide")}
-  </nav>
+  ${navHtml(r, count)}
   <button type="button" class="theme" data-act="theme" aria-label="Switch between light and dark">${THEME_ICON}</button>
   ${walletHtml()}
 </header></div>
@@ -304,12 +282,23 @@ function shortDate(unix: number): string {
 }
 
 const HELP: Record<string, { text: string; anchor: string; link: string }> = {
-  earn: { text: "Earn is a covered call, sold in Switzerland as a Bitcoin Discount Certificate. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Earn works" },
-  underwrite: { text: "Underwrite is a put you write, backed by your Bitcoin. The desk pays you today for carrying a fall below the strike: at or above it all your Bitcoin comes back, and below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Underwrite works" },
+  earn: { text: "Cap gains is a covered call, sold in Switzerland as a Bitcoin Discount Certificate. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Cap gains works" },
+  underwrite: { text: "Carry a fall is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for carrying a fall below the strike. At or above the strike all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Carry a fall works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
-  upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-upside", link: "How Upside works" },
+  upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
   positions: { text: "Each position is a contract on Arkade, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
 };
+
+function earnModeRow(mode: EarnMode): string {
+  return sheetRow(
+    "Way to earn",
+    `<nav class="seg mode-seg" aria-label="Way to earn">
+      <a href="#/"${mode === "cap" ? ' aria-current="page"' : ""}><b>Cap gains</b><span>All your Bitcoin comes back in a fall; gains above the cap go to the desk.</span></a>
+      <a href="#/underwrite"${mode === "carry" ? ' aria-current="page"' : ""}><b>Carry a fall</b><span>The rise is yours; below the strike you lose Bitcoin, all of it at the limit.</span></a>
+    </nav>`,
+    "first mode-row",
+  );
+}
 
 /** A small button beside a page title that opens a short explanation and a link into How it works. */
 function helpButton(key: string): string {
@@ -362,7 +351,8 @@ function earnView(): string {
 <div class="split ts-split">
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
-    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`, "first")}
+    ${earnModeRow("cap")}
+    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("earnDays", TENORS, e.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Cap", `<div class="ts-inline">${seg("earnCap", CAPS, e.cap, (v) => `+${v}%`, "Cap above today")}<span class="term">${cap}</span></div><p class="ts-d">Above the cap you receive its dollar value in Bitcoin, not the full ${btcShort(e.amount)}.</p>`)}
     ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">From the desk, in the transaction that opens the contract. Yours whatever the price does next.</p>`, "dup")}
@@ -502,7 +492,8 @@ function underwriteView(): string {
 <div class="split ts-split">
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
-    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below the strike. Held by the contract, never by the desk.</p>`, "first")}
+    ${earnModeRow("carry")}
+    ${sheetRow("Bitcoin locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "Bitcoin locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below the strike. Held by the contract, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. At or above it, all your Bitcoin comes back.</p>`)}
     ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
@@ -517,7 +508,7 @@ function underwriteView(): string {
     <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · about ${pct(rate.year, 1)} a year` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">${t ? `At or above <b class="mono">${price(t.strike)}</b>, all <b class="mono">${btcShort(t.collateral)}</b> comes back too.` : "&nbsp;"}</p>
     <div class="chart" data-chart="underwrite"></div>
-    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Underwriting</span></p>
+    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Carry a fall</span></p>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -592,68 +583,6 @@ ${phoneBar(`You pay today: <b class="mono">${premiumText(premium)}</b>, the most
 // Positions
 // ---------------------------------------------------------------------------
 
-const PILL: Record<Status, [string, string]> = {
-  sending: ["Waiting for your deposit", "line"],
-  deposited: ["Desk filling", "plain"],
-  missed: ["Not filled", "line"],
-  lapsed: ["Price lapsed", "plain"],
-  returned: ["Deposit returned", "plain"],
-  active: ["Active", "on"],
-  fixing: ["Awaiting fixing", "plain"],
-  settled: ["Settled", "plain"],
-  refunded: ["Refunded", "plain"],
-  checking: ["Checking", "plain"],
-};
-
-function pill(s: Status): string {
-  const [label, cls] = PILL[s];
-  return `<span class="pill ${cls} mono">${label}</span>`;
-}
-
-function termsOf(p: Position): OptionTerms {
-  const strike = Number(p.strike);
-  const limit = Number(p.limit);
-  return {
-    side: p.side,
-    kind: p.kind,
-    strike,
-    limit,
-    floor: p.kind === 0 ? 0 : p.kind === 1 ? Math.round(strike / 2) : limit,
-    collateral: BigInt(p.collateral),
-    notional: p.notional ? BigInt(p.notional) : p.side === 0 ? BigInt(p.collateral) : notionalOf(p),
-    expiry: p.expiry,
-  };
-}
-
-/** Bitcoin a bought position is about: its collateral for the limited put, sized back from the limit for the spreads. */
-function notionalOf(p: Position): bigint {
-  if (p.side === 0 || (p.kind !== 2 && p.kind !== 3)) return BigInt(p.collateral);
-  const strike = BigInt(p.strike);
-  const limit = BigInt(p.limit);
-  const width = strike > limit ? strike - limit : limit - strike;
-  const collateral = BigInt(p.collateral);
-  // The page sized collateral as ceil(notional × width / limit), so several notionals
-  // give the same collateral: take the roundest one among them.
-  const sized = (n: bigint) => (n * width + limit - 1n) / limit;
-  let n = (collateral * limit) / width;
-  while (n > 0n && sized(n) > collateral) n -= 1n;
-  let lo = n;
-  while (lo > 0n && sized(lo - 1n) === collateral) lo -= 1n;
-  for (let step = 100_000_000n; step >= 1n; step /= 10n) {
-    const round = ((lo + step - 1n) / step) * step;
-    if (round <= n) return round;
-  }
-  return n;
-}
-
-function title(p: Position): string {
-  const t = termsOf(p);
-  if (p.side === 0 && p.kind === 0) return `Certificate · ${btcShort(t.collateral)} capped at ${price(t.strike)}`;
-  if (p.side === 0) return `Underwriting · ${btcShort(t.collateral)} below ${price(t.strike)}`;
-  if (p.kind === 3) return `Upside · ${btcShort(t.notional)} from ${price(t.strike)} to ${price(t.floor)}`;
-  return `Protection · ${btcShort(t.notional)} below ${price(t.strike)}`;
-}
-
 function sentence(p: Position): string {
   const t = termsOf(p);
   if (p.side === 0 && p.kind !== 0) {
@@ -668,27 +597,7 @@ function sentence(p: Position): string {
 }
 
 function positionsList(): string {
-  const rows = state.positions.filter((p) => p.status !== "checking" && (!state.address || p.userAddress === state.address));
-  const body = rows.length
-    ? rows
-        .map(
-          (p) => `<a class="prow" href="#/positions/${p.rfqId}">
-  <span class="kind" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75">${p.side === 0 ? (p.kind === 0 ? NAV_ICON["#/"] : NAV_ICON["#/underwrite"]) : p.kind === 3 ? NAV_ICON["#/upside"] : NAV_ICON["#/protect"]}</svg></span>
-  <span><b>${title(p)}</b><span class="sub">${dayTime(p.expiry)}</span></span>
-  <span class="pr">${pill(p.status)}<small class="mono">${p.side === 0 ? `Paid ${btcShort(BigInt(p.premium))}` : `Cost ${btcShort(BigInt(p.premium))}`}</small></span>
-</a>`,
-        )
-        .join("")
-    : `<p class="empty">No positions yet. <a href="#/">Earn</a>, <a href="#/underwrite">underwrite</a>, <a href="#/protect">protect</a> or <a href="#/upside">take part in a rise</a> to open one.</p>`;
-  const who = state.address
-    ? `Your positions are held in Arkade contracts, not in this browser. Ones the desk announced for <span class="mono">${esc(shortAddress(state.address))}</span> come back on any device.`
-    : `Your positions are held in Arkade contracts, not in this browser. <button type="button" class="textbtn" data-act="connect">Connect your wallet</button> to bring back ones opened elsewhere.`;
-  return `
-<p class="lede">${who}</p>
-<section class="card pad list" aria-labelledby="ptitle">
-  <h2 id="ptitle" class="h2">Your positions${helpButton("positions")}</h2>
-  ${body}
-</section>`;
+  return positionsListHtml(state.positions, state.address, helpButton("positions"));
 }
 
 function stepsHtml(labels: string[], reached: number, fixedIndex = -1): string {
@@ -805,7 +714,7 @@ function positionSheet(p: Position): string {
       <h3 class="h3">${p.kind === 3 ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
       <p class="sub">${p.side === 0 ? "What comes back and the premium, against simply holding." : p.kind === 3 ? "The payout less the cost, against not trading." : "Your Bitcoin and the payout, after the cost, against simply holding."} One fixing decides it.</p>
       <div class="chart" data-chart="sheet" data-id="${p.rfqId}"></div>
-      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "With the certificate" : "Underwriting") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
+      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "With the certificate" : "Carry a fall") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
     </section>
   </div>
 </section>`;
@@ -827,16 +736,15 @@ function howView(): string {
     <div><p>Margin calls</p><p class="mono">None</p></div>
   </div>
   <p class="how-note">The desk’s price includes a spread of ${DESK_SPREAD_BPS / 100}% of the option’s fair value. Nobody can owe more than is locked, so there are no margin calls and no liquidations.</p>
-  <button type="button" class="how-next" data-act="how-next" data-v="how-products">The four contracts<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
+  <button type="button" class="how-next" data-act="how-next" data-v="how-products">The contracts<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
 <section class="how-sec how-two how-products" id="how-products" aria-labelledby="how-products-title">
-  <h2 id="how-products-title" class="how-title">Four contracts, two directions</h2>
-  <p class="how-lede">With Earn and Underwrite you lock Bitcoin and the desk pays you today. With Protect and Upside you pay the desk today and it locks what it could owe you.</p>
+  <h2 id="how-products-title" class="how-title">Earn or protect your Bitcoin</h2>
+  <p class="how-lede">With Earn you lock Bitcoin and the desk pays you today, either by capping gains or by carrying a fall. With Protect you pay the desk once today and it locks what it could owe you.</p>
   <div class="how-roles">
-    <section class="card" id="how-earn"><h2>Earn</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
-    <section class="card" id="how-underwrite"><h2>Underwrite</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid more than Earn pays. Below your strike the desk takes Bitcoin from the contract as the price falls, all of it at the limit you choose, and never more than you locked.</p></section>
+    <section class="card" id="how-earn"><h2>Earn: Cap gains</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin. Known in Switzerland as a Bitcoin Discount Certificate.</p></section>
+    <section class="card" id="how-underwrite"><h2>Earn: Carry a fall</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and receive a higher premium than capping gains pays. At or above the strike all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit you choose, and never more than you locked.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
-    <section class="card" id="how-upside"><h2>Upside</h2><p>For clients who want part of a rise without buying Bitcoin now. Pay once today. If the price settles above your strike, the contract pays you in Bitcoin, up to the cap you chose. The most you can lose is what you paid.</p></section>
   </div>
   <button type="button" class="how-next" data-act="how-next" data-v="how-settles">How it settles<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
@@ -844,15 +752,15 @@ function howView(): string {
   <h2 id="how-settle-title" class="how-title">How it settles</h2>
   <ol class="how-steps">
     <li><div class="pic" aria-hidden="true"><span class="tag">You</span><span class="arr">⇄</span><span class="tag">Desk</span></div><strong>The desk quotes, the page checks</strong><p>Your terms go to the desk as an encrypted request. Before showing a price, this page rebuilds both contracts from its own copy of the terms and drops any quote whose addresses, oracle or keys differ.</p></li>
-    <li><div class="pic" aria-hidden="true"><span class="tag">Your deposit</span><span class="arr">+</span><span class="tag">Desk</span><span class="arr">→</span><span class="tag k">Vault</span></div><strong>One transaction opens it</strong><p>You send to a deposit contract that stays yours. The desk fills it in one transaction: for Earn and Underwrite it pays your premium and your Bitcoin enters the vault; for Protect and Upside it takes your premium and locks the most you can receive.</p></li>
+    <li><div class="pic" aria-hidden="true"><span class="tag">Your deposit</span><span class="arr">+</span><span class="tag">Desk</span><span class="arr">→</span><span class="tag k">Vault</span></div><strong>One transaction opens it</strong><p>You send to a deposit contract that stays yours. The desk fills it in one transaction: for Earn it pays your premium and your Bitcoin enters the vault; for Protect it takes your premium and locks the most you can receive.</p></li>
     <li><div class="pic" aria-hidden="true"><span class="tag f">Oracle fixing</span><span class="arr">→</span><span class="outs"><span class="tag">You</span><span class="tag">Desk</span></span></div><strong>The fixing settles it</strong><p>At 08:00 UTC on the date, DIA’s signed BTC/USD price, countersigned by the oracle, goes into the vault. The vault checks both signatures and pays each side by the formula it was opened with. Anyone can submit it.</p></li>
   </ol>
   <div class="how-facts">
     <section><h3>If the desk doesn’t fill in time</h3><p>A firm price holds for 60 seconds. If the desk has not filled your deposit by then, it is still yours: take it back from Positions, or let Arkade’s executor return it automatically.</p></section>
-    <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn and Underwrite return your Bitcoin less the premium you already received, and Protect and Upside return your premium.</p></section>
+    <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn returns your Bitcoin less the premium you already received, and Protect returns your premium.</p></section>
     <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
   </div>
-  <p class="how-note">Offered only to professional clients within Sovereign’s Swiss perimeter. Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
+  <p class="how-note">Arkade provides the settlement infrastructure only and never acts as issuer, counterparty or custodian.</p>
 </section>`;
 }
 
@@ -1518,8 +1426,7 @@ function drawChartsOnce(): void {
 function render(): void {
   const r = route();
   let content = "";
-  if (r.name === "earn") content = earnView();
-  else if (r.name === "underwrite") content = underwriteView();
+  if (r.name === "earn") content = r.mode === "carry" ? underwriteView() : earnView();
   else if (r.name === "protect") content = protectView();
   else if (r.name === "upside") content = upsideView();
   else if (r.name === "how") content = howView();

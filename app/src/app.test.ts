@@ -15,7 +15,8 @@ import { optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
 import { clock } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
-import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget } from "./store.ts";
+import { NAV_ICON, navHtml, navItems, parseRoute, positionsListHtml } from "./routes.ts";
+import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
 import { clientAt, clientBitcoinAt, earnTerms, expiryFor, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
 
@@ -497,4 +498,83 @@ test("appConfig rejects empty desk pubkeys and missing or reused mainnet backup 
   );
   const ok = appConfig({ NETWORK: "bitcoin", SOVEREIGN_DESKS: `Sovereign:${k1}`, SOVEREIGN_ORACLE_PUBKEY: k2, SOVEREIGN_BACKUP_PUBKEY: k3 });
   assert.deepEqual(ok.desks, [{ name: "Sovereign", pubkey: k1 }]);
+});
+
+test("route mapping resolves Earn modes and Upside, and the nav has four items with Earn active on #/ and #/underwrite", () => {
+  const cap = parseRoute("#/");
+  const carry = parseRoute("#/underwrite");
+  const upside = parseRoute("#/upside");
+  const protect = parseRoute("#/protect");
+  assert.deepEqual(cap, { name: "earn", mode: "cap" });
+  assert.deepEqual(carry, { name: "earn", mode: "carry" });
+  assert.deepEqual(upside, { name: "upside" });
+  assert.deepEqual(protect, { name: "protect" });
+
+  const capNav = navItems(cap, 0);
+  const carryNav = navItems(carry, 0);
+  assert.equal(capNav.length, 4);
+  assert.deepEqual(capNav.map((item) => item.label), ["Earn", "Protect", "Positions", "How it works"]);
+  assert.equal(capNav[0]!.active, true);
+  assert.equal(capNav.filter((item) => item.active).length, 1);
+  assert.equal(carryNav[0]!.active, true);
+  assert.equal(carryNav.filter((item) => item.active).length, 1);
+
+  const capHtml = navHtml(cap, 0);
+  const carryHtml = navHtml(carry, 0);
+  assert.ok(capHtml.includes('href="#/" aria-current="page"'));
+  assert.ok(carryHtml.includes('href="#/" aria-current="page"'));
+  assert.equal(capHtml.includes("#/underwrite"), false);
+  assert.equal(capHtml.includes("#/upside"), false);
+});
+
+test("positions list renders a side-1 kind-3 Upside position with its icon and cost", () => {
+  const upsidePosition: Position = {
+    rfqId: "44".repeat(32),
+    desk: "Sovereign",
+    deskPubkey: bytesToHex(deskPk),
+    validUntil: NOW + 60,
+    side: 1,
+    kind: 3,
+    strike: "6300000",
+    limit: "8200000",
+    collateral: "2317074",
+    premium: "150000",
+    expiry: expiryFor(30, NOW),
+    deadline: NOW + 60,
+    exit: Number(EXIT),
+    voidAfter: 86_400,
+    fallbackDelay: 22_016,
+    finalExitDelay: 108_032,
+    writerPubkey: bytesToHex(deskPk),
+    writerPkScript: `5120${"11".repeat(32)}`,
+    holderPubkey: bytesToHex(userPk),
+    holderPkScript: `5120${"22".repeat(32)}`,
+    oraclePubkey: bytesToHex(oraclePk),
+    backupPubkey: bytesToHex(emulatorKey.subarray(1)),
+    intentAddress: "tark1intent",
+    vaultAddress: "tark1vault",
+    userAddress: "tark1user",
+    userPubkey: bytesToHex(userPk),
+    userPkScript: `5120${"22".repeat(32)}`,
+    sendSats: "150000",
+    status: "active",
+    refundable: false,
+    createdAt: NOW,
+    spotCents: "6000000",
+    fundingTxid: "55".repeat(32),
+    fillTxid: "66".repeat(32),
+    settleTxid: "",
+    walletTxid: "",
+    received: "",
+    fixCents: "",
+    unrolled: false,
+    uri: "",
+    notional: "10000000",
+  };
+  const html = positionsListHtml([upsidePosition], "tark1user");
+  assert.ok(html.includes(`href="#/positions/${upsidePosition.rfqId}"`));
+  assert.ok(html.includes("Upside · ₿0.1 from $63,000 to $82,000"));
+  assert.ok(html.includes(NAV_ICON["#/upside"]!));
+  assert.ok(html.includes("Active"));
+  assert.ok(html.includes("Cost ₿0.0015"));
 });
