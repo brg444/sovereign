@@ -1,0 +1,199 @@
+import { networks, type Network } from "@arkade-os/sdk";
+
+import {
+  ARK_URL,
+  COLLATERAL_MAX,
+  COLLATERAL_MIN,
+  EMULATOR_URL,
+  EXECUTOR_URL,
+  EXIT,
+  FALLBACK_DELAY,
+  FINAL_EXIT_DELAY,
+  Q_MAX,
+  VOID_AFTER,
+} from "./constants.ts";
+
+export type NetworkId = "bitcoin" | "mutinynet" | "regtest" | "testnet" | "signet";
+
+export type NetworkProfile = {
+  id: NetworkId;
+  label: string;
+  isMainnet: boolean;
+  network: Network;
+  hrp: string;
+  arkUrl: string;
+  emulatorUrl: string;
+  executorUrl: string;
+  walletUrl: string;
+  explorerTxUrl: string;
+  exit: bigint;
+  voidAfter: bigint;
+  fallbackDelay: bigint;
+  finalExitDelay: bigint;
+  qMax: bigint;
+  collateralMin: bigint;
+  collateralMax: bigint;
+  deskStrikeCap: bigint;
+  deskTotalCap: bigint;
+};
+
+export const MAINNET_EXIT = 605_184n;
+export const MAINNET_FALLBACK_DELAY = 605_184n;
+export const MAINNET_FINAL_EXIT_DELAY = 691_200n;
+export const MAINNET_Q_MAX = Q_MAX; // 10 BTC max per vault
+export const MAINNET_COLLATERAL_MIN = 1_000_000n; // 0.01 BTC min on mainnet
+export const MAINNET_COLLATERAL_MAX = 100_000_000n; // 1 BTC initial canary cap per vault
+export const MAINNET_DESK_STRIKE_CAP = 500_000_000n; // 5 BTC per strike
+export const MAINNET_DESK_TOTAL_CAP = 1_000_000_000n; // 10 BTC total open book
+
+const BY_NAME: Record<string, Network> = {
+  bitcoin: networks.bitcoin,
+  mainnet: networks.bitcoin,
+  testnet: networks.testnet,
+  signet: networks.signet,
+  mutinynet: networks.mutinynet,
+  regtest: networks.regtest,
+};
+
+const PROFILES: Record<NetworkId, NetworkProfile> = {
+  bitcoin: {
+    id: "bitcoin",
+    label: "Bitcoin",
+    isMainnet: true,
+    network: networks.bitcoin,
+    hrp: networks.bitcoin.hrp,
+    arkUrl: "https://arkade.computer",
+    emulatorUrl: "https://emulator.arkade.computer",
+    executorUrl: "https://executor.arkade.sh",
+    walletUrl: "https://arkade.money",
+    explorerTxUrl: "https://explorer.arkade.sh/tx/",
+    exit: MAINNET_EXIT,
+    voidAfter: VOID_AFTER,
+    fallbackDelay: MAINNET_FALLBACK_DELAY,
+    finalExitDelay: MAINNET_FINAL_EXIT_DELAY,
+    qMax: MAINNET_Q_MAX,
+    collateralMin: MAINNET_COLLATERAL_MIN,
+    collateralMax: MAINNET_COLLATERAL_MAX,
+    deskStrikeCap: MAINNET_DESK_STRIKE_CAP,
+    deskTotalCap: MAINNET_DESK_TOTAL_CAP,
+  },
+  mutinynet: {
+    id: "mutinynet",
+    label: "Mutinynet",
+    isMainnet: false,
+    network: networks.mutinynet,
+    hrp: networks.mutinynet.hrp,
+    arkUrl: ARK_URL,
+    emulatorUrl: EMULATOR_URL,
+    executorUrl: EXECUTOR_URL,
+    walletUrl: "https://mutinynet.arkade.money",
+    explorerTxUrl: "https://explorer.mutinynet.arkade.sh/tx/",
+    exit: EXIT,
+    voidAfter: VOID_AFTER,
+    fallbackDelay: FALLBACK_DELAY,
+    finalExitDelay: FINAL_EXIT_DELAY,
+    qMax: Q_MAX,
+    collateralMin: COLLATERAL_MIN,
+    collateralMax: COLLATERAL_MAX,
+    deskStrikeCap: 500_000_000n,
+    deskTotalCap: 2_000_000_000n,
+  },
+  regtest: {
+    id: "regtest",
+    label: "Regtest",
+    isMainnet: false,
+    network: networks.regtest,
+    hrp: networks.regtest.hrp,
+    arkUrl: "http://127.0.0.1:7070",
+    emulatorUrl: "http://127.0.0.1:7073",
+    executorUrl: "http://127.0.0.1:7080",
+    walletUrl: "https://mutinynet.arkade.money",
+    explorerTxUrl: "",
+    exit: EXIT,
+    voidAfter: VOID_AFTER,
+    fallbackDelay: FALLBACK_DELAY,
+    finalExitDelay: FINAL_EXIT_DELAY,
+    qMax: Q_MAX,
+    collateralMin: COLLATERAL_MIN,
+    collateralMax: COLLATERAL_MAX,
+    deskStrikeCap: 500_000_000n,
+    deskTotalCap: 2_000_000_000n,
+  },
+  testnet: {
+    id: "testnet",
+    label: "Testnet",
+    isMainnet: false,
+    network: networks.testnet,
+    hrp: networks.testnet.hrp,
+    arkUrl: ARK_URL,
+    emulatorUrl: EMULATOR_URL,
+    executorUrl: EXECUTOR_URL,
+    walletUrl: "https://mutinynet.arkade.money",
+    explorerTxUrl: "",
+    exit: EXIT,
+    voidAfter: VOID_AFTER,
+    fallbackDelay: FALLBACK_DELAY,
+    finalExitDelay: FINAL_EXIT_DELAY,
+    qMax: Q_MAX,
+    collateralMin: COLLATERAL_MIN,
+    collateralMax: COLLATERAL_MAX,
+    deskStrikeCap: 500_000_000n,
+    deskTotalCap: 2_000_000_000n,
+  },
+  signet: {
+    id: "signet",
+    label: "Signet",
+    isMainnet: false,
+    network: networks.signet,
+    hrp: networks.signet.hrp,
+    arkUrl: ARK_URL,
+    emulatorUrl: EMULATOR_URL,
+    executorUrl: EXECUTOR_URL,
+    walletUrl: "https://mutinynet.arkade.money",
+    explorerTxUrl: "",
+    exit: EXIT,
+    voidAfter: VOID_AFTER,
+    fallbackDelay: FALLBACK_DELAY,
+    finalExitDelay: FINAL_EXIT_DELAY,
+    qMax: Q_MAX,
+    collateralMin: COLLATERAL_MIN,
+    collateralMax: COLLATERAL_MAX,
+    deskStrikeCap: 500_000_000n,
+    deskTotalCap: 2_000_000_000n,
+  },
+};
+
+export function normalizeNetwork(raw: string | undefined): NetworkId {
+  const key = (raw ?? "mutinynet").trim().toLowerCase();
+  if (key === "mainnet" || key === "bitcoin") return "bitcoin";
+  if (key === "mutinynet" || key === "regtest" || key === "testnet" || key === "signet") return key;
+  throw new Error(`unsupported NETWORK "${raw}"`);
+}
+
+export function networkOf(name: string): Network {
+  return BY_NAME[name.toLowerCase()] ?? networks.mutinynet;
+}
+
+export function networkProfile(raw?: string): NetworkProfile {
+  return PROFILES[normalizeNetwork(raw)];
+}
+
+export function resolveNetwork(env: Record<string, string | undefined> = process.env): NetworkProfile {
+  const base = networkProfile(env.NETWORK);
+  const parseBig = (value: string | undefined, fallback: bigint) => (value && /^\d+$/.test(value) ? BigInt(value) : fallback);
+  return {
+    ...base,
+    arkUrl: env.ARK_URL || base.arkUrl,
+    emulatorUrl: env.EMULATOR_URL || base.emulatorUrl,
+    executorUrl: env.EXECUTOR_URL || base.executorUrl,
+    exit: parseBig(env.EXIT_DELAY, base.exit),
+    voidAfter: parseBig(env.VOID_AFTER, base.voidAfter),
+    fallbackDelay: parseBig(env.FALLBACK_DELAY, base.fallbackDelay),
+    finalExitDelay: parseBig(env.FINAL_EXIT_DELAY, base.finalExitDelay),
+    qMax: parseBig(env.Q_MAX, base.qMax),
+    collateralMin: parseBig(env.COLLATERAL_MIN, base.collateralMin),
+    collateralMax: parseBig(env.COLLATERAL_MAX, base.collateralMax),
+    deskStrikeCap: parseBig(env.DESK_STRIKE_CAP, base.deskStrikeCap),
+    deskTotalCap: parseBig(env.DESK_TOTAL_CAP, base.deskTotalCap),
+  };
+}

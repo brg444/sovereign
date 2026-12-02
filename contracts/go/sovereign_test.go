@@ -296,6 +296,10 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 
 	// 0a. OTM (strike $65,000 > $58,728.26): writer keeps 100%
 	ccOtm := compileArtifact(t, art, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d1.expiry), keys)
+	const wantTsVaultPkScript = "5120168e4b2c2f796a0e54ab027def85bfa856e5e76d12d63f0f9ddfe46bf8598b93"
+	if got := hex.EncodeToString(ccOtm.pkScript); got != wantTsVaultPkScript {
+		t.Fatalf("Go/TS OptionVault pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultPkScript)
+	}
 	if err := runSettle(ccOtm, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: writerScript}}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
 		t.Fatalf("kind 0 OTM should pay writer 100%%: %v", err)
 	}
@@ -558,6 +562,10 @@ func TestTokenizedPoolIssueBurnSettleRedeemReboard(t *testing.T) {
 	const unitCol int64 = 10_000_000
 	const strike int64 = 5_000_000
 	pool := compileArtifact(t, art, poolArgs(0, strike, 0, unitCol, d1.expiry, oracle.PubKey(), pulse.PubKey(), ctrlTxid, longTxid, shortTxid), keys)
+	const wantTsPoolPkScript = "51209ee737e67d8fc5cff6f8bcc9dd16860729883675bb180cc734110039b92546ba"
+	if got := hex.EncodeToString(pool.pkScript); got != wantTsPoolPkScript {
+		t.Fatalf("Go/TS TokenizedPool pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsPoolPkScript)
+	}
 
 	// Build prevTx for unsettled pool coin (pot = DUST = 330 sats, 1 unit of ctrlId)
 	prevUnsettled := wire.NewMsgTx(3)
