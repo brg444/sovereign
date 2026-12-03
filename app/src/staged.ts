@@ -599,7 +599,17 @@ export type Deal = {
   firm: { desk: string; premium: bigint; sendSats: bigint; until: number; keyMismatch: boolean } | null;
   /** A firm price was given and has run out. */
   lapsed: boolean;
+  /** On a phone the deal is two screens: 1 the outcomes, 2 what you take on and the firm price. */
+  part?: 1 | 2;
 };
+
+/** The phone's split of a deal page: a Continue after the outcomes, a way back before the checks. */
+export function partNext(): string {
+  return `<div class="st-go st-part-next"><button type="button" class="btn" data-act="dealPart" data-v="2">Continue</button></div>`;
+}
+export function partBack(full: string): string {
+  return `<div class="st-part-back"><button type="button" class="st-change" data-act="dealPart" data-v="1">${CHEV_L}Outcomes</button><a class="st-change st-full-link" href="${full}">Full terms${CHEV_R}</a></div>`;
+}
 
 function writes(product: Product): boolean {
   return product === "earn" || product === "underwrite";
@@ -799,18 +809,24 @@ export function dealView(d: Deal): string {
   const main = d.firm
     ? firmHtml(d, d.firm)
     : `
-<h1 class="st-said-big">${dealSaid(d, premium)}</h1>
-<div class="st-outs">${outcomes(d, money).map(([head, text]) => `<div class="st-out"><b>${head}</b><p>${text}</p></div>`).join("")}</div>
-<div class="st-narrow">${takeOn}</div>
-<label class="check"><input type="checkbox" data-act="agree"${d.agreed ? " checked" : ""}><span>${acknowledgment(d, money)}</span></label>
-<div class="st-go">
-  ${button}
-  <p class="st-fine">Nothing is sent at this step. The desk’s price holds for ${QUOTE_TTL_S} seconds once you ask.</p>
-  <p class="firm-line" role="status">${status}</p>
+<div class="st-part-a">
+  <h1 class="st-said-big">${dealSaid(d, premium)}</h1>
+  <div class="st-outs">${outcomes(d, money).map(([head, text]) => `<div class="st-out"><b>${head}</b><p>${text}</p></div>`).join("")}</div>
+  ${partNext()}
+</div>
+<div class="st-part-b">
+  ${partBack(full)}
+  <div class="st-narrow">${takeOn}</div>
+  <label class="check"><input type="checkbox" data-act="agree"${d.agreed ? " checked" : ""}><span>${acknowledgment(d, money)}</span></label>
+  <div class="st-go">
+    ${button}
+    <p class="st-fine">Nothing is sent at this step. The desk’s price holds for ${QUOTE_TTL_S} seconds once you ask.</p>
+    <p class="firm-line" role="status">${status}</p>
+  </div>
 </div>`;
 
   return `
-<div class="st st-deal${d.firm ? " st-firm" : ""}">
+<div class="st st-deal${d.firm ? " st-firm" : d.part === 2 ? " part-2" : ""}">
   <div class="st-top"><a class="st-back" href="${back}" aria-label="Back">${CHEV_L}</a><b>${d.firm ? "Firm price" : "Your deal"}</b>${steps.length ? `<span class="mono">${steps.length} of ${steps.length}</span>` : ""}</div>
   ${steps.length ? `<div class="st-prog" aria-hidden="true">${steps.map(() => `<i class="on"></i>`).join("")}</div>` : ""}
   <div class="st-dhead"><a class="st-change" href="${back}">${CHEV_L}Change your choices</a></div>

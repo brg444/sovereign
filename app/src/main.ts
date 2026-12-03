@@ -154,6 +154,8 @@ const state = {
   pasted: "",
   /** Why the amount being typed cannot be used, or "". */
   amountError: "",
+  /** Which half of a deal page a phone is showing: the outcomes, or the checks and the price. */
+  dealPart: 1 as 1 | 2,
   positions: loadPositions(),
   notice: "",
   status: {} as Record<string, string>,
@@ -1151,6 +1153,12 @@ function positionSheet(p: Position): string {
 // ---------------------------------------------------------------------------
 
 function howView(): string {
+  const facts = `  <div class="how-facts">
+    <section><h3>If the desk doesn’t fill in time</h3><p>A firm price holds for 60 seconds. If the desk has not filled your deposit by then, it is still yours: take it back from Positions, or it comes back to you automatically.</p></section>
+    <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn returns your Bitcoin less the premium you already received, and Protect returns your premium.</p></section>
+    <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
+  </div>
+`;
   return `
 <section class="how-sec how-one" aria-labelledby="how-what">
   <h1 id="how-what" class="how-title">Bitcoin contracts settled on one signed price</h1>
@@ -1182,12 +1190,11 @@ function howView(): string {
     <li><div class="pic" aria-hidden="true"><span class="tag">Your deposit</span><span class="arr">+</span><span class="tag">Desk</span><span class="arr">→</span><span class="tag k">Vault</span></div><strong>One transaction opens it</strong><p>You send to a deposit contract that stays yours. The desk fills it in one transaction: for Earn it pays your premium and your Bitcoin enters the vault; for Protect it takes your premium and locks the most you can receive.</p></li>
     <li><div class="pic" aria-hidden="true"><span class="tag f">Oracle fixing</span><span class="arr">→</span><span class="outs"><span class="tag">You</span><span class="tag">Desk</span></span></div><strong>The fixing settles it</strong><p>At 08:00 UTC on the date, DIA’s signed BTC/USD price, countersigned by the oracle, goes into the vault. The vault checks both signatures and pays each side by the formula it was opened with. Anyone can submit it.</p></li>
   </ol>
-  <div class="how-facts">
-    <section><h3>If the desk doesn’t fill in time</h3><p>A firm price holds for 60 seconds. If the desk has not filled your deposit by then, it is still yours: take it back from Positions, or it comes back to you automatically.</p></section>
-    <section><h3>If no fixing arrives</h3><p>If the vault has not settled 24 hours after the date, anyone can refund it: Earn returns your Bitcoin less the premium you already received, and Protect returns your premium.</p></section>
-    <section><h3>For market makers</h3><p>Any desk can quote by running Sovereign’s open-source desk with its own key and Bitcoin. A page lists only the desks its operator pins, and every fill is announced in the clear so independent settlers can finish it.</p></section>
-  </div>
-  ${footerHtml()}
+${facts.replace('class="how-facts"', 'class="how-facts how-dk"')}  ${footerHtml().replace('class="site-foot"', 'class="site-foot how-dk"')}
+</section>
+<section class="how-sec how-two how-ph" aria-labelledby="how-refunds-title">
+  <h2 id="how-refunds-title" class="how-title">Refunds, and who can quote</h2>
+${facts}  ${footerHtml()}
 </section>`;
 }
 
@@ -1288,6 +1295,7 @@ function dealPage(product: Product, backHref: string): string {
         }
       : null,
     lapsed: q !== null && !firm,
+    part: state.dealPart,
   });
 }
 
@@ -2137,8 +2145,9 @@ function fitTermSheet(): void {
  * window a step fits the screen without scrolling. Their spacing already
  * follows the window's height; when a short window still runs over, the
  * spacing closes up, then secondary lines give way (.st-fit-1 and .st-fit-2 in
- * brand.css); the type never shrinks. Past that the page scrolls, as one
- * column and phones always do.
+ * brand.css); the type never shrinks. Phones follow the same rule against the
+ * space between the bar and the tab bar. Past that the page scrolls, as a
+ * tablet's single column does.
  */
 const STAGED_FIT = ["st-fit-1", "st-fit-2"];
 
@@ -2146,15 +2155,22 @@ function fitStaged(): void {
   const main = document.getElementById("main");
   main?.classList.remove(...STAGED_FIT);
   drawChartsOnce();
-  if (!main || !matchMedia("(min-width: 1101px)").matches) return;
+  if (!main) return;
+  const phone = matchMedia("(max-width: 700px)").matches;
+  if (!phone && !matchMedia("(min-width: 1101px)").matches) return;
   const first = main.querySelector<HTMLElement>(".st-cols, .st-start");
   if (!first) return;
-  const fits = () => first.getBoundingClientRect().bottom + window.scrollY + 16 <= window.innerHeight;
+  const fits = phone
+    ? () => document.documentElement.scrollHeight <= window.innerHeight
+    : () => first.getBoundingClientRect().bottom + window.scrollY + 16 <= window.innerHeight;
+  // a page eases up into place as it opens, which would read as overflow
+  if (phone) main.classList.add("measuring");
   for (const level of STAGED_FIT) {
-    if (fits()) return;
+    if (fits()) break;
     main.classList.add(level);
     drawChartsOnce();
   }
+  main.classList.remove("measuring");
 }
 
 function drawCharts(): void {
@@ -2308,7 +2324,7 @@ function render(): void {
       state.hashprice.action = "buy";
       if (r.step === "deal") {
         const pool = selectedPool();
-        content = hpDealView(mode, { ...hpCtx(), ready: Boolean(pool && unitBundlePrice(pool, bundleSideFor(mode), "buy") !== null), live: Boolean(pool?.live) });
+        content = hpDealView(mode, { ...hpCtx(), ready: Boolean(pool && unitBundlePrice(pool, bundleSideFor(mode), "buy") !== null), live: Boolean(pool?.live), part: state.dealPart });
       } else content = hpStepView(mode, r.step ?? "hashrate", hpCtx());
       focus = true;
     }
@@ -2510,6 +2526,11 @@ document.addEventListener("click", (event) => {
         app.querySelector<HTMLInputElement>('[data-act="agree"]')?.focus();
       }
       return;
+    case "dealPart":
+      state.dealPart = v === "2" ? 2 : 1;
+      render();
+      window.scrollTo({ top: 0 });
+      return;
     case "unfirm":
       if (state.review) {
         quoteGen++;
@@ -2584,6 +2605,7 @@ window.addEventListener("hashchange", () => {
     state.poolReview = null;
     state.connect = false;
   }
+  state.dealPart = 1;
   state.amountError = "";
   render();
   const r = route();

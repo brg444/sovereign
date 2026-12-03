@@ -1045,3 +1045,130 @@ body.st-focus .site-foot { display: none; }
 .ptl-label { grid-column: 2; }
 .ptl-detail { grid-column: 2; margin-top: 1px; color: var(--muted); font-size: 12.5px; font-weight: 400; }
 .ptl-detail a { color: var(--ink2); }
+
+/* ---------------------------------------------------------------------------
+ * Phones follow the desktop's rule: every screen fits between the bar (or a
+ * step's own top bar) and the tab bar without scrolling. A row of cards that
+ * cannot stack in that height becomes a strip swiped sideways, with the next
+ * card showing at the edge. A deal splits into two screens, what happens then
+ * what you agree to. fitStaged() in main.ts closes the spacing and then lets
+ * secondary lines give way (.st-fit-1, -2) when a short phone still runs over.
+ * ------------------------------------------------------------------------- */
+.st-part-next, .st-part-back { display: none; }
+.st-part-a, .st-part-b { display: contents; }
+.measuring > * { animation: none !important; }
+/* How it works keeps its facts and footer in the last screen on a desktop; a
+   phone gives them a fourth screen of their own */
+.how-ph { display: none; }
+
+@media (max-width: 700px) {
+  /* a strip of cards swiped sideways */
+  .how-money, .how-roles, .how-products .how-roles, .how-steps, .how-facts, .st-part-a .st-outs {
+    display: grid; grid-auto-flow: column; grid-auto-columns: 84%; grid-template-columns: none; gap: 10px;
+    overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: var(--gutter);
+    margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); padding: 0 var(--gutter) 2px;
+    scrollbar-width: none;
+  }
+  :is(.how-money, .how-roles, .how-steps, .how-facts, .st-outs)::-webkit-scrollbar { display: none; }
+  :is(.how-money, .how-roles, .how-steps, .how-facts, .st-outs) > * { scroll-snap-align: start; }
+
+  /* Earn and Hashprice: the two choices as compact cards */
+  .st-start .st-h1 { font-size: clamp(26px, 4.6vh, 32px); }
+  .st-lede { margin-top: clamp(6px, 1.2vh, 10px); font-size: 15.5px; line-height: 1.45; }
+  .st-h2 { margin-top: clamp(14px, 2.6vh, 24px); font-size: 18px; }
+  .st-cards { gap: 10px; margin-top: 10px; }
+  .st-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 12px; padding: clamp(10px, 1.8vh, 14px) 14px; }
+  .st-card b { grid-row: 1; grid-column: 1; margin: 0; font-size: 17px; }
+  .st-apy { grid-row: 1; grid-column: 2; font-size: 19px; line-height: 1.2; letter-spacing: -.02em; white-space: nowrap; }
+  .st-card-p { grid-column: 1 / -1; margin-top: 2px; font-size: 14px; line-height: 1.45; }
+  .st-cap { font-size: 12.5px; line-height: 1.45; }
+  .st-shead .spot { flex-wrap: nowrap; gap: 6px; font-size: 12px; }
+  .st-shead .spot b { font-size: 15px; }
+  .st-miners { margin-top: clamp(10px, 2vh, 20px); }
+
+  /* a step */
+  .st-top { height: 48px; }
+  .st-prog { margin-top: 8px; }
+  .st-open > .st-said { margin-top: clamp(10px, 2.2vh, 20px); font-size: 18px; }
+  .st-q, .landing .st-q { margin-top: clamp(12px, 2.8vh, 28px); }
+  .st-opts, .st-opts.two { margin-top: clamp(10px, 1.8vh, 16px); }
+  .st-opt { min-height: clamp(52px, 8.6vh, 68px); padding-top: 8px; padding-bottom: 8px; }
+  .st-opts.four .st-or b, .st-opts.four .st-or span { display: inline; }
+  .st-opts.four .st-or span { margin-left: 5px; }
+  .st-opts.four .st-sep { display: block; height: 0; overflow: hidden; }
+  .st-amt { height: clamp(54px, 8.6vh, 64px); margin-top: clamp(10px, 1.8vh, 16px); }
+  .st-note { margin-top: clamp(8px, 1.6vh, 16px); font-size: 14px; }
+  .st-go { padding-top: 10px; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .st-open > :nth-last-child(2), .st-main > :nth-last-child(2) { margin-bottom: 14px; }
+
+  /* a deal: what happens, then what you agree to */
+  .st { min-height: calc(100dvh - var(--barh) - var(--tabbar, 0px) - 13px); }
+  .st-part-next, .st-part-back { display: flex; }
+  .st-part-a, .st-part-b { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+  .st-deal:not(.part-2) .st-part-b, .st-deal.part-2 .st-part-a { display: none; }
+  .st-deal .st-part-next { position: sticky; margin-top: auto; }
+  .st-part-back { align-items: center; justify-content: space-between; margin-top: 6px; }
+  .st-part-back .st-change { display: inline-flex; min-height: 40px; margin: 0; }
+  .st-part-back .st-full-link { gap: 4px; color: var(--term); font-weight: 600; text-decoration: none; }
+  .st-part-b .st-narrow .st-full { display: none; }
+  .st-said-big { margin-top: clamp(12px, 2.4vh, 20px); }
+  .st-part-a .st-outs { grid-auto-columns: 80%; margin-top: clamp(14px, 2.6vh, 22px); }
+  .st-part-a .st-out { padding: 14px 16px; }
+  .st-part-a .st-out p { font-size: 15px; line-height: 1.45; }
+  .st-part-b > .st-narrow > :first-child { margin-top: 6px; }
+
+  /* the firm price */
+  .st-firm-h { margin-top: clamp(14px, 2.8vh, 28px); }
+  .st-firm .st-sub { margin-top: 4px; }
+  .st-hold { margin-top: clamp(12px, 2.4vh, 24px); padding: 10px 14px 12px; }
+  .st-firm .st-h { margin-top: clamp(14px, 2.6vh, 22px); }
+  .st-list { gap: clamp(8px, 1.6vh, 14px); margin-top: 8px; font-size: 15px; line-height: 1.45; }
+  .st-go-firm { gap: 4px; }
+  .st-go-firm .st-fine { font-size: 13px; line-height: 1.4; }
+
+  /* How it works: each part fills one screen, and the page snaps between them */
+  html:has(.how-sec) { scroll-snap-type: y proximity; }
+  .how-sec { min-height: calc(100dvh - var(--barh) - var(--tabbar, 0px)); padding: 16px 0; scroll-margin-top: var(--barh); }
+  .how-one { min-height: calc(100dvh - var(--barh) - var(--tabbar, 0px) - 12px); padding-top: 4px; }
+  .how-two { margin-top: 0; padding-top: 20px; }
+  .how-title { font-size: clamp(26px, 4.4vh, 32px); }
+  .how-lede { font-size: 15.5px; line-height: 1.5; }
+  .how-money { gap: 10px; margin-top: clamp(12px, 2.4vh, 20px); background: none; border: 0; }
+  .how-money > div { padding: 14px 16px; border: 1px solid var(--rule); }
+  .how-note { font-size: 13px; }
+  .how-roles { margin-top: clamp(14px, 2.6vh, 24px); }
+  .how-roles .card { padding: 16px; }
+  .how-roles h2 { font-size: 18px; }
+  .how-roles p, .how-products .how-roles p { font-size: 14.5px; line-height: 1.5; }
+  .how-steps { margin-top: clamp(14px, 2.6vh, 24px); }
+  .how-steps li { gap: 8px; padding: 14px 16px; }
+  .how-steps .pic { display: none; }
+  .how-steps p, .how-facts p { font-size: 14.5px; }
+  .how-facts { margin-top: clamp(14px, 2.4vh, 24px); }
+  .how-facts > * { padding: 14px 16px; background: var(--card); border: 1px solid var(--rule); }
+  .how-sec > .site-foot { padding-top: 14px; }
+  .how-sec > .site-foot .foot-in { padding-bottom: 0; }
+  .how-sec > .site-foot .foot-nav { display: none; }
+  .how-dk { display: none; }
+  .how-sec.how-ph { display: flex; }
+  .how-ph .how-facts { margin-top: clamp(14px, 2.6vh, 24px); }
+
+  /* fitStaged() on a short phone: the spacing closes, then secondary lines go */
+  .st-fit-1 .st-lede, .st-fit-1 .st-sub, .st-fit-1 .st-cap { display: none; }
+  .st-fit-1 .st-h2 { margin-top: 12px; }
+  .st-fit-1 .st-q { margin-top: 12px; }
+  .st-fit-1 .st-open > .st-said { margin-top: 10px; }
+  .st-fit-1 .st-opt { min-height: 50px; }
+  .st-fit-2 .st-open > .st-said, .st-fit-2 .st-note, .st-fit-2 .st-help, .st-fit-2 .st-miners, .st-fit-2 .st-prog { display: none; }
+  .st-fit-2 .st-start .st-h2 { display: none; }
+  .st-fit-2 .st-line { display: none; }
+  .st-fit-2 .st-cards { margin-top: 12px; }
+  .st-fit-2 .st-fine { display: block; }
+  .st-fit-2 .st-part-b .st-fine { display: none; }
+}
+@media (max-width: 700px) and (max-height: 600px) {
+  .how-products .how-lede { display: none; }
+}
+@media (max-width: 359px) {
+  .st-shead .spot { flex-wrap: wrap; }
+}

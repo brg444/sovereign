@@ -2,7 +2,7 @@ import { btcShort, esc } from "./format.ts";
 import type { ClientPool } from "./hashprice.ts";
 import { HASHRATE_SIZES } from "./hashprice.ts";
 import { HP_STEPS, hpHref, type HashpriceMode, type Step } from "./routes.ts";
-import { CHEV_L, CHEV_R, kv, optsHtml, term, type Opt } from "./staged.ts";
+import { CHEV_L, CHEV_R, kv, optsHtml, partBack, partNext, term, type Opt } from "./staged.ts";
 
 /**
  * Hashprice for miners, staged like Earn and Protect: a first screen that
@@ -26,6 +26,8 @@ export type HpDeal = HpCtx & {
   ready: boolean;
   /** The pool is open for orders, not a preview awaiting the desk's float. */
   live: boolean;
+  /** On a phone the deal is two screens: 1 the outcomes, 2 what you take on and the review. */
+  part?: 1 | 2;
 };
 
 const TITLE: Record<HashpriceMode, string> = {
@@ -291,18 +293,24 @@ export function hpDealView(mode: HashpriceMode, d: HpDeal): string {
     kv("You pay today", btcShort(f.cost), true),
   ].join("");
   return `
-<div class="st st-deal">
+<div class="st st-deal${d.part === 2 ? " part-2" : ""}">
   <div class="st-top"><a class="st-back" href="${back}" aria-label="Back">${CHEV_L}</a><b>Your deal</b><span class="mono">3 of 3</span></div>
   <div class="st-prog" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i></div>
   <div class="st-dhead"><a class="st-change" href="${back}">${CHEV_L}Change your choices</a></div>
   <div class="split ts-split st-cols">
     <div class="split-main st-main">
-      <h1 class="st-said-big">${said}</h1>
-      <div class="st-outs">${outs.map(([h, t]) => `<div class="st-out"><b>${h}</b><p>${t}</p></div>`).join("")}</div>
-      <div class="st-narrow">${takeOn}</div>
-      <div class="st-go">
-        ${button}
-        <p class="st-fine">${fine}</p>
+      <div class="st-part-a">
+        <h1 class="st-said-big">${said}</h1>
+        <div class="st-outs">${outs.map(([h, t]) => `<div class="st-out"><b>${h}</b><p>${t}</p></div>`).join("")}</div>
+        ${partNext()}
+      </div>
+      <div class="st-part-b">
+        ${partBack(full)}
+        <div class="st-narrow">${takeOn}</div>
+        <div class="st-go">
+          ${button}
+          <p class="st-fine">${fine}</p>
+        </div>
       </div>
     </div>
     <aside class="card split-side st-side st-terms" aria-label="Your terms">
