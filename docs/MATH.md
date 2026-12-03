@@ -185,16 +185,16 @@ Source: [`protocol/pricing.ts`](../protocol/pricing.ts), [`desk/guards.ts`](../d
 - **Adverse spot pricing (`adverseSpotCents`):** Desk prices at $\min(S_{\text{oracle}}, S_{\text{exch}})$ when long call (`kind 0, 3`, `side 0`) or short put (`kind 1, 2, 4`, `side 1`), and $\max(S_{\text{oracle}}, S_{\text{exch}})$ otherwise.
 - **Stale-fill guard (`optionFillAllowed`):** Refuses to fund an intent if live adverse fair value $V_{\text{live}}$ breaches $P > V_{\text{live}}$ (`side 0`) or $V_{\text{live}} > P$ (`side 1`).
 
-### 3.5 Client UI Terms, APY, Implied Probability & Step Bounds
+### 3.5 Client UI Terms, APR, Implied Probability & Step Bounds
 
 Source: [`app/src/terms.ts`](../app/src/terms.ts), [`app/src/staged.ts`](../app/src/staged.ts).
 
-- **Inputs:** Labeled `BTC hedged` ($N$) in Protect and `BTC locked` ($Q$) in Earn. Selecting `1 BTC` in Earn always locks `1 BTC` across every lower limit (`−20%`, `−30%`, `Half`).
+- **Inputs:** Labeled `BTC hedged` ($N$) in Protect and `BTC locked` ($Q$) in Earn (`Sell your upside` and `Sell downside protection`). Selecting `1 BTC` in Earn always locks `1 BTC` across every lower limit (`−20%`, `−30%`, `Half`).
 - **Grids:** Strikes and limits round to `$500` (`50,000` cents). Expiries snap to the closest Friday `08:00 UTC` within `[2d, 180d]`.
-- **Rates (`premiumRate`):** With term return $r_{\text{term}} = P / Q$ (for Earn) and $d = \max(1, \operatorname{round}((\text{expiry} - \text{now})/86400))$:
-  $$\text{Simple Annualized} = r_{\text{term}} \cdot \frac{365}{d}, \qquad \text{Compounded APY} = \left(1 + r_{\text{term}}\right)^{365/d} - 1.$$
+- **Rates (`premiumRate`):** With term return $r_{\text{term}} = P / Q$ (for Earn) and $d = \max(1, \operatorname{round}((\text{expiry} - \text{now})/86400))$, the UI displays simple annualized **APR** (without assuming compounding):
+  $$\text{APR} = r_{\text{term}} \cdot \frac{365}{d}.$$
 - **Implied finish chance (`chanceBeyond`):** Market-implied risk-neutral probability under $\mathbb{Q}_{\text{USD}}$ ($N(d_2)$ above, $1 - N(d_2)$ below; not a forecast).
-- **Pre-selection step bounds (`yieldRange`, `protectCostRange`):** Date and Start steps sweep all remaining `(start, stop)` choices and display `"from $X"` (Protect) and `"up to X% APY"` (Downside risk).
+- **Pre-selection step bounds (`yieldRange`, `protectCostRange`):** Date and Start steps sweep all remaining `(start, stop)` choices and display `"from $X"` (Protect) and `"up to X% APR"` (`Sell downside protection`).
 - **Chart premium accounting (`valueAt`, `valueChart`):** Charts and hover readouts value the upfront BTC premium once in dollars at the opening/quote BTC price ($P_0^{\text{USD}} = P \cdot S_0$), adding it to Earn and subtracting it from Protect/Upside across every hypothetical settlement price. The contract itself still collects, pays, and settles in BTC.
 
 ---

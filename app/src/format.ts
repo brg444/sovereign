@@ -101,7 +101,7 @@ export function timeLocal(unix: number): string {
   return new Date(unix * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
-/** 16.4% · 219%: a yearly yield, without decimals once it is past 100. */
-export function apyText(value: number): string {
+/** 15.3% · 122%: a yearly yield, without decimals once it is past 100. */
+export function aprText(value: number): string {
   return value >= 100 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
 }

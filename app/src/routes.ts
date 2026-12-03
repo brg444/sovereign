@@ -160,8 +160,8 @@ export function termsOf(p: Position): OptionTerms {
 
 export function positionTitle(p: Position): string {
   const t = termsOf(p);
-  if (p.side === 0 && p.kind === 0) return `Capped upside · ${btcShort(t.collateral)} up to ${price(t.strike)}`;
-  if (p.side === 0) return `Downside risk · ${btcShort(t.collateral)} below ${price(t.strike)}`;
+  if (p.side === 0 && p.kind === 0) return `Sell your upside · ${btcShort(t.collateral)} up to ${price(t.strike)}`;
+  if (p.side === 0) return `Sell downside protection · ${btcShort(t.collateral)} below ${price(t.strike)}`;
   if (p.kind === 3) return `Upside · ${btcShort(t.notional)} from ${price(t.strike)} to ${price(t.floor)}`;
   return `Protection · ${btcShort(t.notional)} below ${price(t.strike)}`;
 }

@@ -231,16 +231,22 @@ export function valueAt(
   };
 }
 
+/** A single-period rate annualized without compounding: 1.26% for 30 days is 15.3% APR. */
+export function apr(termPct: number, days: number): number {
+  return termPct * (365 / Math.max(1, days));
+}
+
 /** A rate earned once per term, compounded over a year: 1.26% for 30 days is 16.4% APY. */
 export function apy(termPct: number, days: number): number {
   return (Math.pow(1 + termPct / 100, 365 / Math.max(1, days)) - 1) * 100;
 }
 
-/** Premium as a share of the client's Bitcoin: for the term, a year of simple interest, and compounded (APY). */
-export function premiumRate(terms: OptionTerms, premium: bigint, now: number): { term: number; year: number; apy: number; days: number } {
+/** Premium as a share of the client's Bitcoin: for the term, simple annualized (APR), and compounded (APY). */
+export function premiumRate(terms: OptionTerms, premium: bigint, now: number): { term: number; apr: number; year: number; apy: number; days: number } {
   const share = (Number(premium) / Number(terms.notional)) * 100;
   const days = Math.max(1, Math.round((terms.expiry - now) / DAY));
-  return { term: share, year: share * (365 / days), apy: apy(share, days), days };
+  const year = apr(share, days);
+  return { term: share, apr: year, year, apy: apy(share, days), days };
 }
 
 /**

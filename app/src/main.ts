@@ -5,7 +5,7 @@ import type { OptionPosition } from "../../protocol/messages.ts";
 import { poolValueChart, valueChart } from "./chart.ts";
 import { CONFIG, rfqReady } from "./config.ts";
 import { explainError } from "./explain.ts";
-import { apyText, btc, btcShort, clock, day, dayTime, esc, parseBtc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
+import { aprText, btc, btcShort, clock, day, dayTime, esc, parseBtc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
 import {
   ACTIVE_PROFILE,
   EXPLORER_TX_URL,
@@ -364,8 +364,8 @@ function shortDate(unix: number): string {
 }
 
 const HELP: Record<string, { text: string; anchor: string; link: string }> = {
-  earn: { text: "Capped upside is a covered call. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Capped upside works" },
-  underwrite: { text: "Downside risk is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Downside risk works" },
+  earn: { text: "Sell your upside is a covered call. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Sell your upside works" },
+  underwrite: { text: "Sell downside protection is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Sell downside protection works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
   hashprice: { text: "Hashprice positions are Bitcoin-denominated contracts over a Bitcoin block range, backed 100% by Bitcoin locked on Arkade. Each unit is 1 PH/s split into four leg tokens: Protect revenue holds shortCall + longPut (locking your Bitcoin revenue up to the cap); Buy exposure holds longCall + shortPut (receiving what 1 PH/s mines over the block range, up to the cap). Both settle in Bitcoin on realized sats per PH/s across difficulty, subsidy, and fees.", anchor: "how-hashprice", link: "How Hashprice positions work" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
@@ -374,10 +374,10 @@ const HELP: Record<string, { text: string; anchor: string; link: string }> = {
 
 function earnModeRow(mode: EarnMode): string {
   return sheetRow(
-    "Your trade-off",
-    `<nav class="seg mode-seg" aria-label="Your trade-off">
-      <a href="${flowHref("cap", "terms")}"${mode === "cap" ? ' aria-current="page"' : ""}><b>Capped upside</b><span>You keep every Bitcoin in a fall. Gains stop at your cap.</span></a>
-      <a href="${flowHref("carry", "terms")}"${mode === "carry" ? ' aria-current="page"' : ""}><b>Downside risk</b><span>Every gain is yours. Below your price you lose Bitcoin, up to all of it.</span></a>
+    "Strategy",
+    `<nav class="seg mode-seg" aria-label="Strategy">
+      <a href="${flowHref("cap", "terms")}"${mode === "cap" ? ' aria-current="page"' : ""}><b>Sell your upside</b><span>You keep every Bitcoin in a fall. Gains stop at your cap.</span></a>
+      <a href="${flowHref("carry", "terms")}"${mode === "carry" ? ' aria-current="page"' : ""}><b>Sell downside protection</b><span>Every gain is yours. Below your price you lose Bitcoin, up to all of it.</span></a>
     </nav>`,
     "first mode-row",
   );
@@ -446,10 +446,10 @@ function earnView(): string {
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${apyText(rate.apy)} APY` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${aprText(rate.apr)} APR` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">At or below <b class="mono">${cap}</b>, all <b class="mono">${btcShort(e.amount)}</b> comes back too.</p>
     <div class="chart" data-chart="earn"></div>
-    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Capped upside</span></p>
+    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Sell your upside</span></p>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -592,10 +592,10 @@ function underwriteView(): string {
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${apyText(rate.apy)} APY` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${aprText(rate.apr)} APR` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">${t ? `At or above <b class="mono">${price(t.strike)}</b>, all <b class="mono">${btcShort(t.collateral)}</b> comes back too.` : "&nbsp;"}</p>
     <div class="chart" data-chart="underwrite"></div>
-    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Downside risk</span></p>
+    <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Sell downside protection</span></p>
     ${buttons.desk}
     ${buttons.note}
   </aside>
@@ -1142,7 +1142,7 @@ function positionSheet(p: Position): string {
       <h3 class="h3">${p.kind === 3 ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
       <p class="sub">${p.side === 0 ? "What comes back and the upfront premium, against simply holding." : p.kind === 3 ? "The payout less the upfront cost, against not trading." : "Your Bitcoin and the payout, less the upfront cost, against simply holding."} Premium valued at ${price(openSpot)}; paid in Bitcoin.</p>
       <div class="chart" data-chart="sheet" data-id="${p.rfqId}"></div>
-      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "Capped upside" : "Downside risk") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
+      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "Sell your upside" : "Sell downside protection") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
     </section>
   </div>
 </section>`;
@@ -1176,8 +1176,8 @@ function howView(): string {
   <h2 id="how-products-title" class="how-title">Earn, protect, or trade hashprice</h2>
   <p class="how-lede">With Earn you lock Bitcoin and get paid today. With Protect you buy a dollar floor for your Bitcoin. With Hashprice you lock in or buy Bitcoin mining revenue per PH/s over a block range.</p>
   <div class="how-roles">
-    <section class="card" id="how-earn"><h2>Earn: Capped upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin.</p></section>
-    <section class="card" id="how-underwrite"><h2>Earn: Downside risk</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose.</p></section>
+    <section class="card" id="how-earn"><h2>Earn: Sell your upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin.</p></section>
+    <section class="card" id="how-underwrite"><h2>Earn: Sell downside protection</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
     <section class="card" id="how-hashprice"><h2>Hashprice positions</h2><p>For Bitcoin miners and desks trading Bitcoin-denominated hashprice over a block range. Each PH/s mints four leg tokens backed 100% by Bitcoin in a HashpricePosition contract on Arkade—bundled into Protect revenue (shortCall + longPut) and Buy exposure (longCall + shortPut)—settling on realized sats per PH/s across difficulty, subsidy, and fees.</p></section>
   </div>
@@ -2284,7 +2284,7 @@ function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spo
   const X = (cents: number) => left + ((cents - x0) / (x1 - x0)) * plot;
   const Y = (v: number) => top + ((yMax - v) / (yMax - yMin || 1)) * (H - top - bottom);
   const result = terms.kind === 3;
-  const withLabel = result ? "Your result" : terms.side === 0 ? (terms.kind === 0 ? "Capped upside" : "Downside risk") : "With protection";
+  const withLabel = result ? "Your result" : terms.side === 0 ? (terms.kind === 0 ? "Sell your upside" : "Sell downside protection") : "With protection";
   const tip = document.createElement("div");
   tip.className = "scrub-tip";
   tip.setAttribute("aria-hidden", "true");

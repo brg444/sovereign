@@ -14,7 +14,7 @@ import { settlePayouts } from "../../protocol/payoff.ts";
 import { optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
 import { valueChart } from "./chart.ts";
-import { apyText, clock, parseBtc } from "./format.ts";
+import { aprText, clock, parseBtc } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
 import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, notionalOf, parseRoute, positionsListHtml } from "./routes.ts";
 import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
@@ -32,7 +32,7 @@ import {
   type Deal,
   type Picks,
 } from "./staged.ts";
-import { apy, chanceBeyond, clientAt, clientBitcoinAt, derivedNotional, earnTerms, expiryFor, indicativePremium, premiumRate, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
+import { apr, apy, chanceBeyond, clientAt, clientBitcoinAt, derivedNotional, earnTerms, expiryFor, indicativePremium, premiumRate, protectTerms, underwriteTerms, upsideTerms, valueAt } from "./terms.ts";
 import { VaultUnresolved, readVault, type VaultChain, type VaultChainCoin } from "./watch.ts";
 
 function priv(seed: number): Uint8Array {
@@ -784,16 +784,18 @@ function stagedCtx(now: number): Ctx {
   return { spot: 95_000_00, points: flatSurface(now), now, balance: 42_170_000n, min: 1_000_000n, max: 100_000_000n, feedNote: "", spotHtml: "" };
 }
 
-test("APY compounds the term's rate over a year, and amounts typed in Bitcoin parse to sats", () => {
+test("APR annualizes the term's rate without compounding, and amounts typed in Bitcoin parse to sats", () => {
+  assert.ok(Math.abs(apr(1.258, 30) - 15.3) < 0.1);
+  assert.ok(Math.abs(apr(5.206, 93) - 20.4) < 0.1);
   assert.ok(Math.abs(apy(1.258, 30) - 16.4) < 0.1);
-  assert.ok(Math.abs(apy(5.206, 93) - 22.0) < 0.1);
-  assert.ok(apy(1, 30) > 1 * (365 / 30), "compounding beats simple interest");
-  assert.equal(apyText(16.44), "16.4%");
-  assert.equal(apyText(219.4), "219%");
+  assert.ok(apy(1, 30) > apr(1, 30), "compounding beats simple interest");
+  assert.equal(aprText(15.34), "15.3%");
+  assert.equal(aprText(121.7), "122%");
   const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
   const terms = earnTerms({ collateral: 10_000_000n, days: 30, capPct: 15, spotCents: 95_000_00, now });
   const rate = premiumRate(terms, 125_800n, now);
-  assert.ok(rate.apy > rate.year);
+  assert.equal(rate.apr, rate.year);
+  assert.ok(rate.apy > rate.apr);
 
   assert.equal(parseBtc("0.1"), 10_000_000n);
   assert.equal(parseBtc("1"), 100_000_000n);
@@ -827,8 +829,11 @@ test("each staged step asks one question, prices every choice, and holds the per
   const protect: Picks = { amount: 10_000_000n, days: 30, near: 5, far: 30 };
 
   const start = startView(ctx, capped, downside);
+  assert.ok(start.includes("Choose your strategy"));
+  assert.ok(start.includes("Sell your upside") && start.includes("Sell downside protection"));
   assert.ok(start.includes('href="#/earn/capped/amount"') && start.includes('href="#/earn/downside/amount"'));
-  assert.match(start, /\d+ to \d+% APY/);
+  assert.match(start, /\d+ to \d+% APR/);
+  assert.equal(start.includes("APY"), false);
   const range = yieldRange("cap", capped, ctx)!;
   assert.ok(range.hi > range.lo && range.lo > 0);
 
@@ -856,7 +861,7 @@ test("each staged step asks one question, prices every choice, and holds the per
   const cap = stepView("cap", "cap", capped, ctx, "");
   assert.ok(cap.includes("Where should your gains stop?"));
   assert.equal((cap.match(/class="st-opt"/g) ?? []).length, 3);
-  assert.equal((cap.match(/% APY<\/b>/g) ?? []).length >= 3, true);
+  assert.equal((cap.match(/% APR<\/b>/g) ?? []).length >= 3, true);
   assert.ok(cap.includes("% chance"));
   assert.ok(cap.includes('href="#/earn/capped/deal"') && cap.includes("See your deal"));
   assert.ok(cap.includes('data-chart="earn"'), "the last question shows the chart beside it");
@@ -878,7 +883,7 @@ test("each staged step asks one question, prices every choice, and holds the per
   assert.ok(pRangeAll.loSats <= pRangeStart.loSats && pRangeStart.loSats < pRangeStart.hiSats);
 
   const carryStart = stepView("carry", "start", downside, ctx, "");
-  assert.equal((carryStart.match(/up to \d+(\.\d)?% APY/g) ?? []).length, 3, "Downside start step shows APY upper bounds");
+  assert.equal((carryStart.match(/up to \d+(\.\d)?% APR/g) ?? []).length, 3, "Downside start step shows APR upper bounds");
   const cRangeAll = yieldRange("carry", downside, ctx)!;
   const cRangeStart = yieldRange("carry", downside, ctx, 10)!;
   assert.ok(cRangeAll.hi >= cRangeStart.hi && cRangeStart.hi > cRangeStart.lo);
@@ -925,7 +930,8 @@ test("the deal states both outcomes and the risk before the acknowledgment, and 
     for (const banned of ["Arkade", "Switzerland", "Discount Certificate", "bitcoin", "\u2014"]) assert.equal((html + firm).includes(banned), false, banned);
   }
   assert.ok(dealView(deals[0]!).includes('href="#/earn/capped/terms"'));
-  assert.ok(dealView(deals[0]!).includes("APY"));
+  assert.ok(dealView(deals[0]!).includes("APR"));
+  assert.equal(dealView(deals[0]!).includes("APY"), false);
   assert.ok(dealView(deals[2]!).includes("is the most you can lose"));
   const worse = dealView({ ...deals[0]!, agreed: true, firm: { desk: "Sovereign", premium: (deals[0]!.indicative! * 7n) / 10n, sendSats: 10_000_000n, until: now + 30, keyMismatch: true } });
   assert.ok(worse.includes("30% below the estimate") && worse.includes("signing key"));
