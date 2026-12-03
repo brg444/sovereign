@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "../protocol/**/*.ts", "../settle/**/*.ts", "../contracts/**/*.ts"]
+  "include": ["src/**/*.ts", "../client/**/*.ts", "../protocol/**/*.ts", "../settle/**/*.ts", "../contracts/**/*.ts"]
 }

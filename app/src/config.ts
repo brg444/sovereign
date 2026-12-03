@@ -1,4 +1,5 @@
 import { DEFAULT_RELAYS } from "../../protocol/constants.ts";
+import { networkProfile } from "../../protocol/network.ts";
 
 /**
  * Keys this page trusts, fixed at build time (scripts/app-build.mjs reads them
@@ -46,7 +47,8 @@ export const CONFIG = {
   explorerTxUrl: raw.explorerTxUrl?.trim() || "",
 };
 
-/** The page can ask for firm prices only with a pinned desk and oracle. */
+/** The page can ask for firm prices only with a pinned desk, oracle, and (on mainnet) backup key. */
 export function rfqReady(): boolean {
-  return CONFIG.desks.length > 0 && CONFIG.oraclePubkey !== null;
+  const isMainnet = networkProfile(CONFIG.network).isMainnet;
+  return CONFIG.desks.length > 0 && CONFIG.oraclePubkey !== null && (!isMainnet || CONFIG.backupPubkey !== null);
 }

@@ -58,14 +58,13 @@ import {
 } from "./routes.ts";
 import { hpDealView, hpStartView, hpStepView, type HpCtx } from "./hashstaged.ts";
 import { FLOW_PRODUCT, dealView, startView, stepView, type Ctx, type Picks } from "./staged.ts";
+import { applyUpdate, isWatched, recoverAnnouncement, watchRowFor } from "../../client/lifecycle.ts";
 import {
   LAPSE_WATCH_S,
   RANK,
   TERMINAL,
-  fromAnnouncement,
   fromQuote,
   loadPositions,
-  nextStatus,
   savePositions,
   shouldKeepBeforeForget,
   type Position,
@@ -1803,18 +1802,11 @@ function setAddress(address: string, pubkey: string): void {
 }
 
 function recover(a: OptionPosition, user: { address: string; pubkey: string; pkScript: string }): void {
-  const known = find(a.rfq_id);
-  if (known) {
-    if (!known.fillTxid) {
-      known.fillTxid = a.fill_txid;
-      persist();
-    }
-    return;
-  }
-  state.positions.push(fromAnnouncement(a, user));
-  state.positions.sort((x, y) => y.expiry - x.expiry);
+  const res = recoverAnnouncement(state.positions, a, user);
+  if (!res.updated) return;
+  state.positions = res.positions;
   persist();
-  startWatch(true);
+  if (res.added) startWatch(true);
 }
 
 async function refreshBalance(): Promise<void> {
@@ -1842,50 +1834,30 @@ let watchKey = "";
 const reboarding = new Set<string>();
 
 function watchRow(p: Position): WatchRow {
-  return {
-    side: p.side,
-    intentAddress: p.intentAddress,
-    vaultAddress: p.vaultAddress,
-    userPkScript: p.userPkScript,
-    writerPkScript: p.writerPkScript,
-    holderPkScript: p.holderPkScript,
-    collateral: BigInt(p.collateral),
-    premium: BigInt(p.premium),
-    deadline: p.deadline,
-    register: p.intentAddress ? () => registerIntent(p) : undefined,
-  };
+  return watchRowFor(p, p.intentAddress ? () => registerIntent(p) : undefined);
 }
 
 function apply(p: Position, u: ChainUpdate): void {
-  if (p.status === "checking" && !p.intentAddress && u.vault === "none") {
-    // An announcement with no vault behind it is not a position, but the indexer
-    // can trail the announcement by a few seconds: drop it only after three reads.
-    const misses = (checkMisses.get(p.rfqId) ?? 0) + 1;
-    checkMisses.set(p.rfqId, misses);
-    if (misses < 3) return;
+  const res = applyUpdate(p, u, now(), checkMisses.get(p.rfqId) ?? 0);
+  if (res.action === "drop") {
+    checkMisses.delete(p.rfqId);
     state.positions = state.positions.filter((x) => x !== p);
     persist();
     render();
     return;
   }
-  const status = nextStatus(p, u, now());
-  // A read can lag what this page already saw; a position never moves back.
-  if (RANK[status] < RANK[p.status]) return;
-  if (status === "lapsed" && p.status !== "sending") return;
-  const before = JSON.stringify([p.status, p.refundable, p.fundingTxid, p.fillTxid, p.settleTxid, p.received, p.fixCents]);
-  p.status = status;
-  p.refundable = u.refundable;
-  p.fundingTxid = u.fundingTxid || p.fundingTxid;
-  p.fillTxid = u.closeTxid || p.fillTxid;
-  p.settleTxid = u.settleTxid || p.settleTxid;
-  p.received = u.received || p.received;
-  p.fixCents = u.fixCents || p.fixCents;
-  p.unrolled = u.unrolled;
-  if (u.unrolled && !reboarding.has(p.rfqId)) {
-    reboarding.add(p.rfqId);
-    void reboardVault(p).catch(() => reboarding.delete(p.rfqId));
+  if (res.action === "noop") {
+    if (res.missCount > 0) checkMisses.set(p.rfqId, res.missCount);
+    else checkMisses.delete(p.rfqId);
+    return;
   }
-  if (JSON.stringify([p.status, p.refundable, p.fundingTxid, p.fillTxid, p.settleTxid, p.received, p.fixCents]) !== before) {
+  checkMisses.delete(p.rfqId);
+  if (res.needsReboard && !reboarding.has(p.rfqId)) {
+    reboarding.add(p.rfqId);
+    void reboardVault(res.position).catch(() => reboarding.delete(p.rfqId));
+  }
+  if (res.changed) {
+    Object.assign(p, res.position);
     persist();
     render();
   }
@@ -1899,11 +1871,7 @@ function onUpdate(row: WatchRow, update: ChainUpdate): void {
 
 function openRows(): Position[] {
   const t = now();
-  return state.positions.filter((p) => {
-    if (TERMINAL.includes(p.status) && !(p.refundable && p.intentAddress)) return false;
-    if (p.status === "lapsed" && t > p.deadline + LAPSE_WATCH_S) return false;
-    return Boolean(p.vaultAddress && p.userPkScript);
-  });
+  return state.positions.filter((p) => isWatched(p, t));
 }
 
 function startWatch(force = false): void {

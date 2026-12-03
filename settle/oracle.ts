@@ -1,9 +1,8 @@
-import { schnorr } from "@noble/curves/secp256k1.js";
-
-import { centsOf, intentSigned } from "../protocol/dia.ts";
-import { btcUsdFixDigest, FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
+import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { verifyHashpriceAttestation } from "../protocol/hashprice.ts";
 import { bytesToHex } from "../protocol/hex.ts";
+
+export { fetchOracleFixing, parseOracleFixing, type OracleFixing } from "./option-oracle.ts";
 
 /**
  * Client helpers for the stateless DIA BTC/USD fixing oracle (`/api/status`, `/api/prices`, `/api/fixing`).
@@ -15,19 +14,6 @@ export type OracleKeyInfo = {
   oraclePk: Uint8Array;
   oraclePkHex: string;
   expiryLag: bigint;
-};
-
-export type OracleFixing = {
-  expiry: number;
-  cents: bigint;
-  price: bigint;
-  time: number;
-  nonce: bigint;
-  intentExpiry: number;
-  sig: Uint8Array;
-  oracleSig: Uint8Array;
-  oraclePk: Uint8Array;
-  oraclePkHex: string;
 };
 
 const HEX = /^[0-9a-fA-F]+$/;
@@ -111,54 +97,6 @@ export function parseOracleKey(body: unknown): OracleKeyInfo | null {
   if (!oraclePk) return null;
   const expiryLag = whole(args?.expiryLag) ?? FIX_EXPIRY_LAG;
   return { oraclePk, oraclePkHex: bytesToHex(oraclePk), expiryLag };
-}
-
-/** Parse and cryptographically verify a signed fixing payload from `GET /api/fixing?expiry=...`. */
-export function parseOracleFixing(body: unknown, expectedOraclePkHex?: string): OracleFixing | null {
-  const root = record(body);
-  if (!root) return null;
-  const expiry = typeof root.expiry === "number" && Number.isSafeInteger(root.expiry) && root.expiry > 1800 ? root.expiry : null;
-  const time = typeof root.time === "number" && Number.isSafeInteger(root.time) && root.time > 0 ? root.time : null;
-  const intentExpiry = typeof root.intentExpiry === "number" && Number.isSafeInteger(root.intentExpiry) ? root.intentExpiry : null;
-  const price = whole(root.raw);
-  const nonce = whole(root.nonce);
-  const sig = hexBytes(root.sig, 64);
-  const oracleSig = hexBytes(root.oracleSig, 64);
-  const oraclePk = hexBytes(root.oraclePk, 32);
-  if (expiry == null || time == null || intentExpiry == null || price == null || price <= 0n || nonce == null || !sig || !oracleSig || !oraclePk) {
-    return null;
-  }
-  const oraclePkHex = bytesToHex(oraclePk);
-  if (expectedOraclePkHex && oraclePkHex !== expectedOraclePkHex.trim().toLowerCase()) return null;
-  if (time < expiry || time > expiry + Number(FIX_EXPIRY_LAG)) return null;
-  let cents: bigint;
-  try {
-    cents = centsOf(price);
-  } catch {
-    return null;
-  }
-  if (!intentSigned({ price, time, nonce, intentExpiry, sig })) return null;
-  const digest = btcUsdFixDigest({ expiry: BigInt(expiry), cents, time: BigInt(time) });
-  if (!schnorr.verify(oracleSig, digest, oraclePk)) return null;
-  return { expiry, cents, price, time, nonce, intentExpiry, sig, oracleSig, oraclePk, oraclePkHex };
-}
-
-/** Fetch and verify the canonical signed fixing for `expiry` from `GET /api/fixing`. */
-export async function fetchOracleFixing(
-  urlOrOrigin: string,
-  expiry: number,
-  expectedOraclePkHex?: string,
-  signal?: AbortSignal,
-): Promise<{ status: number; fixing: OracleFixing | null; error?: string }> {
-  const endpoint = urlOrOrigin.includes("/fixing")
-    ? `${urlOrOrigin}${urlOrOrigin.includes("?") ? "&" : "?"}expiry=${expiry}`
-    : `${urlOrOrigin.replace(/\/+$/, "")}/api/fixing?expiry=${expiry}`;
-  const res = await fetch(endpoint, { signal });
-  const raw = await res.json().catch(() => null) as { error?: string } | null;
-  if (!res.ok) return { status: res.status, fixing: null, error: raw?.error ?? `oracle fixing ${res.status}` };
-  const fixing = parseOracleFixing(raw, expectedOraclePkHex);
-  if (!fixing) return { status: 502, fixing: null, error: "invalid fixing signature" };
-  return { status: 200, fixing };
 }
 
 export type HashpriceAttestation = {
