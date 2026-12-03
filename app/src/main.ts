@@ -5,7 +5,7 @@ import type { OptionPosition } from "../../protocol/messages.ts";
 import { poolValueChart, valueChart } from "./chart.ts";
 import { CONFIG, rfqReady } from "./config.ts";
 import { explainError } from "./explain.ts";
-import { aprText, btc, btcShort, clock, day, dayTime, esc, parseBtc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
+import { btc, btcShort, clock, day, dayTime, esc, parseBtc, pct, price, shortAddress, usd, usdOf } from "./format.ts";
 import {
   ACTIVE_PROFILE,
   EXPLORER_TX_URL,
@@ -446,7 +446,7 @@ function earnView(): string {
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${aprText(rate.apr)} APR` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} of your BTC locked for ${rate.days} days` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">At or below <b class="mono">${cap}</b>, all <b class="mono">${btcShort(e.amount)}</b> comes back too.</p>
     <div class="chart" data-chart="earn"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Sell your upside</span></p>
@@ -592,7 +592,7 @@ function underwriteView(): string {
   <aside class="card split-side fit" aria-label="What you receive">
     <p class="label">Paid to you today</p>
     <p class="mono hero">${premiumText(premium)}</p>
-    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} for ${rate.days} days · ${aprText(rate.apr)} APR` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
+    <p class="sub">${rate && t ? `${usd(usdOf(pay, spot))} · ${pct(rate.term)} of your BTC locked for ${rate.days} days` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
     <p class="ts-keep">${t ? `At or above <b class="mono">${price(t.strike)}</b>, all <b class="mono">${btcShort(t.collateral)}</b> comes back too.` : "&nbsp;"}</p>
     <div class="chart" data-chart="underwrite"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>Sell downside protection</span></p>

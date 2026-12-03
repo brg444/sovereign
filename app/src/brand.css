@@ -683,6 +683,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-card { display: block; padding: clamp(14px, 2.6vh, 24px) clamp(18px, 2vw, 26px); background: var(--card); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); text-decoration: none; }
 .st-card:hover { color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--term); }
 .st-apy { display: block; color: var(--term); font-size: clamp(28px, 4.2vh, 38px); font-weight: 500; line-height: 1.1; letter-spacing: -.04em; }
+.st-period { margin-left: 2px; color: var(--muted); font: 400 15px/1.2 var(--sans); letter-spacing: 0; white-space: nowrap; }
 .st-card b { display: block; margin-top: clamp(6px, 1.7vh, 16px); font-size: clamp(18px, 2.3vh, 21px); letter-spacing: -.015em; }
 .st-card-p { display: block; margin-top: 6px; color: var(--ink2); }
 .st-card-go { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: clamp(8px, 2.2vh, 20px); padding-top: clamp(8px, 1.5vh, 14px); border-top: 1px solid var(--hair); font-weight: 600; }
@@ -1079,7 +1080,8 @@ body.st-focus .site-foot { display: none; }
   .st-cards { gap: 10px; margin-top: 10px; }
   .st-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 12px; padding: clamp(10px, 1.8vh, 14px) 14px; }
   .st-card b { grid-row: 1; grid-column: 1; margin: 0; font-size: 17px; }
-  .st-apy { grid-row: 1; grid-column: 2; font-size: 19px; line-height: 1.2; letter-spacing: -.02em; white-space: nowrap; }
+  .st-apy { grid-row: 1; grid-column: 2; font-size: 19px; line-height: 1.2; letter-spacing: -.02em; white-space: nowrap; text-align: right; }
+  .st-period { display: block; margin: 2px 0 0; font-size: 11.5px; line-height: 1.2; }
   .st-card-p { grid-column: 1 / -1; margin-top: 2px; font-size: 14px; line-height: 1.45; }
   .st-cap { font-size: 12.5px; line-height: 1.45; }
   .st-shead .spot { flex-wrap: nowrap; gap: 6px; font-size: 12px; }

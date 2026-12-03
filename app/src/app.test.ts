@@ -14,7 +14,7 @@ import { settlePayouts } from "../../protocol/payoff.ts";
 import { optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
 import { valueChart } from "./chart.ts";
-import { aprText, clock, parseBtc } from "./format.ts";
+import { aprText, clock, parseBtc, termPct } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
 import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, notionalOf, parseRoute, positionsListHtml } from "./routes.ts";
 import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
@@ -791,6 +791,10 @@ test("APR annualizes the term's rate without compounding, and amounts typed in B
   assert.ok(apy(1, 30) > apr(1, 30), "compounding beats simple interest");
   assert.equal(aprText(15.34), "15.3%");
   assert.equal(aprText(121.7), "122%");
+  assert.equal(termPct(0.044), "0.04%");
+  assert.equal(termPct(1.26), "1.3%");
+  assert.equal(termPct(2.0), "2%");
+  assert.equal(termPct(18.4), "18%");
   const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
   const terms = earnTerms({ collateral: 10_000_000n, days: 30, capPct: 15, spotCents: 95_000_00, now });
   const rate = premiumRate(terms, 125_800n, now);
@@ -832,8 +836,8 @@ test("each staged step asks one question, prices every choice, and holds the per
   assert.ok(start.includes("Choose your strategy"));
   assert.ok(start.includes("Sell your upside") && start.includes("Sell downside protection"));
   assert.ok(start.includes('href="#/earn/capped/amount"') && start.includes('href="#/earn/downside/amount"'));
-  assert.match(start, /\d+ to \d+% APR/);
-  assert.equal(start.includes("APY"), false);
+  assert.match(start, /\d+(\.\d+)? to \d+(\.\d+)?% <small class="st-period">for 30 days<\/small>/);
+  assert.equal(/\b(APR|APY)\b/.test(start), false);
   const range = yieldRange("cap", capped, ctx)!;
   assert.ok(range.hi > range.lo && range.lo > 0);
 
@@ -861,8 +865,10 @@ test("each staged step asks one question, prices every choice, and holds the per
   const cap = stepView("cap", "cap", capped, ctx, "");
   assert.ok(cap.includes("Where should your gains stop?"));
   assert.equal((cap.match(/class="st-opt"/g) ?? []).length, 3);
-  assert.equal((cap.match(/% APR<\/b>/g) ?? []).length >= 3, true);
+  assert.equal((cap.match(/\$\d[\d,.]* today<\/b>/g) ?? []).length >= 3, true);
   assert.ok(cap.includes("% chance"));
+  assert.ok(cap.includes("paid today"));
+  assert.equal(/\b(APR|APY)\b/.test(cap), false);
   assert.ok(cap.includes('href="#/earn/capped/deal"') && cap.includes("See your deal"));
   assert.ok(cap.includes('data-chart="earn"'), "the last question shows the chart beside it");
   assert.equal(stepView("cap", "date", capped, ctx, "").includes("data-chart"), false);
@@ -883,7 +889,9 @@ test("each staged step asks one question, prices every choice, and holds the per
   assert.ok(pRangeAll.loSats <= pRangeStart.loSats && pRangeStart.loSats < pRangeStart.hiSats);
 
   const carryStart = stepView("carry", "start", downside, ctx, "");
-  assert.equal((carryStart.match(/up to \d+(\.\d)?% APR/g) ?? []).length, 3, "Downside start step shows APR upper bounds");
+  assert.equal((carryStart.match(/up to \$\d[\d,.]*/g) ?? []).length, 3, "Downside start step shows upfront payout upper bounds");
+  assert.equal((carryStart.match(/up to \d+(\.\d+)?%/g) ?? []).length, 3, "Downside start step shows term return upper bounds");
+  assert.equal(/\b(APR|APY)\b/.test(carryStart), false);
   const cRangeAll = yieldRange("carry", downside, ctx)!;
   const cRangeStart = yieldRange("carry", downside, ctx, 10)!;
   assert.ok(cRangeAll.hi >= cRangeStart.hi && cRangeStart.hi > cRangeStart.lo);
@@ -930,8 +938,8 @@ test("the deal states both outcomes and the risk before the acknowledgment, and 
     for (const banned of ["Arkade", "Switzerland", "Discount Certificate", "bitcoin", "\u2014"]) assert.equal((html + firm).includes(banned), false, banned);
   }
   assert.ok(dealView(deals[0]!).includes('href="#/earn/capped/terms"'));
-  assert.ok(dealView(deals[0]!).includes("APR"));
-  assert.equal(dealView(deals[0]!).includes("APY"), false);
+  assert.ok(dealView(deals[0]!).includes("Upfront return"));
+  assert.equal(/\b(APR|APY)\b/.test(dealView(deals[0]!)), false);
   assert.ok(dealView(deals[2]!).includes("is the most you can lose"));
   const worse = dealView({ ...deals[0]!, agreed: true, firm: { desk: "Sovereign", premium: (deals[0]!.indicative! * 7n) / 10n, sendSats: 10_000_000n, until: now + 30, keyMismatch: true } });
   assert.ok(worse.includes("30% below the estimate") && worse.includes("signing key"));

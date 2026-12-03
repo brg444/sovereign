@@ -1,6 +1,6 @@
 import { DESK_SPREAD_BPS, QUOTE_TTL_S } from "../../protocol/constants.ts";
 import type { SurfacePoint } from "../../protocol/deribit.ts";
-import { aprText, btc, btcPlain, btcShort, clock, dayLocal, esc, pct, price, timeLocal, usd, usdOf } from "./format.ts";
+import { btc, btcPlain, btcShort, clock, dayLocal, esc, pct, price, termPct, timeLocal, usd, usdOf } from "./format.ts";
 import { FLOW_STEPS, flowHref, type Flow, type Product, type Step } from "./routes.ts";
 import {
   AMOUNTS,
@@ -107,27 +107,27 @@ function daysOf(expiry: number, now: number): number {
   return Math.max(1, Math.round((expiry - now) / DAY));
 }
 
-/** The lowest and highest rate a flow pays across its remaining price choices, for the picked amount and term. */
+/** The lowest and highest single-term return a flow pays across its remaining price choices, for the picked amount and term. */
 export function yieldRange(
   flow: "cap" | "carry",
   p: Picks,
   ctx: Ctx,
   fixedNear?: number,
 ): { lo: number; hi: number; loSats: bigint; hiSats: bigint } | null {
-  const found: Array<{ apr: number; sats: bigint }> = [];
+  const found: Array<{ term: number; sats: bigint }> = [];
   const nears = fixedNear !== undefined ? [fixedNear] : flow === "cap" ? CAPS : UW_STRIKES;
   const fars = flow === "cap" ? [0] : LIMITS;
   for (const near of nears) {
     for (const far of fars) {
       const q = quote(flow, { ...p, near, far }, ctx);
-      if (q && q.premium !== null) found.push({ apr: premiumRate(q.terms, q.premium, ctx.now).apr, sats: q.premium });
+      if (q && q.premium !== null) found.push({ term: premiumRate(q.terms, q.premium, ctx.now).term, sats: q.premium });
     }
   }
   if (!found.length) return null;
-  found.sort((a, b) => a.apr - b.apr);
+  found.sort((a, b) => a.term - b.term);
   const lo = found[0]!;
   const hi = found[found.length - 1]!;
-  return { lo: lo.apr, hi: hi.apr, loSats: lo.sats, hiSats: hi.sats };
+  return { lo: lo.term, hi: hi.term, loSats: lo.sats, hiSats: hi.sats };
 }
 
 /** The lowest and highest cost Protect charges across its remaining price choices, for the picked amount and term. */
@@ -149,10 +149,16 @@ export function protectCostRange(
   return { loSats: found[0]!, hiSats: found[found.length - 1]! };
 }
 
-function aprRangeText(r: { lo: number; hi: number }): string {
-  const lo = Math.round(r.lo);
-  const hi = Math.round(r.hi);
-  return lo === hi ? `${aprText(r.hi)} APR` : `${lo} to ${hi}% APR`;
+function termRangeText(r: { lo: number; hi: number }): string {
+  const lo = termPct(r.lo);
+  const hi = termPct(r.hi);
+  return lo === hi ? hi : `${lo.replace(/%$/, "")} to ${hi}`;
+}
+
+function moneyRangeText(r: { loSats: bigint; hiSats: bigint }, spotCents: number): string {
+  const lo = dollars(r.loSats, spotCents);
+  const hi = dollars(r.hiSats, spotCents);
+  return lo === hi ? hi : `${lo} to ${hi}`;
 }
 
 /** "15% chance", or "" when the market gives no reading. */
@@ -207,10 +213,10 @@ export function saidHtml(flow: Flow, step: Step, p: Picks, ctx: Ctx, links: bool
 export function startView(ctx: Ctx, capped: Picks, downside: Picks): string {
   const a = yieldRange("cap", { ...capped, days: 30 }, ctx);
   const b = yieldRange("carry", { ...downside, days: 30 }, ctx);
-  const rate = (r: { lo: number; hi: number } | null) => (r ? aprRangeText(r) : "—");
+  const rate = (r: { lo: number; hi: number } | null) => (r ? `${termRangeText(r)} <small class="st-period">for 30 days</small>` : "—");
   const caption = a || b
-    ? "APR annualizes today’s 30-day rate without compounding. Rates move with the market and are not guaranteed for later terms."
-    : esc(ctx.feedNote || "Rates appear as soon as today’s prices load.");
+    ? "Paid up front for a 30-day contract, as a share of the Bitcoin you lock. Payouts move with the market."
+    : esc(ctx.feedNote || "Payouts appear as soon as today’s prices load.");
   return `
 <div class="st-start">
   <h1 class="st-h1">Be paid today on Bitcoin you hold</h1>
@@ -283,7 +289,7 @@ function amountBody(flow: Flow, p: Picks, ctx: Ctx): Body {
   if (flow !== "protect" && ctx.spot !== null) {
     const r = yieldRange(flow, p, ctx);
     const days = daysOf(expiryFor(p.days, ctx.now), ctx.now);
-    if (r) line = `Locking ${btcShort(p.amount)} for ${days} days earns <b>${aprRangeText(r)}</b>, which is ${dollars(r.loSats, ctx.spot)} to ${dollars(r.hiSats, ctx.spot)} paid to you today.`;
+    if (r) line = `Locking ${btcShort(p.amount)} for ${days} days pays <b>${moneyRangeText(r, ctx.spot)} today</b>, which is ${termRangeText(r)} of your Bitcoin.`;
   }
   return {
     ask: flow === "protect" ? "How much Bitcoin do you want to protect?" : "How much Bitcoin do you want to lock?",
@@ -298,14 +304,20 @@ function dateBody(flow: Flow, p: Picks, ctx: Ctx): Body {
   const opts: Opt[] = TENORS.map((days) => {
     const expiry = expiryFor(days, ctx.now);
     let lead = "—";
+    let tail = "";
     if (flow === "protect") {
       const r = protectCostRange({ ...p, days }, ctx);
       if (r && ctx.spot !== null) lead = `from ${dollars(r.loSats, ctx.spot)}`;
     } else {
       const r = yieldRange(flow, { ...p, days }, ctx);
-      if (r) lead = `up to ${aprText(r.hi)} APR`;
+      if (r && ctx.spot !== null) {
+        lead = `up to ${dollars(r.hiSats, ctx.spot)}`;
+        tail = `up to ${termPct(r.hi)}`;
+      } else if (r) {
+        lead = `up to ${termPct(r.hi)}`;
+      }
     }
-    return { act: ACT[flow].days, v: days, on: days === p.days, main: `${daysOf(expiry, ctx.now)} days`, sub: `until ${dayLocal(expiry)}`, lead, tail: "" };
+    return { act: ACT[flow].days, v: days, on: days === p.days, main: `${daysOf(expiry, ctx.now)} days`, sub: `until ${dayLocal(expiry)}`, lead, tail };
   });
   const at = timeLocal(expiryFor(p.days, ctx.now));
   const note = flow === "protect"
@@ -317,7 +329,7 @@ function dateBody(flow: Flow, p: Picks, ctx: Ctx): Body {
     controls: optsHtml("Term", opts) + note,
     caption: flow === "protect"
       ? "Minimum cost across the price ranges you can pick in the next two steps."
-      : `Exact rate depends on the ${flow === "cap" ? "cap you pick next" : "price range you pick in the next two steps"}.`,
+      : `Exact payout depends on the ${flow === "cap" ? "cap you pick next" : "price range you pick in the next two steps"}.`,
     line: "",
   };
 }
@@ -328,19 +340,21 @@ function todayLine(ctx: Ctx): string {
   return ctx.spot === null ? "" : `Bitcoin’s price is ${price(ctx.spot)} today. `;
 }
 
-/** "$120 today · 15% chance" under a yield. */
+/** "1.3% · 15% chance" under an upfront payout. */
 function paidTail(q: Quoted | null, chance: string, ctx: Ctx): string {
-  const paid = q && q.premium !== null && ctx.spot !== null ? `${dollars(q.premium, ctx.spot)} today` : "";
-  return [paid, chance].filter(Boolean).join(`<i class="st-sep"> · </i>`);
+  const share = q && q.premium !== null ? termPct(premiumRate(q.terms, q.premium, ctx.now).term) : "";
+  return [share, chance].filter(Boolean).join(`<i class="st-sep"> · </i>`);
 }
 
 function yieldLead(q: Quoted | null, ctx: Ctx): string {
-  return q && q.premium !== null ? `${aprText(premiumRate(q.terms, q.premium, ctx.now).apr)} APR` : "—";
+  if (!q || q.premium === null) return "—";
+  return ctx.spot !== null ? `${dollars(q.premium, ctx.spot)} today` : termPct(premiumRate(q.terms, q.premium, ctx.now).term);
 }
 
 function earnsLine(what: string, q: Quoted | null, ctx: Ctx): string {
   if (!q || q.premium === null || ctx.spot === null) return "";
-  return `${what} <b>${yieldLead(q, ctx)}</b>, which is ${dollars(q.premium, ctx.spot)} paid to you today.`;
+  const rate = premiumRate(q.terms, q.premium, ctx.now);
+  return `${what} <b>${dollars(q.premium, ctx.spot)} today</b>, which is ${termPct(rate.term)} of your Bitcoin for ${rate.days} days.`;
 }
 
 function capBody(p: Picks, ctx: Ctx): Body {
@@ -362,7 +376,7 @@ function capBody(p: Picks, ctx: Ctx): Body {
     sub: `${todayLine(ctx)}A cap closer to today’s price pays more and is more likely to be reached.`,
     controls: optsHtml("Cap", opts),
     caption: CHANCES,
-    line: earnsLine("This cap earns", quote("cap", p, ctx), ctx),
+    line: earnsLine("This cap pays", quote("cap", p, ctx), ctx),
   };
 }
 
@@ -370,7 +384,7 @@ function carryStartBody(p: Picks, ctx: Ctx): Body {
   const opts: Opt[] = UW_STRIKES.map((strike) => {
     const q = quote("carry", { ...p, near: strike }, ctx);
     const r = yieldRange("carry", p, ctx, strike);
-    const paid = r && ctx.spot !== null ? `up to ${dollars(r.hiSats, ctx.spot)} today` : "";
+    const share = r ? `up to ${termPct(r.hi)}` : "";
     const chance = q ? chanceText(q.terms.strike, false, q.terms.expiry, ctx) : "";
     return {
       act: ACT.carry.near,
@@ -378,14 +392,14 @@ function carryStartBody(p: Picks, ctx: Ctx): Body {
       on: strike === p.near,
       main: q ? price(q.terms.strike) : `−${strike}%`,
       sub: `${strike}% below today`,
-      lead: r ? `up to ${aprText(r.hi)} APR` : "—",
-      tail: [paid, chance].filter(Boolean).join(`<i class="st-sep"> · </i>`),
+      lead: r && ctx.spot !== null ? `up to ${dollars(r.hiSats, ctx.spot)}` : r ? `up to ${termPct(r.hi)}` : "—",
+      tail: [share, chance].filter(Boolean).join(`<i class="st-sep"> · </i>`),
       mono: true,
     };
   });
   return {
     ask: "Below what price would you start losing Bitcoin?",
-    sub: `${todayLine(ctx)}A price closer to today’s pays more and is more likely to be reached. Exact rate depends on the lower price you choose next.`,
+    sub: `${todayLine(ctx)}A price closer to today’s pays more and is more likely to be reached. Exact payout depends on the lower price you choose next.`,
     controls: optsHtml("Where losses start", opts),
     caption: CHANCES,
     line: "",
@@ -411,7 +425,7 @@ function carryStopBody(p: Picks, ctx: Ctx): Body {
     sub: "Between the two prices you offset the buyer’s dollar fall from your locked Bitcoin, and at this lower price none of it comes back.",
     controls: optsHtml("Where all is lost", opts),
     caption: CHANCES,
-    line: earnsLine("These prices earn", quote("carry", p, ctx), ctx),
+    line: earnsLine("These prices pay", quote("carry", p, ctx), ctx),
   };
 }
 
@@ -507,10 +521,10 @@ ${chartHtml(CHART[flow], LEGEND[flow])}
 <p class="st-hint">Cost valued at today’s price on the chart; settled in Bitcoin.</p>`;
     } else {
       const rate = premiumRate(q.terms, q.premium, ctx.now);
-      rest = `<p class="st-hero"><span class="mono">${aprText(rate.apr)}</span> APR</p>
-<p class="sub">${dollars(q.premium, ctx.spot)} paid to you today, which is ${pct(rate.term)} for the ${rate.days} days</p>
+      rest = `<p class="st-hero"><span class="mono">${dollars(q.premium, ctx.spot)}</span> paid today</p>
+<p class="sub">${pct(rate.term)} of your BTC locked for ${rate.days} days (${btcShort(q.premium)})</p>
 ${chartHtml(CHART[flow], LEGEND[flow])}
-<p class="st-hint">Your Bitcoin stays locked until ${dayLocal(q.terms.expiry)}. Upfront yield is valued at today’s price on the chart; settled in Bitcoin.</p>`;
+<p class="st-hint">Your Bitcoin stays locked until ${dayLocal(q.terms.expiry)}. Upfront payout is valued at today’s price on the chart; settled in Bitcoin.</p>`;
     }
   } else {
     rest = `<p class="st-hint">Your deal takes shape here as you answer, and ${
@@ -720,7 +734,7 @@ function termRows(d: Deal, premium: bigint | null): string {
       kv("Ends", ends),
       ...(d.product === "earn" ? [kv("Cap", price(t.strike))] : [kv("Losses start", price(t.strike)), kv("All is lost at", price(t.floor))]),
       kv("Paid to you today", money, true),
-      kv("Yield", rate ? `${aprText(rate.apr)} APR` : "—"),
+      kv("Upfront return", rate && premium !== null ? `${pct(rate.term)} for ${rate.days} days (${btcShort(premium)})` : "—"),
       spreadRow,
     ].join("");
   }

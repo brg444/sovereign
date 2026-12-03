@@ -101,6 +101,13 @@ export function timeLocal(unix: number): string {
   return new Date(unix * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
+/** 0.04% · 1.3% · 18%: a single-term return percentage, read at a glance. */
+export function termPct(value: number): string {
+  if (value > 0 && value < 0.1) return `${value.toFixed(2)}%`;
+  if (value < 10) return `${value.toFixed(1).replace(/\.0$/, "")}%`;
+  return `${Math.round(value)}%`;
+}
+
 /** 15.3% · 122%: a yearly yield, without decimals once it is past 100. */
 export function aprText(value: number): string {
   return value >= 100 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
