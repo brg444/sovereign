@@ -25,12 +25,13 @@ jobs:
       - run: pnpm test
       - run: pnpm client:build
       - run: pnpm client:verify
-      - name: Attach tarball to GitHub Release
+      - name: Attach immutable tarball to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TGZ=$(ls dist/client-pkg/*.tgz | head -n 1)
-          gh release create "${GITHUB_REF_NAME}" "${TGZ}" \
+          SHA=$(sha256sum "${TGZ}" | awk '{print $1}')
+          printf '%s  %s\n' "${SHA}" "$(basename "${TGZ}")" > "${TGZ}.sha256"
+          gh release create "${GITHUB_REF_NAME}" "${TGZ}" "${TGZ}.sha256" \
             --title "@arkade-os/sovereign-client ${GITHUB_REF_NAME#client-}" \
-            --notes "Option-only browser client SDK for Sovereign on Arkade." \
-            || gh release upload "${GITHUB_REF_NAME}" "${TGZ}" --clobber
+            --notes "Option-only browser client SDK for Sovereign on Arkade. SHA-256: \`${SHA}\`"
