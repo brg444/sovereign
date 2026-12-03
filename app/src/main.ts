@@ -2071,6 +2071,12 @@ function chartHeight(host: HTMLElement, W: number): number {
     // Level with the term sheet and its scenarios, never past the screen, never a sliver.
     return Math.round(Math.max(vh < 760 ? 90 : 120, Math.min(level, onScreen, W * 1.1)));
   }
+  // a paged term sheet on a phone: the chart takes what its screen has left
+  const screen = parseFloat(host.closest<HTMLElement>(".ts-paged")?.style.getPropertyValue("--ts-screen") ?? "");
+  if (card && screen > 0) {
+    const rest = card.offsetHeight - host.offsetHeight;
+    return Math.round(Math.max(84, Math.min(W * 0.55, screen - 24 - rest)));
+  }
   if (W < 520) return Math.round(Math.max(150, Math.min(W * 0.55, vh * 0.28)));
   return Math.round(Math.max(170, Math.min(W * 0.36, vh * 0.3, 260)));
 }
@@ -2091,6 +2097,7 @@ function fitTermSheet(): void {
     main?.style.removeProperty("--air");
     for (const el of main?.querySelectorAll(".gone") ?? []) el.classList.remove("gone");
     drawChartsOnce();
+    pageTermSheet();
     return;
   }
   main.classList.remove("tight-1", "tight-2", "snug");
@@ -2171,6 +2178,87 @@ function fitStaged(): void {
     drawChartsOnce();
   }
   main.classList.remove("measuring");
+}
+
+/** The small viewport height, the height with the browser's own bars showing, which stays put while they slide away. */
+function smallViewportHeight(): number {
+  let probe = document.getElementById("svh-probe");
+  if (!probe) {
+    probe = document.createElement("div");
+    probe.id = "svh-probe";
+    probe.setAttribute("aria-hidden", "true");
+    probe.style.cssText = "position:fixed;top:0;left:0;width:0;height:100vh;height:100svh;visibility:hidden;pointer-events:none";
+    document.body.append(probe);
+  }
+  return Math.min(window.innerHeight, probe.getBoundingClientRect().height);
+}
+
+/**
+ * On a phone the term sheet reads one screen at a time. Its rows are packed, in
+ * order, into screens that each fit between the bar and the sticky button at the
+ * bottom (the first one under the page title), and each screen is its own card
+ * that the page snaps to, with what you receive and the chart as the last one.
+ * Repacked only when the sheet is new or the phone turns, not as the browser's
+ * own bars slide in and out.
+ */
+function pageTermSheet(): void {
+  const main = document.getElementById("main");
+  const sheet = main?.querySelector<HTMLElement>(".card.ts");
+  if (!main || !sheet) return;
+  const phone = matchMedia("(max-width: 700px)").matches;
+  const height = smallViewportHeight();
+  const key = phone ? `${window.innerWidth}x${height}` : "";
+  if (sheet.dataset.paged === key) return;
+  for (const sec of [...sheet.querySelectorAll(":scope > .ts-sec")]) sec.replaceWith(...(sec.firstElementChild?.childNodes ?? []));
+  const side = main.querySelector<HTMLElement>(".ts-split > .split-side");
+  side?.style.removeProperty("margin-bottom");
+  main.style.removeProperty("--ts-screen");
+  for (const el of main.querySelectorAll(".home-head .lede.gone")) el.classList.remove("gone");
+  sheet.dataset.paged = key;
+  main.classList.toggle("ts-paged", phone);
+  main.classList.remove("ts-short");
+  if (!phone) return;
+
+  const bar = document.querySelector<HTMLElement>(".bar")?.getBoundingClientRect().height ?? 0;
+  const act = main.querySelector<HTMLElement>(".home-act")?.getBoundingClientRect().height ?? 0;
+  const screen = Math.floor(height - bar - act);
+  main.style.setProperty("--ts-bar", `${Math.round(bar)}px`);
+  // a short phone closes up the card that shows what you receive, and the trade-off's helper lines
+  main.classList.toggle("ts-short", screen < 430);
+  const rows = [...sheet.children].filter((el): el is HTMLElement => el.classList.contains("ts-row"));
+  const gap = 12;
+  const top = () => sheet.getBoundingClientRect().top + window.scrollY - bar;
+  // On a short phone the title's lede, which its help button repeats, gives way so the first row fits under it.
+  const lede = main.querySelector<HTMLElement>(".home-head .lede");
+  if (lede && rows[0] && top() + rows[0].getBoundingClientRect().height + 2 > screen - gap) lede.classList.add("gone");
+  const above = top();
+  const groups: HTMLElement[][] = [];
+  let room = screen - above - gap;
+  let used = 0;
+  for (const row of rows) {
+    const h = row.getBoundingClientRect().height + 2;
+    if (groups.length && used + h > room) {
+      groups.push([]);
+      room = screen - 2 * gap;
+      used = 0;
+    } else if (!groups.length) groups.push([]);
+    groups[groups.length - 1].push(row);
+    used += h;
+  }
+  groups.forEach((group, i) => {
+    const sec = document.createElement("div");
+    sec.className = "ts-sec";
+    sec.style.minHeight = `${i === 0 ? screen - above : screen}px`;
+    const box = document.createElement("div");
+    box.className = "card ts-box";
+    sec.append(box);
+    group[0].before(sec);
+    box.append(...group);
+  });
+  if (!side) return;
+  main.style.setProperty("--ts-screen", `${screen}px`);
+  drawChartsOnce();
+  side.style.marginBottom = `${Math.max(gap, screen - gap - side.getBoundingClientRect().height)}px`;
 }
 
 function drawCharts(): void {
@@ -2342,6 +2430,8 @@ function render(): void {
   }
   document.body.classList.toggle("st-focus", focus);
   app.innerHTML = shell(r, content);
+  // a term sheet is part of a flow, so on a phone it hides the tab bar as the steps do
+  document.body.classList.toggle("ts-focus", Boolean(app.querySelector(".ts-col")));
   if (entering) {
     entering = false;
     document.getElementById("main")?.classList.add("enter");

@@ -1172,3 +1172,28 @@ body.st-focus .site-foot { display: none; }
 @media (max-width: 359px) {
   .st-shead .spot { flex-wrap: wrap; }
 }
+
+/* A term sheet on a phone reads one screen at a time: pageTermSheet() in
+   main.ts packs its rows into screens, each its own card, and the page snaps
+   from one to the next, ending on what you receive and the chart. */
+@media (max-width: 700px) {
+  html:has(.ts-paged) { scroll-snap-type: y mandatory; }
+  .ts-paged { scroll-snap-align: start; scroll-margin-top: var(--ts-bar, 0px); }
+  .ts-paged .ts-split { gap: 0; }
+  .ts-paged .card.ts { background: none; border: 0; box-shadow: none; }
+  .ts-paged .gone { display: none !important; }
+  .ts-short .mode-seg a span { display: none; }
+  .ts-short .split-side.fit { padding: 12px 16px; }
+  .ts-short .split-side.fit > .sub { margin-top: 2px; font-size: 13.5px; }
+  .ts-short .split-side.fit .ts-keep { margin-top: 6px; padding: 6px 10px; font-size: 13.5px; }
+  .ts-short .split-side.fit .legend { margin-top: 4px; font-size: 12px; }
+  .ts-sec { display: flex; flex-direction: column; padding-bottom: 12px; scroll-snap-align: start; scroll-margin-top: var(--ts-bar, 0px); }
+  .ts-sec + .ts-sec { padding-top: 12px; }
+  .ts-box > .ts-row:first-child { border-top: 0; }
+  .ts-paged .ts-split > .split-side { margin: 12px 0; scroll-snap-align: start; scroll-margin-top: calc(var(--ts-bar, 0px) + 12px); }
+}
+@media (max-width: 560px) {
+  body.ts-focus { --tabbar: 0px; padding-bottom: 0; }
+  body.ts-focus .nav { display: none; }
+  body.ts-focus .act { bottom: 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+}
