@@ -418,7 +418,7 @@ function earnView(): string {
     "You end with",
     outcomes.map(([cents, label]) => {
       const end = t ? clientBitcoinAt(t, pay, cents) : 0n;
-      return { cents, label, value: btcShort(end), sub: usd(usdOf(end, cents)) };
+      return { cents, label, value: btcShort(end), sub: t ? usd(valueAt(t, pay, cents, spot).with) : "" };
     }),
   );
   return `
@@ -460,8 +460,8 @@ ${phoneBar(`Paid to you today: <b class="mono">${premiumText(premium)}</b> · ca
 // ---------------------------------------------------------------------------
 
 /** The position's value falls to the strike and rises above it, so its least value down to the floor sits at one of the two. */
-function heldAtLeast(t: OptionTerms, premium: bigint): number {
-  return Math.min(valueAt(t, premium, t.floor).with, valueAt(t, premium, t.strike).with);
+function heldAtLeast(t: OptionTerms, premium: bigint, spotCents: number): number {
+  return Math.min(valueAt(t, premium, t.floor, spotCents).with, valueAt(t, premium, t.strike, spotCents).with);
 }
 
 function protectView(): string {
@@ -520,7 +520,7 @@ function protectView(): string {
     <p class="label">You pay once, today</p>
     <p class="mono hero">${premiumText(premium)}</p>
     <p class="sub">${t && share !== null ? `${usd(usdOf(pay, spot))} · ${pct(share)} of the BTC hedged · no margin` : esc(state.feedNote || "Pricing from Deribit’s Bitcoin options")}</p>
-    <p class="ts-keep">${t && premium !== null ? `Down to <b class="mono">${price(t.floor)}</b>, ${btcShort(t.notional)} is worth at least <b class="mono">${usd(heldAtLeast(t, pay))}</b> after the cost.` : "&nbsp;"}</p>
+    <p class="ts-keep">${t && premium !== null ? `Down to <b class="mono">${price(t.floor)}</b>, ${btcShort(t.notional)} is worth at least <b class="mono">${usd(heldAtLeast(t, pay, spot))}</b> after the cost.` : "&nbsp;"}</p>
     <div class="chart" data-chart="protect"></div>
     <p class="legend mono"><span><i class="l-unprot"></i>Holding only</span><span><i class="l-prot"></i>With protection</span></p>
     ${buttons.desk}
@@ -563,7 +563,7 @@ function underwriteView(): string {
     "You end with",
     outcomes.map(([cents, label]) => {
       const end = t ? clientBitcoinAt(t, pay, cents) : 0n;
-      return { cents, label, value: btcShort(end), sub: usd(usdOf(end, cents)) };
+      return { cents, label, value: btcShort(end), sub: t ? usd(valueAt(t, pay, cents, spot).with) : "" };
     }),
   );
   return `
@@ -1084,6 +1084,7 @@ function positionSheet(p: Position): string {
   const t = termsOf(p);
   const premium = BigInt(p.premium);
   const spot = state.spot ?? Number(p.spotCents || p.strike);
+  const openSpot = Number(p.spotCents) || spot;
   const fix = p.fixCents ? Number(p.fixCents) : null;
   const at = fix ?? spot;
   const paid = p.status === "settled" && p.received ? BigInt(p.received) : null;
@@ -1093,8 +1094,9 @@ function positionSheet(p: Position): string {
     ? p.side === 0 ? "You ended with" : "The contract paid"
     : p.side === 0 ? "If it settled at today’s price, you would end with" : "If it settled at today’s price, the contract would pay";
   const boxValue = p.side === 0 ? btc(end) : btc(fromVault);
+  const earnNetUsd = usdOf(fromVault, at) + usdOf(premium, openSpot);
   const boxSub = p.side === 0
-    ? `${usd(usdOf(end, at))}, counting the ${btcShort(premium)} premium`
+    ? `${usd(earnNetUsd)}, with the ${btcShort(premium)} premium valued at ${price(openSpot)}`
     : fromVault > 0n ? `${usd(usdOf(fromVault, at))} at ${price(at)}` : `Nothing at ${price(at)}, ${p.kind === 3 ? "below" : "above"} the strike`;
   const opened = RANK[p.status] >= RANK.active;
   const ledger = p.side === 0
@@ -1136,7 +1138,7 @@ function positionSheet(p: Position): string {
     </section>
     <section class="card pad split-half">
       <h3 class="h3">${p.kind === 3 ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
-      <p class="sub">${p.side === 0 ? "What comes back and the premium, against simply holding." : p.kind === 3 ? "The payout less the cost, against not trading." : "Your Bitcoin and the payout, after the cost, against simply holding."} One fixing decides it.</p>
+      <p class="sub">${p.side === 0 ? "What comes back and the upfront premium, against simply holding." : p.kind === 3 ? "The payout less the upfront cost, against not trading." : "Your Bitcoin and the payout, less the upfront cost, against simply holding."} Premium valued at ${price(openSpot)}; paid in Bitcoin.</p>
       <div class="chart" data-chart="sheet" data-id="${p.rfqId}"></div>
       <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "Capped upside" : "Downside risk") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
     </section>
@@ -2166,7 +2168,7 @@ function drawCharts(): void {
  * it, or the arrow keys once it has focus move a marker along both lines and show
  * what each is worth there. It starts from today's price.
  */
-function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spotCents: number): void {
+function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spotCents: number, premiumSpotCents = spotCents): void {
   const svg = host.querySelector<SVGSVGElement>("svg.ch");
   const marker = svg?.querySelector<SVGGElement>(".scrub");
   if (!svg || !marker) return;
@@ -2190,7 +2192,7 @@ function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spo
 
   const show = (cents: number) => {
     at = Math.min(x1, Math.max(x0, Math.round(cents / 10_000) * 10_000));
-    const v = valueAt(terms, premium, at);
+    const v = valueAt(terms, premium, at, premiumSpotCents);
     const x = X(at).toFixed(1);
     line.setAttribute("x1", x);
     line.setAttribute("x2", x);
@@ -2265,8 +2267,15 @@ function drawChartsOnce(): void {
       const p = host.dataset.id ? find(host.dataset.id) : undefined;
       if (!p) continue;
       const spot = state.spot ?? Number(p.spotCents || p.strike);
-      host.innerHTML = valueChart(termsOf(p), BigInt(p.premium), { width: W, height: H, spotCents: spot, fixCents: p.fixCents ? Number(p.fixCents) : undefined });
-      attachScrub(host, termsOf(p), BigInt(p.premium), p.fixCents ? Number(p.fixCents) : spot);
+      const openSpot = Number(p.spotCents) || spot;
+      host.innerHTML = valueChart(termsOf(p), BigInt(p.premium), {
+        width: W,
+        height: H,
+        spotCents: spot,
+        premiumSpotCents: openSpot,
+        fixCents: p.fixCents ? Number(p.fixCents) : undefined,
+      });
+      attachScrub(host, termsOf(p), BigInt(p.premium), p.fixCents ? Number(p.fixCents) : spot, openSpot);
     }
   }
 }

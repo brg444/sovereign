@@ -503,13 +503,14 @@ function sideHtml(flow: Flow, step: Step, p: Picks, ctx: Ctx, q: Quoted | null, 
       const share = (Number(q.premium) / Number(q.terms.notional)) * 100;
       rest = `<p class="st-hero"><span class="mono">${dollars(q.premium, ctx.spot)}</span> once, today</p>
 <p class="sub">${pct(share)} of the BTC hedged, and the most you can lose</p>
-${chartHtml(CHART[flow], LEGEND[flow])}`;
+${chartHtml(CHART[flow], LEGEND[flow])}
+<p class="st-hint">Cost valued at today’s price on the chart; settled in Bitcoin.</p>`;
     } else {
       const rate = premiumRate(q.terms, q.premium, ctx.now);
       rest = `<p class="st-hero"><span class="mono">${apyText(rate.apy)}</span> APY</p>
 <p class="sub">${dollars(q.premium, ctx.spot)} paid to you today, which is ${pct(rate.term)} for the ${rate.days} days</p>
 ${chartHtml(CHART[flow], LEGEND[flow])}
-<p class="st-hint">Your Bitcoin stays locked until ${dayLocal(q.terms.expiry)}, with no way out before then.</p>`;
+<p class="st-hint">Your Bitcoin stays locked until ${dayLocal(q.terms.expiry)}. Upfront yield is valued at today’s price on the chart; settled in Bitcoin.</p>`;
     }
   } else {
     rest = `<p class="st-hint">Your deal takes shape here as you answer, and ${

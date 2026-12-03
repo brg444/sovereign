@@ -31,6 +31,8 @@ export type ChartOptions = {
   width: number;
   height: number;
   spotCents: number;
+  /** BTC price in cents used to value the upfront BTC premium once in dollars. Defaults to `spotCents`. */
+  premiumSpotCents?: number;
   fixCents?: number;
 };
 
@@ -47,11 +49,12 @@ function range(terms: OptionTerms, spot: number): [number, number] {
 
 export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOptions): string {
   const { width, height, spotCents } = options;
+  const premSpot = options.premiumSpotCents ?? spotCents;
   const [x0, x1] = range(terms, spotCents);
   const xs = Array.from({ length: SAMPLES + 1 }, (_, i) => x0 + ((x1 - x0) * i) / SAMPLES);
   for (const knot of [terms.strike, terms.floor, spotCents]) if (knot > x0 && knot < x1) xs.push(knot);
   xs.sort((a, b) => a - b);
-  const points = xs.map((x) => ({ x, ...valueAt(terms, premium, x) }));
+  const points = xs.map((x) => ({ x, ...valueAt(terms, premium, x, premSpot) }));
   const ys = points.flatMap((p) => [p.with, p.without]);
   const lo = Math.min(...ys);
   const hi = Math.max(...ys);
@@ -98,7 +101,7 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
 
   if (options.fixCents !== undefined) {
     const fx = X(Math.min(x1, Math.max(x0, options.fixCents)));
-    const fy = Y(valueAt(terms, premium, options.fixCents).with);
+    const fy = Y(valueAt(terms, premium, options.fixCents, premSpot).with);
     parts.push(`<line class="fix" x1="${fx}" x2="${fx}" y1="${fy}" y2="${baseY}"></line>`);
     parts.push(`<circle class="fixdot" cx="${fx}" cy="${fy}" r="6"></circle>`);
     parts.push(`<text class="fixlabel" x="${fx}" y="${Math.max(12, fy - 14)}" text-anchor="middle">Fixed ${k(options.fixCents / 100)}</text>`);

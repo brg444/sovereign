@@ -13,6 +13,7 @@ import { parseWire, type RfqQuote } from "../../protocol/messages.ts";
 import { settlePayouts } from "../../protocol/payoff.ts";
 import { optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
+import { valueChart } from "./chart.ts";
 import { apyText, clock, parseBtc } from "./format.ts";
 import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
 import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, notionalOf, parseRoute, positionsListHtml } from "./routes.ts";
@@ -146,6 +147,64 @@ test("Protect at half the strike is the limited put: the exact dollar fall per B
   assert.equal(t.collateral, t.notional);
   const v = valueAt(t, 0n, 4_000_000);
   assert.ok(Math.abs(v.with - 6_000) < 0.01, `held at ${v.with}`);
+});
+
+test("Earn and Protect charts value the upfront BTC premium once at open spot across all settlement prices", () => {
+  // Christian's exact Protect example: 1 BTC from $59,500 down to $29,750, $3,262 upfront at $59,500.
+  const openSpot = 5_950_000;
+  const oneBtc = 100_000_000n;
+  const premSats = BigInt(Math.round((3_262 / 59_500) * 1e8)); // 5,482,353 sats ($3,262.00 at $59,500)
+  const prot = protectTerms({ notional: oneBtc, days: 30, strikePct: 0, limitPct: 50, spotCents: openSpot, now: NOW });
+  assert.equal(prot.strike, 5_950_000);
+  assert.equal(prot.floor, 2_975_000);
+  for (const settle of [5_950_000, 5_000_000, 4_000_000, 2_975_000]) {
+    const v = valueAt(prot, premSats, settle, openSpot);
+    assert.ok(Math.abs(v.with - 56_238) < 0.02, `expected flat $56,238 at ${settle}, got ${v.with}`);
+  }
+  // Below floor ($20k): 2 BTC * $20k - $3,262 = $36,738. Above strike ($70k): $70k - $3,262 = $66,738.
+  assert.ok(Math.abs(valueAt(prot, premSats, 2_000_000, openSpot).with - 36_738) < 0.02);
+  assert.ok(Math.abs(valueAt(prot, premSats, 7_000_000, openSpot).with - 66_738) < 0.02);
+
+  // Kind 4 Protect ($59,500 -> $47,500) is also flat across its band after fixed upfront cost.
+  const prot4 = protectTerms({ notional: oneBtc, days: 30, strikePct: 0, limitPct: 20, spotCents: openSpot, now: NOW });
+  assert.equal(prot4.kind, 4);
+  for (const settle of [5_950_000, 5_400_000, 4_750_000]) {
+    const v = valueAt(prot4, premSats, settle, openSpot);
+    assert.ok(Math.abs(v.with - 56_238) < 0.02, `kind 4 flat floor at ${settle}: ${v.with}`);
+  }
+
+  // Earn Capped upside: flat at cap_USD + upfront_USD above the cap.
+  const earn = earnTerms({ collateral: oneBtc, days: 30, capPct: 15, spotCents: 6_000_000, now: NOW });
+  const earnPrem = 1_206_630n; // $723.98 at $60,000
+  const earnPremUsd = (Number(earnPrem) / 1e8) * 60_000;
+  for (const settle of [6_900_000, 8_000_000, 10_000_000]) {
+    const v = valueAt(earn, earnPrem, settle, 6_000_000);
+    assert.ok(Math.abs(v.with - (69_000 + earnPremUsd)) < 0.02, `earn cap flat at ${settle}: ${v.with}`);
+  }
+
+  // Earn Downside risk: flat at +upfront_USD at and below the lower limit.
+  const carry = underwriteTerms({ collateral: oneBtc, days: 30, strikePct: 10, limitPct: 20, spotCents: 6_000_000, now: NOW });
+  const carryPrem = 6_950_000n; // $4,170 at $60,000
+  for (const settle of [carry.floor, 2_000_000, 1_000_000]) {
+    const v = valueAt(carry, carryPrem, settle, 6_000_000);
+    assert.ok(Math.abs(v.with - 4_170) < 0.02, `downside floor flat at ${settle}: ${v.with}`);
+  }
+
+  // valueChart uses premiumSpotCents independently of live spotCents and renders a horizontal segment on [floor, strike].
+  const svg = valueChart(prot, premSats, { width: 420, height: 240, spotCents: 5_000_000, premiumSpotCents: openSpot });
+  const dMatch = svg.match(/<path class="prot" d="([^"]+)"/);
+  assert.ok(dMatch, "prot path rendered");
+  const pts = dMatch[1]!.split(" ").map((seg) => seg.replace(/^[ML]/, "")).reduce<Array<[number, number]>>((acc, tok, idx, arr) => {
+    if (idx % 2 === 0) acc.push([Number(tok), Number(arr[idx + 1])]);
+    return acc;
+  }, []);
+  const data = (name: string) => Number(svg.match(new RegExp(`data-${name}="([^"]+)"`))![1]);
+  const [x0, x1, left, right] = [data("x0"), data("x1"), data("left"), data("right")];
+  const X = (c: number) => left + ((c - x0) / (x1 - x0)) * (420 - left - right);
+  const inBand = pts.filter(([x]) => x >= X(prot.floor) - 0.2 && x <= X(prot.strike) + 0.2);
+  assert.ok(inBand.length >= 10);
+  const ys = inBand.map(([, y]) => y);
+  assert.ok(Math.max(...ys) - Math.min(...ys) <= 0.2, `expected flat line in [floor, strike], got y spread ${Math.max(...ys) - Math.min(...ys)}`);
 });
 
 test("Upside's call spread pays the dollar rise in full at its cap, and holds that Bitcoin above it", () => {

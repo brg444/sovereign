@@ -98,7 +98,7 @@ In all formulas below:
 
 1. **`kind 0` (Covered Call / Discount Certificate, `side 0`):**
    - Writer receives $p_w(S_T) = \min\!\big(Q,\; Q\frac{K}{S_T}\big)$ BTC.
-   - Pre-premium USD value of the vault is $\min(Q S_T,\; Q K)$: 1-for-1 with BTC below $K$, capped at $Q K$ above $K$. Including the upfront premium $P$ held in BTC, total USD value is $\min(Q S_T,\; Q K) + P S_T$.
+   - Pre-premium USD value of the vault is $\min(Q S_T,\; Q K)$: 1-for-1 with BTC below $K$, capped at $Q K$ above $K$. On the UI charts, the upfront BTC premium $P$ is valued once at trade-open spot $S_0$ ($P_0^{\text{USD}} = P S_0$), giving a flat cap of $Q K + P_0^{\text{USD}}$ above $K$ (while actual settlement remains in BTC).
 
 2. **`kind 1` & `kind 4` (Capped Inverse Put — `Half` and `−20% / −30%`):**
    - Let $L = K/2$ for `kind 1` (so $N = Q$) and $0 < L < K$ for `kind 4` (where $Q = N\frac{K - L}{L} \iff N = Q\frac{L}{K - L}$).
@@ -106,12 +106,12 @@ In all formulas below:
      $$S_T \cdot p_h(S_T) = \min\!\big(Q S_T,\; N\max(K - S_T, 0)\big) = N\max(K - S_T, 0) - N\frac{K}{L}\max(L - S_T, 0).$$
    - **Protect (`side 1`, buyer holds $N$ BTC outside the vault):**
      - $S_T \ge K$: $N S_T$ USD pre-cost (uncapped upside).
-     - $L \le S_T < K$: $N S_T + N(K - S_T) = N K$ USD (**exact flat pre-cost dollar floor**). Post-cost total USD value is $N K - P S_T$, which tilts gently upward as $S_T$ falls because the upfront premium $P$ is paid in BTC.
+     - $L \le S_T < K$: $N S_T + N(K - S_T) = N K$ USD (**exact flat pre-cost dollar floor**). On the UI charts, subtracting the fixed trade-open USD premium $P_0^{\text{USD}} = P S_0$ gives a flat after-cost floor of $N K - P_0^{\text{USD}}$ throughout $[L, K]$. (If the buyer instead funded $P$ BTC out of the hedged $N$ BTC, total BTC-revalued expiry USD is $N K - P S_T$.)
      - $S_T < L$: $(N + Q)S_T = N\frac{K}{L}S_T$ USD (vault delivers its full capped $Q$ BTC; it does **not** knock out to zero).
    - **Earn → Downside risk (`side 0`, writer locks $Q$ BTC):**
      - $S_T \ge K$: writer keeps all $Q$ BTC plus upfront premium $P$.
      - $L \le S_T < K$: writer gives up $N(K - S_T)/S_T$ BTC, so pre-premium USD value is $Q S_T - N(K - S_T) = Q\frac{K}{K - L}S_T - N K$ — a dollar slope of $\frac{K}{K - L}\times$ holding (`2×` at `Half`, `~3.3×` at `−30%`, `~5×` at `−20%`).
-     - $S_T \le L$: buyer receives all $Q$ BTC; writer keeps the upfront premium $P$ and loses nothing beyond $Q$.
+     - $S_T \le L$: buyer receives all $Q$ BTC; writer keeps the upfront premium $P$ (shown as a flat $+P_0^{\text{USD}}$ on the UI charts) and loses nothing beyond $Q$.
 
 3. **`kind 2` (Legacy Bounded Put Spread, linear in BTC, preserved for V1 positions):**
    - Pre-cost USD value for a holder of $N$ BTC is quadratic on $[L, K]$, bulging above $N K$ by $+\frac{N(K - L)^2}{4L}$ at $S^* = (K + L)/2$.
@@ -195,6 +195,7 @@ Source: [`app/src/terms.ts`](../app/src/terms.ts), [`app/src/staged.ts`](../app/
   $$\text{Simple Annualized} = r_{\text{term}} \cdot \frac{365}{d}, \qquad \text{Compounded APY} = \left(1 + r_{\text{term}}\right)^{365/d} - 1.$$
 - **Implied finish chance (`chanceBeyond`):** Market-implied risk-neutral probability under $\mathbb{Q}_{\text{USD}}$ ($N(d_2)$ above, $1 - N(d_2)$ below; not a forecast).
 - **Pre-selection step bounds (`yieldRange`, `protectCostRange`):** Date and Start steps sweep all remaining `(start, stop)` choices and display `"from $X"` (Protect) and `"up to X% APY"` (Downside risk).
+- **Chart premium accounting (`valueAt`, `valueChart`):** Charts and hover readouts value the upfront BTC premium once in dollars at the opening/quote BTC price ($P_0^{\text{USD}} = P \cdot S_0$), adding it to Earn and subtracting it from Protect/Upside across every hypothetical settlement price. The contract itself still collects, pays, and settles in BTC.
 
 ---
 

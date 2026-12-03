@@ -208,11 +208,25 @@ export function clientBitcoinAt(terms: OptionTerms, premium: bigint, priceCents:
 /**
  * Dollar value at expiry of the client's position, and of not trading. Upside
  * is a result against nothing, so its comparison line is zero.
+ *
+ * The upfront BTC premium is valued once in dollars at `premiumSpotCents`
+ * (the BTC price when the trade opens, or the quote spot for previews) and
+ * held constant across hypothetical settlement prices: added for Earn
+ * (`side 0`), subtracted for Protect and Upside (`side 1`).
  */
-export function valueAt(terms: OptionTerms, premium: bigint, priceCents: number): { with: number; without: number } {
+export function valueAt(
+  terms: OptionTerms,
+  premium: bigint,
+  priceCents: number,
+  premiumSpotCents = priceCents,
+): { with: number; without: number } {
   const dollars = priceCents / 100;
+  const premDollars = (Number(premium) / 1e8) * (premiumSpotCents / 100);
+  const fromVault = clientAt(terms, priceCents);
+  const baseBtc = terms.side === 0 ? fromVault : terms.kind === 3 ? fromVault : terms.notional + fromVault;
+  const baseUsd = (Number(baseBtc) / 1e8) * dollars;
   return {
-    with: (Number(clientBitcoinAt(terms, premium, priceCents)) / 1e8) * dollars,
+    with: terms.side === 0 ? baseUsd + premDollars : baseUsd - premDollars,
     without: terms.kind === 3 ? 0 : (Number(terms.notional) / 1e8) * dollars,
   };
 }
