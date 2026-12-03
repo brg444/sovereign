@@ -35,11 +35,23 @@ type recordedDia struct {
 	sampleTime   int64
 	nonce        string
 	intentExpiry int64
+	diaKey       int64
 	sigHex       string
 }
 
-// Real Lasernet BTC/USD OracleUpdate prints signed by the pinned DIA key.
+// Real Lasernet BTC/USD OracleUpdate prints signed by both pinned DIA keys
+// (diaKey=0 primary 0x6f8b0911..., diaKey=1 secondary 0x10e34723...).
 var (
+	recordedDiaPrimary = recordedDia{
+		expiry:       1796310900,
+		rawPrice:     "52950249541040475209728",
+		cents:        5295025,
+		sampleTime:   1796310958,
+		nonce:        "1795165907483585562",
+		intentExpiry: 1796314558,
+		diaKey:       0,
+		sigHex:       "ba3cd638cde7b9f311a5e002a8a83919b5be13a86658572bdde23eb095c1568f65387e4f5995e8d589aacd2892a6ad162ebcb39d129ac03a756545908ea2e020",
+	}
 	recordedDia1 = recordedDia{
 		expiry:       1795593000,
 		rawPrice:     "58728258984125017358336",
@@ -47,6 +59,7 @@ var (
 		sampleTime:   1795593002,
 		nonce:        "1793790301274586439",
 		intentExpiry: 1795596602,
+		diaKey:       1,
 		sigHex:       "7980c73f7210211fd2887cc55bd0df6e049ccb57771131a81ed1bb655a6b52887fa15bb26be0e35f0de52badce56190ec3df541814e8652d0f9314a088c26280",
 	}
 	recordedDia2 = recordedDia{
@@ -56,6 +69,7 @@ var (
 		sampleTime:   1795593302,
 		nonce:        "1793790301274586451",
 		intentExpiry: 1795596902,
+		diaKey:       1,
 		sigHex:       "20ff8e96d370f05b83595e832a8825505ccdaa12633f2ef12186cc851ed0af0d1b4a3b1cd5a066df39fe5c244748997f06c367ee9b60ed2bc7378590eaf07af4",
 	}
 )
@@ -282,6 +296,7 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 		witness := wire.TxWitness{
 			oracleSig.Serialize(),
 			diaSig,
+			int64Bytes(d.diaKey),
 			int64Bytes(d.intentExpiry),
 			scriptNumBytes(mustBigInt(d.nonce)),
 			int64Bytes(d.sampleTime),
@@ -296,7 +311,7 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 
 	// 0a. OTM (strike $65,000 > $58,728.26): writer keeps 100%
 	ccOtm := compileArtifact(t, art, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d1.expiry), keys)
-	const wantTsVaultV2PkScript = "51208d86fe8d086674a2bd97345791eb2300cdb297acbed15aa8a207d23392dcad7a"
+	const wantTsVaultV2PkScript = "5120865f6d0b1a822266afb35a1d091f14d0235dbb2117e603330d2c1280930165e5"
 	if got := hex.EncodeToString(ccOtm.pkScript); got != wantTsVaultV2PkScript {
 		t.Fatalf("Go/TS OptionVault V2 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultV2PkScript)
 	}
@@ -308,6 +323,24 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 	}
 	if err := runSettle(ccOtm, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: writerScript}}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
 		t.Fatalf("kind 0 OTM should pay writer 100%%: %v", err)
+	}
+	// Primary active DIA signer (diaKey = 0) settles cleanly; wrong diaKey / out-of-range diaKey fails.
+	d0 := recordedDiaPrimary
+	p0 := mustBigInt(d0.rawPrice)
+	sig0 := mustDecodeHex(d0.sigHex)
+	ccPrimary := compileArtifact(t, art, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d0.expiry), keys)
+	if err := runSettle(ccPrimary, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: writerScript}}, d0, p0, sig0, oracle, d0.expiry, false); err != nil {
+		t.Fatalf("primary DIA signer (diaKey=0) settle should succeed: %v", err)
+	}
+	d0WrongKey := d0
+	d0WrongKey.diaKey = 1
+	if err := runSettle(ccPrimary, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: writerScript}}, d0WrongKey, p0, sig0, oracle, d0.expiry, false); err == nil {
+		t.Fatal("primary DIA sig with wrong diaKey=1 must fail")
+	}
+	d0BadKey := d0
+	d0BadKey.diaKey = 2
+	if err := runSettle(ccPrimary, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: writerScript}}, d0BadKey, p0, sig0, oracle, d0.expiry, false); err == nil {
+		t.Fatal("out-of-range diaKey=2 must fail")
 	}
 	if err := runSettle(ccOtm, oneBtc, []*wire.TxOut{{Value: oneBtc, PkScript: holderScript}}, d1, p1, sig1, oracle, d1.expiry, false); err == nil {
 		t.Fatal("kind 0 OTM paying holder must fail")
@@ -432,13 +465,28 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 		t.Fatalf("kind 4 Q_MAX (10 BTC) settle should succeed without overflow: %v", err)
 	}
 
-	// Legacy V1 artifact compatibility: frozen option_vault_v1.artifact.json still settles kind 2 identically
+	// Legacy V1 artifact compatibility: frozen option_vault_v1.artifact.json still settles kind 2 identically (6-item V1 witness without diaKey)
 	artV1 := loadArtifact(t, "legacy/option_vault_v1.artifact.json")
 	psV1 := compileArtifact(t, artV1, optionVaultArgs(2, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 5_200_000, spreadCol, 1_000_000, d1.expiry), keys)
-	if err := runSettle(psV1, spreadCol, []*wire.TxOut{
-		{Value: wantHolder2, PkScript: holderScript},
-		{Value: spreadCol - wantHolder2, PkScript: writerScript},
-	}, d1, p1, sig1, oracle, d1.expiry, false); err != nil {
+	opV1 := dummyOutPoint(1, 0)
+	txV1 := wire.NewMsgTx(3)
+	txV1.AddTxIn(wire.NewTxIn(&opV1, nil, nil))
+	txV1.AddTxOut(&wire.TxOut{Value: wantHolder2, PkScript: holderScript})
+	txV1.AddTxOut(&wire.TxOut{Value: spreadCol - wantHolder2, PkScript: writerScript})
+	prevV1 := &mockPrevOuts{outputs: map[wire.OutPoint]*wire.TxOut{opV1: {Value: spreadCol, PkScript: psV1.pkScript}}}
+	oracleSigV1, err := schnorr.Sign(oracle, fixDigest(d1.expiry, d1.cents, d1.sampleTime))
+	if err != nil {
+		t.Fatalf("sign oracle v1: %v", err)
+	}
+	witV1 := wire.TxWitness{
+		oracleSigV1.Serialize(),
+		sig1,
+		int64Bytes(d1.intentExpiry),
+		scriptNumBytes(mustBigInt(d1.nonce)),
+		int64Bytes(d1.sampleTime),
+		scriptNumBytes(p1),
+	}
+	if err := execArkadeLeaf(t, psV1, "settle", "settle", emulator.PubKey(), txV1, 0, prevV1, witV1); err != nil {
 		t.Fatalf("legacy V1 kind 2 put spread must remain settleable: %v", err)
 	}
 
@@ -623,7 +671,7 @@ func TestTokenizedPoolIssueBurnSettleRedeemReboard(t *testing.T) {
 	const unitCol int64 = 10_000_000
 	const strike int64 = 5_000_000
 	pool := compileArtifact(t, art, poolArgs(0, strike, 0, unitCol, d1.expiry, oracle.PubKey(), pulse.PubKey(), ctrlTxid, longTxid, shortTxid), keys)
-	const wantTsPoolV2PkScript = "5120bcb66f651526d027841bb4b5d1e12e39817c3ca6ed8ece612457dfc981a28218"
+	const wantTsPoolV2PkScript = "5120eb1d9c9e73f48537c1699048864102a35accb90d428297129c5fd93dc6295ca6"
 	if got := hex.EncodeToString(pool.pkScript); got != wantTsPoolV2PkScript {
 		t.Fatalf("Go/TS TokenizedPool V2 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsPoolV2PkScript)
 	}
@@ -711,6 +759,7 @@ func TestTokenizedPoolIssueBurnSettleRedeemReboard(t *testing.T) {
 	settleWit := wire.TxWitness{
 		oracleSig.Serialize(),
 		sig1,
+		int64Bytes(d1.diaKey),
 		int64Bytes(d1.intentExpiry),
 		scriptNumBytes(mustBigInt(d1.nonce)),
 		int64Bytes(d1.sampleTime),

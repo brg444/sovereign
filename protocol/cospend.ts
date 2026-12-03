@@ -19,7 +19,7 @@ import {
 import { base64 } from "@scure/base";
 
 import { DUST_SATS } from "./constants.ts";
-import { centsOf } from "./dia.ts";
+import { centsOf, diaKeyIndex } from "./dia.ts";
 import { bin2num, num2bin } from "./fixing.ts";
 import { bytesToHex } from "./hex.ts";
 
@@ -177,11 +177,25 @@ export type OptionFixingInput = {
   nonce: bigint;
   /** DIA intent expiry. */
   intentExpiry: bigint;
+  /** Optional DIA key index (`0` = primary, `1` = secondary); auto-detected from `sig` if omitted. */
+  diaKey?: bigint;
   /** 64-byte DIA EIP-712 signature (`r || s`). */
   sig: Uint8Array;
   /** 64-byte BIP340 Schnorr signature from `oraclePk` over `btcUsdFixDigest`. */
   oracleSig: Uint8Array;
 };
+
+function resolveDiaKey(fixing: OptionFixingInput): bigint {
+  if (fixing.diaKey !== undefined) return fixing.diaKey;
+  const idx = diaKeyIndex({
+    price: fixing.price,
+    time: Number(fixing.time),
+    nonce: fixing.nonce,
+    intentExpiry: Number(fixing.intentExpiry),
+    sig: fixing.sig,
+  });
+  return idx >= 0 ? BigInt(idx) : 0n;
+}
 
 /**
  * Settle a standalone Shell A `OptionVault`: 1 input (vault), payouts starting at output 0.
@@ -195,6 +209,7 @@ export function buildOptionSettle(input: {
 }): Built {
   if (input.fixing.sig.length !== 64) throw new Error("dia signature");
   if (input.fixing.oracleSig.length !== 64) throw new Error("oracle signature");
+  const diaKey = resolveDiaKey(input.fixing);
   return build(
     [{
       script: input.vault.script,
@@ -204,6 +219,7 @@ export function buildOptionSettle(input: {
         time: input.fixing.time,
         nonce: input.fixing.nonce,
         intentExpiry: input.fixing.intentExpiry,
+        diaKey,
         sig: input.fixing.sig,
         oracleSig: input.fixing.oracleSig,
       },
@@ -227,6 +243,7 @@ export function buildPoolSettle(input: {
 }): Built {
   if (input.fixing.sig.length !== 64) throw new Error("dia signature");
   if (input.fixing.oracleSig.length !== 64) throw new Error("oracle signature");
+  const diaKey = resolveDiaKey(input.fixing);
   const cents = centsOf(input.fixing.price);
   const ctrlAsset = asset.AssetId.fromString(input.ctrlId);
   const ctrlGroup = asset.AssetGroup.create(
@@ -247,6 +264,7 @@ export function buildPoolSettle(input: {
         time: input.fixing.time,
         nonce: input.fixing.nonce,
         intentExpiry: input.fixing.intentExpiry,
+        diaKey,
         sig: input.fixing.sig,
         oracleSig: input.fixing.oracleSig,
       },
@@ -264,10 +282,11 @@ export function optionSettlePriceCents(tx: Transaction): bigint | null {
     const entry = Extension.fromTx(tx).getEmulatorPacket()?.entries.find((item) => item.vin === 0);
     if (!entry?.witness?.length) return null;
     const stack = decodeWitness(entry.witness);
-    if (!stack || stack.length !== 6) return null;
+    if (!stack || (stack.length !== 6 && stack.length !== 7)) return null;
+    const last = stack.length - 1;
     const rawBytes = stack[0]!.length === 64 && stack[1]!.length === 64
-      ? stack[5]!
-      : stack[4]!.length === 64 && stack[5]!.length === 64
+      ? stack[last]!
+      : stack[last - 1]!.length === 64 && stack[last]!.length === 64
         ? stack[0]!
         : null;
     if (!rawBytes || rawBytes.length === 0) return null;

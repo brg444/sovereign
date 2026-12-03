@@ -28,11 +28,11 @@ contract OptionVault(
   const int DUST = 330;
 
   @allow(unsigned-spend-path, "authorized by pinned DIA EIP-712 signature and oraclePk canonical fixing signature")
-  function settle(int price, int time, int nonce, int intentExpiry, signature sig, signature oracleSig) {
+  function settle(int price, int time, int nonce, int intentExpiry, int diaKey, signature sig, signature oracleSig) {
     require(this.activeInputIndex == 0, "vault is input 0");
     require(tx.numInputs == 1, "vault only");
 
-    int st = DiaCsfs.verifyFixing(expiry, oraclePk, price, time, nonce, intentExpiry, sig, oracleSig);
+    int st = DiaCsfs.verifyFixing(expiry, oraclePk, price, time, nonce, intentExpiry, diaKey, sig, oracleSig);
     int ph = Payoffs.holderPayoff(kind, st, strike, limit, collateral);
 
     int locked = tx.input.current.value;

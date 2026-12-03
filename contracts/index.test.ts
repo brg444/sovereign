@@ -98,7 +98,7 @@ test("the three artifacts publish OptionVault, OptionIntent, and TokenizedPool f
       "finalExitDelay",
     ],
     functions: [
-      { name: "settle", inputs: ["price", "time", "nonce", "intentExpiry", "sig", "oracleSig"] },
+      { name: "settle", inputs: ["price", "time", "nonce", "intentExpiry", "diaKey", "sig", "oracleSig"] },
       { name: "refund", inputs: [] },
       { name: "reboard", inputs: [] },
       { name: "close", inputs: ["writerSig", "holderSig"] },
@@ -143,7 +143,7 @@ test("the three artifacts publish OptionVault, OptionIntent, and TokenizedPool f
     functions: [
       { name: "issue", inputs: ["q"] },
       { name: "burn", inputs: ["q"] },
-      { name: "settle", inputs: ["price", "time", "nonce", "intentExpiry", "sig", "oracleSig"] },
+      { name: "settle", inputs: ["price", "time", "nonce", "intentExpiry", "diaKey", "sig", "oracleSig"] },
       { name: "redeem", inputs: ["qLong", "qShort"] },
       { name: "reboard", inputs: [] },
       { name: "exit", inputs: ["pulseSig"] },

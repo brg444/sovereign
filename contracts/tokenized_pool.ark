@@ -67,12 +67,12 @@ contract TokenizedPool(
   }
 
   @allow(unsigned-spend-path, "authorized by pinned DIA EIP-712 signature and oraclePk canonical fixing signature")
-  function settle(int price, int time, int nonce, int intentExpiry, signature sig, signature oracleSig) {
+  function settle(int price, int time, int nonce, int intentExpiry, int diaKey, signature sig, signature oracleSig) {
     Payoffs.validateParams(kind, strike, limit, collateral);
     require(tx.numInputs == 1, "one input");
     require(tx.assetGroups.length == 1, "one group");
     require(!tx.inputs[0].packet.has(STATE_PACKET), "already settled");
-    int st = DiaCsfs.verifyFixing(expiry, oraclePk, price, time, nonce, intentExpiry, sig, oracleSig);
+    int st = DiaCsfs.verifyFixing(expiry, oraclePk, price, time, nonce, intentExpiry, diaKey, sig, oracleSig);
     bytes encoded = int2bytes(st, 8);
     require(tx.packet(STATE_PACKET) == encoded, "state packet");
     keepPool(tx.inputs[0].value);

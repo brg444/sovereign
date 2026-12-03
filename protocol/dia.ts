@@ -12,8 +12,16 @@ export const DIA_WS = "wss://rpc.diadata.org";
 export const DIA_RPC = "https://rpc.diadata.org/";
 export const SCALE = 10n ** 16n;
 export const HALF = SCALE / 2n;
-/** `0x10 ||` compressed secp256k1 key of the signer a live intent recovered. */
-export const DIA_PUBKEY = hexToBytes("100211ee120bca9f272034d98b1b026bb4ab735ebeb5da8be6a69bf7ee0ea24cfd48");
+/**
+ * Pinned DIA Lasernet BTC/USD signers (`0x10 ||` compressed secp256k1 key).
+ * Array index matches `diaKey` in `contracts/dia_csfs.ark`.
+ */
+export const DIA_PUBKEYS: readonly Uint8Array[] = [
+  hexToBytes("1002b79a8537202478fb5285c4b580d32160471c2671ad8cc0711f9dd8c88f962277"),
+  hexToBytes("100211ee120bca9f272034d98b1b026bb4ab735ebeb5da8be6a69bf7ee0ea24cfd48"),
+];
+/** Primary active DIA Lasernet BTC/USD signer (`diaKey = 0`). */
+export const DIA_PUBKEY = DIA_PUBKEYS[0]!;
 const DOMAIN = hexToBytes("f57d55f057fd4aba6b1a7f8bccb6a3e826cf71fd34971f22a39d7ffd6e620fb3");
 const TYPEHASH = hexToBytes("24e574fa7512cc24e9109b981256e33759d91bc2ee9b74a2bf633e013c0620b5");
 const INTENT_TYPE = hexToBytes("ef9b6324ed493183babb66ed98fcf36e9bcb0243ae4c5a29fcd99184b08f1899");
@@ -141,14 +149,25 @@ export function decodeIntent(resultHex: string): DiaIntent {
   return { price, time, nonce, intentExpiry, sig: signature.subarray(0, 64) };
 }
 
-/** The pinned DIA key signed this intent. A bad signature is false, not an exception. */
-export function intentSigned(intent: DiaIntent, oraclePk: Uint8Array = DIA_PUBKEY): boolean {
-  if (intent.sig.length !== 64 || oraclePk.length !== 34 || oraclePk[0] !== 0x10) return false;
-  try {
-    return secp256k1.verify(intent.sig, intentDigest(intent), oraclePk.subarray(1), { prehash: false, lowS: false }) === true;
-  } catch {
-    return false;
+/** Index into `keys` (default `DIA_PUBKEYS`) that signed `intent`, or `-1` if none match. */
+export function diaKeyIndex(intent: DiaIntent, keys: readonly Uint8Array[] = DIA_PUBKEYS): number {
+  if (intent.sig.length !== 64) return -1;
+  const digest = intentDigest(intent);
+  for (let i = 0; i < keys.length; i++) {
+    const pk = keys[i]!;
+    if (pk.length !== 34 || pk[0] !== 0x10) continue;
+    try {
+      if (secp256k1.verify(intent.sig, digest, pk.subarray(1), { prehash: false, lowS: false }) === true) return i;
+    } catch {
+      // Try next pinned key.
+    }
   }
+  return -1;
+}
+
+/** A pinned DIA key (or explicit `oraclePk`) signed this intent. A bad signature is false, not an exception. */
+export function intentSigned(intent: DiaIntent, oraclePk?: Uint8Array): boolean {
+  return diaKeyIndex(intent, oraclePk ? [oraclePk] : DIA_PUBKEYS) >= 0;
 }
 
 export function ethAddressOf(oraclePk: Uint8Array = DIA_PUBKEY): string {
@@ -178,8 +197,8 @@ export function localFeed(secret: Uint8Array, priceCents: () => bigint): {
   };
 }
 
-function accepts(intent: DiaIntent, oraclePk: Uint8Array = DIA_PUBKEY): boolean {
-  return intentSigned(intent, oraclePk);
+function accepts(intent: DiaIntent, keys: readonly Uint8Array[] = DIA_PUBKEYS): boolean {
+  return diaKeyIndex(intent, keys) >= 0;
 }
 
 async function rpc(method: string, params: unknown[], signal?: AbortSignal): Promise<unknown> {
@@ -224,9 +243,10 @@ export async function fetchLatestIntent(signal?: AbortSignal): Promise<DiaIntent
  * The newest BTC/USD intent the pinned key signed. The registry also stores
  * prints from other authorized signers. Those do not pass `attest`.
  */
-export async function fetchPinnedIntent(signal?: AbortSignal, oraclePk: Uint8Array = DIA_PUBKEY): Promise<DiaIntent> {
+export async function fetchPinnedIntent(signal?: AbortSignal, oraclePk?: Uint8Array): Promise<DiaIntent> {
+  const keys = oraclePk ? [oraclePk] : DIA_PUBKEYS;
   const latest = await fetchLatestIntent(signal);
-  if (accepts(latest, oraclePk)) return latest;
+  if (accepts(latest, keys)) return latest;
   const head = Number(await rpc("eth_blockNumber", [], signal));
   const filter = intentRegisteredFilter();
   const logs = await rpc("eth_getLogs", [{
@@ -236,17 +256,17 @@ export async function fetchPinnedIntent(signal?: AbortSignal, oraclePk: Uint8Arr
     topics: filter.topics,
   }], signal);
   if (!Array.isArray(logs)) throw new Error("dia logs");
-  const want = ethAddressOf(oraclePk);
+  const want = new Set(keys.map(ethAddressOf));
   for (let i = logs.length - 1; i >= 0; i--) {
     const log = logs[i] as { data?: string; topics?: string[] };
     const data = (log.data ?? "").replace(/^0x/, "");
     // Non-indexed fields are timestamp, then signer. Price is an indexed topic.
     const signer = data.slice(64 + 24, 128);
-    if (signer !== want) continue;
+    if (!want.has(signer)) continue;
     const hash = log.topics?.[1];
     if (!hash) continue;
     const intent = await intentByHash(hash, signal);
-    if (accepts(intent, oraclePk)) return intent;
+    if (accepts(intent, keys)) return intent;
   }
   throw new Error("no pinned DIA intent");
 }
