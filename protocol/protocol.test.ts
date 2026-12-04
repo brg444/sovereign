@@ -24,12 +24,14 @@ import { centsOf } from "./dia.ts";
 import {
   cancelIntentDelegation,
   cancelIntentTemplate,
+  Executor,
   executorArtifact,
   reboardPoolDelegation,
   reboardPoolTemplate,
   reboardVaultDelegation,
   reboardVaultTemplate,
 } from "./executor.ts";
+import { MAINNET_COLLATERAL_MAX, networkProfile } from "./network.ts";
 import { btcUsdFixDigest } from "./fixing.ts";
 import { bytesToHex, hexToBytes } from "./hex.ts";
 import { parsePosition, parseWire, premiumRefusal, requestRefusal, type OptionPosition, type RfqQuote, type RfqRequest } from "./messages.ts";
@@ -386,4 +388,38 @@ test("RFQ messages, OptionPosition, and NIP-44 / NIP-78 Nostr sealing round-trip
   // Signed NIP-78 event verifies
   const ev = positionEvent(deskPriv, pos, 1_799_000_010);
   assert.deepEqual(readPosition(ev), pos);
+});
+
+test("Executor.connect accepts operatorPubkey and legacy serverPubkey, and rejects mismatches", async () => {
+  const serverKey = pubCompressed(41);
+  const emulatorKey = pubCompressed(42);
+  const wrongKey = pubCompressed(43);
+  const origFetch = globalThis.fetch;
+  try {
+    let payload: Record<string, string> = {
+      operatorPubkey: bytesToHex(serverKey),
+      emulatorPubkey: bytesToHex(emulatorKey),
+    };
+    globalThis.fetch = (async () => new Response(JSON.stringify(payload), { status: 200 })) as typeof fetch;
+    assert.ok(await Executor.connect("https://executor.example", { serverKey, emulatorKey }));
+
+    // Legacy serverPubkey still accepted when operatorPubkey is absent
+    payload = { serverPubkey: bytesToHex(serverKey), emulatorPubkey: bytesToHex(emulatorKey) };
+    assert.ok(await Executor.connect("https://executor.example", { serverKey, emulatorKey }));
+
+    // Mismatched operatorPubkey or emulatorPubkey returns undefined
+    payload = { operatorPubkey: bytesToHex(wrongKey), emulatorPubkey: bytesToHex(emulatorKey) };
+    assert.equal(await Executor.connect("https://executor.example", { serverKey, emulatorKey }), undefined);
+    payload = { operatorPubkey: bytesToHex(serverKey), emulatorPubkey: bytesToHex(wrongKey) };
+    assert.equal(await Executor.connect("https://executor.example", { serverKey, emulatorKey }), undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Bitcoin mainnet profile defaults collateralMax to 0.5 BTC (arkade.computer vtxoMaxAmount)", () => {
+  const btc = networkProfile("bitcoin");
+  assert.equal(MAINNET_COLLATERAL_MAX, 50_000_000n);
+  assert.equal(btc.collateralMax, 50_000_000n);
+  assert.ok(btc.collateralMax >= btc.collateralMin);
 });

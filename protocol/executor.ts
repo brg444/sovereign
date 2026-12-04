@@ -395,7 +395,8 @@ export class Executor {
       }
       const info = (await res.json()) as Record<string, string | undefined>;
       const tail = (key = "") => key.trim().toLowerCase().slice(-64);
-      if (tail(info.serverPubkey) !== bytesToHex(xOnly(keys.serverKey))) {
+      const serverPubkey = info.operatorPubkey ?? info.serverPubkey;
+      if (tail(serverPubkey) !== bytesToHex(xOnly(keys.serverKey))) {
         console.warn("[executor] server pubkey mismatch, skipping");
         return undefined;
       }

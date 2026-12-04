@@ -234,7 +234,8 @@ const netProfile = assertNetworkMatch(requestedNetwork, arkInfo.network);
 const network = netProfile.network;
 const serverMaxVtxo = arkInfo.vtxoMaxAmount;
 const qMax = serverMaxVtxo > 0n && serverMaxVtxo < netProfile.qMax ? serverMaxVtxo : netProfile.qMax;
-const collateralMax = bigintEnv("DESK_COLLATERAL_MAX", netProfile.collateralMax);
+const defaultCollateralMax = netProfile.collateralMax > qMax ? qMax : netProfile.collateralMax;
+const collateralMax = bigintEnv("DESK_COLLATERAL_MAX", defaultCollateralMax);
 if (collateralMax < netProfile.collateralMin || collateralMax > qMax) {
   throw new Error(`DESK_COLLATERAL_MAX must be between ${netProfile.collateralMin} and ${qMax}`);
 }

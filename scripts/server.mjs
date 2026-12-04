@@ -64,11 +64,13 @@ const children = [];
 const logStreams = [];
 let stopping = false;
 
+const ORACLE_STALE_S = 90;
+
 const statusState = {
   ok: true,
   network: netId,
   stage: "starting",
-  oracle: { pubkey: "" },
+  oracle: { pubkey: "", latestAt: null },
   desk: { pubkey: "", address: "", balance: "0" },
   pools: { enabled: true, deployed: 0 },
 };
@@ -281,9 +283,13 @@ function startPageServer(siteDir) {
     }
 
     if (url.pathname === "/healthz") {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const latestAt = statusState.oracle.latestAt;
+      const oracleAgeS = typeof latestAt === "number" ? Math.max(0, nowSec - latestAt) : null;
+      const oracleStale = oracleAgeS === null || oracleAgeS > ORACLE_STALE_S;
       const body = isMainnet
-        ? { ok: true, network: statusState.network, stage: statusState.stage }
-        : statusState;
+        ? { ok: true, network: statusState.network, stage: statusState.stage, oracleAgeS, oracleStale }
+        : { ...statusState, oracleAgeS, oracleStale };
       sendJson(res, 200, body);
       return;
     }
@@ -565,6 +571,15 @@ function settlerUp() {
 
 async function watchDesk() {
   for (;;) {
+    try {
+      const oracleStatus = (await fetchJson(`${oracleUrl}/api/status`)).body;
+      const latestTime = oracleStatus?.latest?.time;
+      if (typeof latestTime === "number" && Number.isFinite(latestTime) && latestTime > 0) {
+        statusState.oracle.latestAt = latestTime;
+      }
+    } catch {
+      // Keep last oracle reading.
+    }
     try {
       const desk = (await fetchJson(`${deskUrl}/status`)).body;
       if (desk.address) {

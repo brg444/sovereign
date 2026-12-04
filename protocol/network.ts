@@ -42,7 +42,7 @@ export const MAINNET_FALLBACK_DELAY = 605_184n;
 export const MAINNET_FINAL_EXIT_DELAY = 691_200n;
 export const MAINNET_Q_MAX = Q_MAX; // 10 BTC max per vault
 export const MAINNET_COLLATERAL_MIN = 1_000_000n; // 0.01 BTC min on mainnet
-export const MAINNET_COLLATERAL_MAX = 100_000_000n; // 1 BTC initial canary cap per vault
+export const MAINNET_COLLATERAL_MAX = 50_000_000n; // 0.5 BTC cap matching arkade.computer vtxoMaxAmount
 export const MAINNET_DESK_STRIKE_CAP = 500_000_000n; // 5 BTC per strike
 export const MAINNET_DESK_TOTAL_CAP = 1_000_000_000n; // 10 BTC total open book
 
