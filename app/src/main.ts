@@ -1096,6 +1096,10 @@ function timelineHtml(p: Position): string {
     .join("")}</ol>`;
 }
 
+type PosTab = "value" | "progress" | "terms" | "chart";
+/** The part of each position its drawer last showed, so a re-render keeps it. */
+const posTab: Record<string, PosTab> = {};
+
 function positionSheet(p: Position): string {
   const t = termsOf(p);
   const premium = BigInt(p.premium);
@@ -1129,34 +1133,56 @@ function positionSheet(p: Position): string {
   if (p.status === "fixing" && nowS >= p.expiry + p.voidAfter) actions.push(`<button type="button" class="btn quiet wide" data-act="voidrefund" data-id="${p.rfqId}">Refund both sides</button>`);
   if (p.status === "returned" || (p.status === "lapsed" && nowS > p.deadline + LAPSE_WATCH_S)) actions.push(`<button type="button" class="btn quiet wide" data-act="forget" data-id="${p.rfqId}">Remove from this list</button>`);
   const note = state.status[p.rfqId] ?? "";
+  // One part of the position at a time, so the drawer fits the window: what it is worth,
+  // its progress, its terms, and on a phone the chart, which a wider window keeps beside them.
+  const hasValue = ["active", "fixing", "settled"].includes(p.status);
+  const tabs: Array<[PosTab, string]> = [
+    ...(hasValue ? [["value", fix !== null ? "Outcome" : "Today"] as [PosTab, string]] : []),
+    ["progress", "Progress"],
+    ["terms", "Terms"],
+    ["chart", "Chart"],
+  ];
+  const fallback: PosTab = hasValue ? "value" : "progress";
+  const wanted = posTab[p.rfqId];
+  const wide = matchMedia("(min-width: 701px)").matches;
+  const tab: PosTab = wanted && tabs.some(([id]) => id === wanted) && !(wide && wanted === "chart") ? wanted : fallback;
+  const panel = (id: PosTab, body: string) =>
+    `<div class="ppanel" role="tabpanel" id="ppanel-${id}" aria-labelledby="ptab-${id}" data-panel="${id}"${id === tab ? "" : " hidden"}>${body}</div>`;
   return `
 <a class="scrim" href="#/positions" tabindex="-1" aria-hidden="true"></a>
-<section class="sheet" role="dialog" aria-modal="true" aria-labelledby="psent">
+<section class="sheet psheet" role="dialog" aria-modal="true" aria-labelledby="psent" data-ptab="${tab}">
   <a class="back" href="#/positions">${BACK}All positions</a>
   <h1 id="psent" class="said-big">${sentence(p)}</h1>
-  <div class="split">
-    <section class="card pad split-half">
+  <div class="psheet-body">
+    <section class="card pad psheet-main">
       ${positionHero(p)}
-      ${timelineHtml(p)}
-      ${["active", "fixing", "settled"].includes(p.status) ? `<div class="ifnow"><p>${boxLabel}</p><p class="mono big2">${boxValue}</p><p class="sub">${boxSub}</p></div>` : ""}
-      <div class="rows">${ledger}</div>
-      ${actions.join("")}
-      <p class="status note" role="status">${esc(note)}</p>
-      <details class="more"><summary>Contract details</summary>
-        <dl class="dl mono">
-          <dt>Vault</dt><dd>${esc(p.vaultAddress)}</dd>
-          ${p.intentAddress ? `<dt>Deposit to</dt><dd>${esc(p.intentAddress)}</dd>` : ""}
-          ${p.desk ? `<dt>Desk</dt><dd>${esc(p.desk)}</dd>` : ""}
-          <dt>Product</dt><dd>${["Covered call", "Limited inverse put", "Put spread", "Call spread", "Capped inverse put"][p.kind]}, kind ${p.kind}, ${p.side === 0 ? "written by you" : "bought by you"}</dd>
-          <dt>Desk key</dt><dd>${esc(p.deskPubkey)}</dd>
-          <dt>Oracle key</dt><dd>${esc(p.oraclePubkey)}</dd>
-          <dt>Deposit</dt><dd>${txLink(p.fundingTxid || p.walletTxid)}</dd>
-          <dt>Fill</dt><dd>${txLink(p.fillTxid)}</dd>
-          <dt>Settlement</dt><dd>${txLink(p.settleTxid)}</dd>
-        </dl>
-      </details>
+      <div class="ptabs" role="tablist" aria-label="This position">${tabs
+        .map(([id, label]) => `<button type="button" role="tab" id="ptab-${id}" class="ptab${id === "chart" ? " ptab-chart" : ""}" aria-selected="${id === tab}" aria-controls="ppanel-${id}" data-act="ptab" data-v="${id}" data-id="${p.rfqId}">${label}</button>`)
+        .join("")}</div>
+      <div class="ppanels">
+        ${hasValue ? panel("value", `<div class="ifnow"><p>${boxLabel}</p><p class="mono big2">${boxValue}</p><p class="sub">${boxSub}</p></div>`) : ""}
+        ${panel("progress", timelineHtml(p))}
+        ${panel("terms", `<div class="rows">${ledger}</div>
+          <details class="more"><summary>Contract details</summary>
+            <dl class="dl mono">
+              <dt>Vault</dt><dd>${esc(p.vaultAddress)}</dd>
+              ${p.intentAddress ? `<dt>Deposit to</dt><dd>${esc(p.intentAddress)}</dd>` : ""}
+              ${p.desk ? `<dt>Desk</dt><dd>${esc(p.desk)}</dd>` : ""}
+              <dt>Product</dt><dd>${["Covered call", "Limited inverse put", "Put spread", "Call spread", "Capped inverse put"][p.kind]}, kind ${p.kind}, ${p.side === 0 ? "written by you" : "bought by you"}</dd>
+              <dt>Desk key</dt><dd>${esc(p.deskPubkey)}</dd>
+              <dt>Oracle key</dt><dd>${esc(p.oraclePubkey)}</dd>
+              <dt>Deposit</dt><dd>${txLink(p.fundingTxid || p.walletTxid)}</dd>
+              <dt>Fill</dt><dd>${txLink(p.fillTxid)}</dd>
+              <dt>Settlement</dt><dd>${txLink(p.settleTxid)}</dd>
+            </dl>
+          </details>`)}
+      </div>
+      <div class="psheet-foot">
+        ${actions.join("")}
+        <p class="status note" role="status">${esc(note)}</p>
+      </div>
     </section>
-    <section class="card pad split-half">
+    <section class="card pad psheet-chart" aria-label="Chart">
       <h3 class="h3">${callBuyer ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
       <p class="sub">${p.side === 0 ? "What comes back and the upfront premium, against simply holding." : callBuyer ? "The payout less the upfront cost, against not trading." : "Your Bitcoin and the payout, less the upfront cost, against simply holding."} Premium valued at ${price(openSpot)}; paid in Bitcoin.</p>
       <div class="chart" data-chart="sheet" data-id="${p.rfqId}"></div>
@@ -2070,7 +2096,11 @@ async function refreshFeeds(): Promise<void> {
  *  until it ends level with the sheet or the bottom of the screen. */
 function chartHeight(host: HTMLElement, W: number): number {
   const vh = window.innerHeight;
-  if (host.dataset.chart === "sheet") return Math.round(Math.max(190, Math.min(W * 0.58, vh * 0.38, 300)));
+  if (host.dataset.chart === "sheet") {
+    // in a position's drawer the chart takes the height its card leaves it
+    if (host.closest(".psheet-chart") && host.clientHeight > 0) return Math.round(Math.max(120, Math.min(host.clientHeight, 560)));
+    return Math.round(Math.max(190, Math.min(W * 0.58, vh * 0.38, 300)));
+  }
   const card = host.closest<HTMLElement>(".fit");
   if (card && matchMedia("(min-width: 1024px)").matches) {
     const rest = card.offsetHeight - host.offsetHeight;
@@ -2528,6 +2558,17 @@ document.addEventListener("click", (event) => {
       if (!pop) return;
       pop.hidden = !pop.hidden;
       el.setAttribute("aria-expanded", String(!pop.hidden));
+      return;
+    }
+    case "ptab": {
+      const sheet = el.closest<HTMLElement>(".psheet");
+      if (!sheet) return;
+      posTab[id] = v as PosTab;
+      sheet.dataset.ptab = v;
+      for (const t of sheet.querySelectorAll<HTMLElement>(".ptab")) t.setAttribute("aria-selected", String(t.dataset.v === v));
+      for (const panel of sheet.querySelectorAll<HTMLElement>(".ppanel")) panel.hidden = panel.dataset.panel !== v;
+      // a phone shows the chart in place of the panels, so it is drawn at its real size once visible
+      if (v === "chart") drawChartsOnce();
       return;
     }
     case "how-next":
