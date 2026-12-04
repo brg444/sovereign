@@ -2104,7 +2104,7 @@ function chartHeight(host: HTMLElement, W: number): number {
   const vh = window.innerHeight;
   if (host.dataset.chart === "sheet") return Math.round(Math.max(190, Math.min(W * 0.58, vh * 0.38, 300)));
   const card = host.closest<HTMLElement>(".fit");
-  if (card && matchMedia("(min-width: 1101px)").matches) {
+  if (card && matchMedia("(min-width: 1024px)").matches) {
     const rest = card.offsetHeight - host.offsetHeight;
     const bar = document.querySelector<HTMLElement>(".bar")?.offsetHeight ?? 70;
     const main = card.parentElement?.querySelector<HTMLElement>(".split-main");
@@ -2134,7 +2134,7 @@ function chartHeight(host: HTMLElement, W: number): number {
  */
 function fitTermSheet(): void {
   const main = document.getElementById("main");
-  if (!main || !document.querySelector(".ts-col") || !matchMedia("(min-width: 1101px)").matches) {
+  if (!main || !document.querySelector(".ts-col") || !matchMedia("(min-width: 1024px)").matches) {
     main?.classList.remove("fitting", "snug", "tight-1", "tight-2");
     main?.style.removeProperty("--air");
     for (const el of main?.querySelectorAll(".gone") ?? []) el.classList.remove("gone");
@@ -2193,12 +2193,13 @@ function fitTermSheet(): void {
  * The staged steps follow the same rule as the term sheets: on a desktop
  * window a step fits the screen without scrolling. Their spacing already
  * follows the window's height; when a short window still runs over, the
- * spacing closes up, then secondary lines give way (.st-fit-1 and .st-fit-2 in
- * brand.css); the type never shrinks. Phones follow the same rule against the
- * space between the bar and the tab bar. Past that the page scrolls, as a
- * tablet's single column does.
+ * spacing closes up, then secondary lines give way, then a deal's outcomes sit
+ * abreast and its summary of the risks gives way to the acknowledgment
+ * (.st-fit-1 to .st-fit-4 in brand.css); the type never shrinks. Phones
+ * follow the same rule against the space between the bar and the tab bar.
+ * Past that the page scrolls, as a tablet's single column does.
  */
-const STAGED_FIT = ["st-fit-1", "st-fit-2"];
+const STAGED_FIT = ["st-fit-1", "st-fit-2", "st-fit-3", "st-fit-4"];
 
 function fitStaged(): void {
   const main = document.getElementById("main");
@@ -2206,7 +2207,7 @@ function fitStaged(): void {
   drawChartsOnce();
   if (!main) return;
   const phone = matchMedia("(max-width: 700px)").matches;
-  if (!phone && !matchMedia("(min-width: 1101px)").matches) return;
+  if (!phone && !matchMedia("(min-width: 1024px)").matches) return;
   const first = main.querySelector<HTMLElement>(".st-cols, .st-start");
   if (!first) return;
   const fits = phone

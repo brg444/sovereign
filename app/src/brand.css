@@ -380,7 +380,7 @@ a:hover { color: var(--term); }
 }
 
 /* tablets: one column, the results right under the composer */
-@media (max-width: 1100px) {
+@media (max-width: 1023px) {
   .split, .split:has(> .split-half) { grid-template-columns: minmax(0, 1fr); }
   .split-side.fit { position: static; }
 }
@@ -493,7 +493,12 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .ts-inline .ts-d { margin: 0; }
 .home-act { display: none; }
 .ts-split { grid-template-columns: minmax(0, 1.28fr) minmax(380px, .72fr); }
-@media (max-width: 1100px) { .ts-split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1023px) { .ts-split { grid-template-columns: minmax(0, 1fr); } }
+/* the narrowest two-column windows give the values the room, so their choices keep to one line */
+@media (min-width: 1024px) and (max-width: 1180px) {
+  .ts-split { grid-template-columns: minmax(0, 1.28fr) minmax(330px, .72fr); }
+  .ts-row { grid-template-columns: 132px minmax(0, 1fr); column-gap: 16px; }
+}
 .ts-keep { margin: 10px 0 0; padding: 8px 12px; background: var(--termbg); color: var(--ink); font-size: 14.5px; line-height: 1.45; }
 .ts-keep b { color: var(--term); font-weight: 600; }
 /* short laptop screens keep the price line, the callout and the legend;
@@ -660,7 +665,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 /* ---------------------------------------------------------------------------
  * Staged flows (staged.ts): one question per step. They live inside the same
  * shell as every other page and follow its viewport rules: the page's gutters
- * and two-column split (.split.ts-split), one column from 1100px down, phone
+ * and two-column split (.split.ts-split), one column below 1024px, phone
  * rules from 700px, the tab bar from 560px, and on a desktop window each step
  * fits the screen without scrolling. Spacing follows the window's height, and
  * fitStaged() in main.ts lets secondary lines give way (.st-fit-1, -2) when
@@ -814,8 +819,19 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .st-fit-2 .st-terms .kv { padding-top: 4px; padding-bottom: 4px; }
 .st-fit-2 .st-terms .st-h { margin-top: 12px; padding-top: 10px; }
 .st-fit-2 .st-sub, .st-fit-2 .st-facts, .st-fit-2 .st-fine, .st-fit-2 .st-help, .st-fit-2 .st-cap { display: none; }
+/* a deal on a short laptop window: the three outcomes sit abreast and the status
+   line joins the button, so the acknowledgment and the button stay on screen */
+@media (min-width: 1024px) {
+  .st-fit-3 .st-outs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .st-fit-3 .st-out { padding-left: 14px; padding-right: 14px; }
+  .st-fit-3 .st-deal .firm-line { flex: 1 1 0; min-width: 12em; }
+  /* last of all, the side's summary of the risks gives way: the acknowledgment
+     beside it states the same, and the full terms stay a click away */
+  .st-fit-4 .st-wide > .st-h, .st-fit-4 .st-wide > .st-take { display: none; }
+  .st-fit-4 .st-wide > .st-full { margin-top: 10px; }
+}
 
-@media (max-width: 1100px) {
+@media (max-width: 1023px) {
   .st-narrow { display: block; }
   .st-wide { display: none; }
 }
@@ -984,6 +1000,16 @@ a, button, .st-opt, .st-card, .st-amt, .check, .field, .theme, .wallet {
 .nav a { white-space: nowrap; }
 .site-foot { width: 100%; }
 @media (max-width: 900px) { .top > .net { display: none; } }
+/* narrower desktops: the bar keeps one row, closing up and letting its extras go first */
+@media (min-width: 901px) and (max-width: 1200px) {
+  .top, .nav { column-gap: 18px; }
+}
+@media (min-width: 901px) and (max-width: 1140px) {
+  .brand .b2, .wallet .bal { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1000px) {
+  .top > .miners { display: none; }
+}
 
 /* footer: one quiet band below every page, reached by scrolling */
 .site-foot { border-top: 1px solid var(--rule); }
