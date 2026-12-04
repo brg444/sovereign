@@ -467,12 +467,15 @@ export async function collectReplies(opts: {
  */
 export function watchPositions(opts: {
   relays: string[];
+  authors?: string[];
   onPosition: (position: OptionPosition, signerPubkey: string) => void;
 }): { close(): void } {
+  const filter: Record<string, unknown> = { kinds: [POSITION_KIND], "#t": [POSITION_TAG] };
+  if (opts.authors?.length) filter.authors = opts.authors;
   const sub = subscribeRelay(
     quoteRelay(opts.relays),
     "positions",
-    { kinds: [POSITION_KIND], "#t": [POSITION_TAG] },
+    filter,
     (event) => {
       const position = readPosition(event);
       if (position) opts.onPosition(position, event.pubkey);

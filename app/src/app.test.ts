@@ -752,6 +752,8 @@ test("positions list renders a side-1 kind-3 Upside position with its icon and c
     spotCents: "6000000",
     fundingTxid: "55".repeat(32),
     fillTxid: "66".repeat(32),
+    refundTxid: "",
+    vaultTxid: "66".repeat(32),
     settleTxid: "",
     walletTxid: "",
     received: "",

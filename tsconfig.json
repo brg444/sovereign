@@ -13,6 +13,7 @@
     "types": ["node"]
   },
   "include": [
+    "client/**/*.ts",
     "contracts/**/*.ts",
     "protocol/**/*.ts",
     "oracle/**/*.ts",

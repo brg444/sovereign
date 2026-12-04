@@ -323,10 +323,28 @@ function startPageServer(siteDir) {
       return;
     }
 
+    if (url.pathname === "/oracle/fixing" && req.method === "OPTIONS") {
+      res.writeHead(204, {
+        ...SECURITY_HEADERS,
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, OPTIONS",
+        "cache-control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
     if (url.pathname === "/oracle/fixing" && req.method === "GET") {
       const expiry = url.searchParams.get("expiry");
       if (!expiry || !/^[0-9]{1,12}$/.test(expiry)) {
-        sendJson(res, 400, { error: "expiry" });
+        res.writeHead(400, {
+          ...SECURITY_HEADERS,
+          "access-control-allow-origin": "*",
+          "access-control-allow-methods": "GET, OPTIONS",
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify({ error: "expiry" }));
         return;
       }
       fetch(`${oracleUrl}/api/fixing?expiry=${expiry}`, { signal: AbortSignal.timeout(8_000) })
@@ -335,12 +353,24 @@ function startPageServer(siteDir) {
           if (res.headersSent) return;
           res.writeHead(upstream.status, {
             ...SECURITY_HEADERS,
+            "access-control-allow-origin": "*",
+            "access-control-allow-methods": "GET, OPTIONS",
             "content-type": "application/json; charset=utf-8",
             "cache-control": "no-store",
           });
           res.end(text);
         })
-        .catch(() => sendJson(res, 502, { error: "oracle" }));
+        .catch(() => {
+          if (res.headersSent) return;
+          res.writeHead(502, {
+            ...SECURITY_HEADERS,
+            "access-control-allow-origin": "*",
+            "access-control-allow-methods": "GET, OPTIONS",
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(JSON.stringify({ error: "oracle" }));
+        });
       return;
     }
 
