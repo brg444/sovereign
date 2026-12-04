@@ -565,7 +565,7 @@ export function stepView(flow: Flow, step: Step, p: Picks, ctx: Ctx, why: string
   const head = landing
     ? `<div class="st-land">
     <h1 class="st-h1">Protect the dollar value of your Bitcoin</h1>
-    <p class="st-lede">You pay once, today. If the price of Bitcoin has fallen by the date you choose, the contract pays you for that fall between two prices that you set.</p>
+    <p class="st-lede">Hedge against a falling Bitcoin price. If it ends lower on the date you pick, the contract pays you the difference, up to a limit you set.</p>
   </div>`
     : `<div class="st-top"><a class="st-back" href="${back}" aria-label="Back">${CHEV_L}</a><b>${TITLE[flow]}</b><span class="mono">${at + 1} of ${steps.length}</span></div>
   <div class="st-prog" aria-hidden="true">${steps.map((_, i) => `<i${i <= at ? ' class="on"' : ""}></i>`).join("")}</div>
