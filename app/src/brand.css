@@ -1226,3 +1226,91 @@ body.st-focus .site-foot { display: none; }
   body.ts-focus .nav { display: none; }
   body.ts-focus .act { bottom: 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
 }
+
+/* ---------------------------------------------------------------------------
+ * A position's drawer fits the window like every other screen. The sentence
+ * sits on top and two cards share the height left: one shows the position a
+ * part at a time (its value, its progress, its terms) with the actions pinned
+ * to its foot, the other the chart, which takes whatever height its card has.
+ * A phone keeps one column and moves the chart into a tab of its own.
+ * ------------------------------------------------------------------------- */
+.sheet.psheet { display: flex; flex-direction: column; overflow: hidden; padding-top: clamp(14px, 2.6vh, 26px); padding-bottom: clamp(14px, 2.6vh, 28px); }
+.psheet > .back, .psheet > .said-big { flex: none; }
+.psheet > .said-big { margin: clamp(6px, 1.4vh, 14px) 0 clamp(12px, 2.2vh, 20px); }
+.psheet-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(20px, 2.6vw, 36px); }
+.psheet-main, .psheet-chart { display: flex; flex-direction: column; min-height: 0; }
+.ptabs { flex: none; display: flex; gap: 24px; margin-top: clamp(12px, 2vh, 20px); border-bottom: 1px solid var(--hair); }
+.ptab { position: relative; height: 38px; padding: 0; background: none; color: var(--muted); font-size: 15px; font-weight: 500; cursor: pointer; }
+.ptab:hover, .ptab[aria-selected="true"] { color: var(--ink); }
+.ptab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--term); }
+.ptab-chart { display: none; }
+.ppanels { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ppanel[hidden] { display: none; }
+.ppanel .ifnow { margin-top: clamp(12px, 2vh, 18px); }
+.ppanel .rows { margin-top: 4px; font-size: 15px; }
+.ppanel .tr { padding: clamp(6px, 1.1vh, 10px) 0; }
+.ppanel .tr:first-child { border-top: 0; }
+.ppanel .more { margin-top: 4px; }
+.ppanel .more summary { padding: clamp(8px, 1.4vh, 12px) 0 2px; }
+/* the timeline reads in a glance: each step and its date or transaction on one line */
+.ppanel .ptl { gap: 12px; margin-top: clamp(12px, 2vh, 18px); }
+.ppanel .ptl li { grid-template-columns: 14px auto minmax(0, 1fr); align-items: baseline; }
+.ppanel .ptl li:not(:last-child)::after { bottom: -11px; }
+.ppanel .ptl-dot { grid-row: 1; align-self: start; }
+.ppanel .ptl-label { grid-column: 2; }
+.ppanel .ptl-detail { grid-column: 3; min-width: 0; margin: 0 0 0 12px; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.psheet-foot { flex: none; margin-top: auto; }
+.psheet-foot .btn.wide { margin-top: clamp(10px, 1.8vh, 16px); }
+.psheet-foot .status { margin-top: 10px; font-size: 14.5px; }
+.psheet-chart > .h3, .psheet-chart > .sub, .psheet-chart > .legend { flex: none; }
+.psheet-chart .chart { flex: 1 1 0; min-height: 0; overflow: hidden; }
+@media (min-width: 701px) and (max-height: 720px) {
+  .psheet .pos-title { font-size: 19px; }
+  .psheet .pos-hero .status { font-size: 14px; }
+  .psheet .ifnow { padding: 12px 16px; }
+  .psheet-chart > .sub { font-size: 13.5px; }
+}
+@media (min-width: 701px) and (max-height: 660px) {
+  /* the terms tab shows the terms; the hero keeps its title */
+  .psheet[data-ptab="terms"] .pos-hero .status, .psheet[data-ptab="terms"] .pos-when { display: none; }
+}
+@media (min-width: 701px) and (max-height: 620px) {
+  .psheet > .said-big { font-size: 21px; }
+  .psheet .pos-icon { width: 34px; height: 34px; }
+  .psheet .ptab { height: 34px; }
+  .psheet-foot .btn.wide { height: 46px; }
+}
+/* a phone: one column, the chart is a tab, and the cards give way to the sheet itself */
+@media (max-width: 700px) {
+  .sheet.psheet { padding: 10px var(--gutter) calc(14px + env(safe-area-inset-bottom)); }
+  .psheet > .said-big { margin: 8px 0 12px; }
+  .psheet-body { display: flex; flex-direction: column; gap: 0; }
+  .psheet-main, .psheet-chart { display: contents; }
+  .psheet .pos-hero { order: 1; }
+  .psheet .ptabs { order: 2; margin-top: 12px; gap: 20px; }
+  .psheet .ppanels { order: 3; }
+  .psheet-chart > * { order: 3; }
+  .psheet-foot { order: 4; padding-top: 4px; }
+  .ptab-chart { display: block; }
+  .psheet:not([data-ptab="chart"]) .psheet-chart > * { display: none; }
+  .psheet[data-ptab="chart"] .ppanels { display: none; }
+  .psheet-chart > .h3 { margin-top: 14px; font-size: 16px; }
+  .psheet-chart > .sub { font-size: 13.5px; }
+  .psheet-chart .chart { flex: 1 1 0; min-height: 0; }
+  .psheet .pos-title { font-size: 20px; }
+  .psheet .pos-hero .status { font-size: 14px; }
+  /* a narrow screen keeps each step's date under it, whole */
+  .ppanel .ptl { gap: 10px; }
+  .ppanel .ptl li { grid-template-columns: 14px minmax(0, 1fr); }
+  .ppanel .ptl li:not(:last-child)::after { bottom: -9px; }
+  .ppanel .ptl-dot { grid-row: 1 / span 2; }
+  .ppanel .ptl-detail { grid-column: 2; margin: 1px 0 0; text-align: left; }
+}
+@media (max-width: 700px) and (max-height: 760px) {
+  .psheet > .said-big { font-size: 20px; }
+  .psheet .pos-icon { width: 34px; height: 34px; }
+  .psheet .ptab { height: 34px; }
+  .psheet-foot .btn.wide { height: 46px; }
+  /* the chart tab gives the chart the hero's explanation and its own */
+  .psheet[data-ptab="chart"] .pos-hero .status, .psheet[data-ptab="chart"] .pos-when, .psheet-chart > .sub { display: none; }
+}
