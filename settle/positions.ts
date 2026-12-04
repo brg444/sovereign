@@ -53,12 +53,44 @@ export function manualPositions(body: unknown): OptionPosition[] {
   return positions;
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** Parse optional comma-separated 64-hex desk pubkeys (`DESK_PUBKEYS`). Empty/unset means null (unpinned). */
+export function parseDeskPubkeys(raw: string | undefined): ReadonlySet<string> | null {
+  const clean = raw?.trim();
+  if (!clean) return null;
+  const keys = clean
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (!keys.length) return null;
+  for (const key of keys) {
+    if (!HEX64.test(key)) throw new Error(`invalid DESK_PUBKEYS entry: ${key}`);
+  }
+  return new Set(keys);
+}
+
+/** True when `signerPubkey` is allowed under optional pinned `allowedDesks`. */
+export function isTrustedDeskSigner(signerPubkey: string, allowedDesks: ReadonlySet<string> | null): boolean {
+  if (!allowedDesks) return true;
+  return allowedDesks.has(signerPubkey.trim().toLowerCase());
+}
+
+/**
+ * Canonical, unforgeable watch key for a filled vault: binds both the derived
+ * vault address and its fill transaction so an attacker reusing a public `rfq_id`
+ * can never overwrite or shadow a real vault.
+ */
+export function positionKey(position: Pick<OptionPosition, "vault_address" | "fill_txid">): string {
+  return `${position.vault_address}:${position.fill_txid}`;
+}
+
 /** One public position event. Incomplete or sealed RFQ payloads are skipped. */
 export function positionFromAnnouncement(body: unknown): WatchPosition | null {
   const row = parsePosition(body);
   if (!row) return null;
   return {
-    id: row.rfq_id,
+    id: positionKey(row),
     rfqId: row.rfq_id,
     side: row.side,
     kind: row.kind,

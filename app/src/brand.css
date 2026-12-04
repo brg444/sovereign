@@ -574,6 +574,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 }
 .nav .ts { display: none; }
 .warn-note { display: block; margin-top: 6px; color: var(--fix); font-weight: 500; }
+.firm-line .warn-note { margin-top: 0; }
 .fine.warn-note { color: var(--fix); }
 .act-sum.warn-note { margin-top: 0; }
 

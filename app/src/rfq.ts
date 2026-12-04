@@ -85,6 +85,8 @@ const REFUSALS: Record<string, string> = {
   "desk busy": "it is busy; try again in a moment",
   "oracle stale": "the oracle’s price is out of date",
   "price basis": "the oracle and the exchanges disagree on the price",
+  "rfq_id used": "that quote request was already used; ask again for a fresh price",
+  "invalid request": "those quote terms are not valid",
 };
 
 export function refusalSentence(reason: string): string {

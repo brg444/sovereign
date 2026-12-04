@@ -24,7 +24,15 @@ import {
   serviceOrigin,
   type OracleFixing,
 } from "./oracle.ts";
-import { duePositions, manualPositions, settlementPositions, termsFor } from "./positions.ts";
+import {
+  duePositions,
+  isTrustedDeskSigner,
+  manualPositions,
+  parseDeskPubkeys,
+  positionFromAnnouncement,
+  settlementPositions,
+  termsFor,
+} from "./positions.ts";
 import { Progress } from "./progress.ts";
 import { refundOptionQuote, settleHashpricePosition, settleOptionQuote, settleTokenizedPool } from "./vault.ts";
 
@@ -55,6 +63,7 @@ const defaults = networkProfile(requestedNetwork);
 const relayList = (process.env.RELAYS ?? DEFAULT_RELAYS.join(",")).split(",").map((item) => item.trim()).filter(Boolean);
 const relay = quoteRelay(relayList);
 const positionsFile = process.env.POSITIONS?.trim() || "";
+const allowedDesks = parseDeskPubkeys(process.env.DESK_PUBKEYS);
 const oracleUrl = serviceOrigin(required("ORACLE_URL"));
 const dataDir = process.env.DATA_DIR?.trim() || "data";
 const port = Number(process.env.PORT ?? "8790");
@@ -81,6 +90,7 @@ let polling = false;
 let watching = 0;
 let watchingPools = 0;
 let oraclePkFilter: string | null = null;
+const MAX_KNOWN_POOLS = 1_000;
 const noted = new Set<string>();
 const knownPools = new Map<string, PoolAnnouncement>();
 const knownHashpricePools = new Map<string, HashpricePositionAnnouncement>();
@@ -90,6 +100,65 @@ let lastMainnetBlockHeight = 0;
 function matchesOurOracle(oraclePkHex: string): boolean {
   if (!oraclePkFilter) return true;
   return oraclePkHex.toLowerCase() === oraclePkFilter;
+}
+
+function positionAddressValid(position: OptionPosition): boolean {
+  const watch = positionFromAnnouncement(position);
+  if (!watch) return false;
+  try {
+    const terms = termsFor(watch, client.serverKey, client.emulatorKey!, profile.hrp);
+    return bindContracts(terms).vaultAddress === position.vault_address;
+  } catch {
+    return false;
+  }
+}
+
+function poolAddressValid(pool: PoolAnnouncement): boolean {
+  try {
+    return bindTokenizedPool({
+      kind: pool.kind,
+      strike: BigInt(pool.strike),
+      limit: BigInt(pool.limit),
+      collateral: BigInt(pool.collateral),
+      expiry: BigInt(pool.expiry),
+      oraclePk: hexToBytes(pool.oracle_pubkey),
+      pulseKey: hexToBytes(pool.pulse_key),
+      ctrlId: pool.ctrl_id,
+      longId: pool.long_id,
+      shortId: pool.short_id,
+      operatorExitDelay: BigInt(pool.operator_exit_delay),
+      programId: pool.program_id,
+      serverKey: client.serverKey,
+      emulatorKey: client.emulatorKey!,
+      hrp: profile.hrp,
+    }).poolAddress === pool.pool_address;
+  } catch {
+    return false;
+  }
+}
+
+function hpPoolAddressValid(pool: HashpricePositionAnnouncement): boolean {
+  try {
+    return bindHashpricePosition({
+      startBlock: BigInt(pool.start_block),
+      endBlock: BigInt(pool.end_block),
+      collateral: BigInt(pool.collateral),
+      strike: BigInt(pool.strike),
+      oraclePk: hexToBytes(pool.oracle_pubkey),
+      pulseKey: hexToBytes(pool.pulse_key),
+      ctrlId: pool.ctrl_id,
+      longCallId: pool.long_call_id,
+      shortCallId: pool.short_call_id,
+      longPutId: pool.long_put_id,
+      shortPutId: pool.short_put_id,
+      operatorExitDelay: BigInt(pool.operator_exit_delay),
+      serverKey: client.serverKey,
+      emulatorKey: client.emulatorKey!,
+      hrp: profile.hrp,
+    }).poolAddress === pool.pool_address;
+  } catch {
+    return false;
+  }
 }
 
 const MAX_NOTED_KEYS = 2_000;
@@ -134,23 +203,31 @@ async function loadManual() {
   }
 }
 
-function onPosition(position: OptionPosition) {
+function onPosition(position: OptionPosition, signerPubkey: string) {
+  if (!isTrustedDeskSigner(signerPubkey, allowedDesks)) return;
   if (!matchesOurOracle(position.oracle_pubkey)) return;
+  if (!positionAddressValid(position)) return;
   if (!progress.remember(position)) return;
   void progress.save().catch((err) => {
     console.error("progress save", err instanceof Error ? err.message : err);
   });
 }
 
-function onPool(pool: PoolAnnouncement) {
+function onPool(pool: PoolAnnouncement, signerPubkey: string) {
+  if (!isTrustedDeskSigner(signerPubkey, allowedDesks)) return;
   if (!matchesOurOracle(pool.oracle_pubkey)) return;
-  knownPools.set(pool.pool_id, pool);
+  if (knownPools.has(pool.pool_address) || knownPools.size >= MAX_KNOWN_POOLS) return;
+  if (!poolAddressValid(pool)) return;
+  knownPools.set(pool.pool_address, pool);
   watchingPools = knownPools.size + knownHashpricePools.size;
 }
 
-function onHashpricePool(pool: HashpricePositionAnnouncement) {
+function onHashpricePool(pool: HashpricePositionAnnouncement, signerPubkey: string) {
+  if (!isTrustedDeskSigner(signerPubkey, allowedDesks)) return;
   if (!matchesOurOracle(pool.oracle_pubkey)) return;
-  knownHashpricePools.set(pool.pool_id, pool);
+  if (knownHashpricePools.has(pool.pool_address) || knownHashpricePools.size >= MAX_KNOWN_POOLS) return;
+  if (!hpPoolAddressValid(pool)) return;
+  knownHashpricePools.set(pool.pool_address, pool);
   watchingPools = knownPools.size + knownHashpricePools.size;
 }
 
@@ -191,13 +268,19 @@ async function tryVoid(
 async function progressDue() {
   await loadManual();
   const now = Math.floor(Date.now() / 1000);
+  if (progress.prune(now) > 0) {
+    void progress.save().catch((err) => {
+      console.error("progress save", err instanceof Error ? err.message : err);
+    });
+  }
   const positions = settlementPositions(progress.positions());
   watching = positions.length;
-  const due = duePositions(positions, now, progress.ids());
-  const poolRows = [...knownPools.values()].map((pool) => ({ id: `pool:${pool.pool_id}`, expiry: pool.expiry, pool }));
-  const hpPoolRows = [...knownHashpricePools.values()].filter((pool) => !progress.ids().has(`hp:${pool.pool_id}`));
+  const doneIds = progress.ids();
+  const due = duePositions(positions, now, doneIds);
+  const poolRows = [...knownPools.values()].map((pool) => ({ id: `pool:${pool.pool_address}`, expiry: pool.expiry, pool }));
+  const hpPoolRows = [...knownHashpricePools.values()].filter((pool) => !doneIds.has(`hp:${pool.pool_address}`));
   watchingPools = poolRows.length + knownHashpricePools.size;
-  const duePools = duePositions(poolRows, now, progress.ids());
+  const duePools = duePositions(poolRows, now, doneIds);
   if (!due.length && !duePools.length && !hpPoolRows.length) return;
 
   if (hpPoolRows.length > 0 && now - lastHpHeightCheckAt >= 30) {
@@ -413,7 +496,7 @@ async function progressDue() {
         attestation: fetched.attestation,
       });
       if (outcome.result === "settled") {
-        progress.note(`hp:${pool.pool_id}`, outcome.txid);
+        progress.note(`hp:${pool.pool_address}`, outcome.txid);
         await progress.save().catch((err) => {
           console.error("progress save", pool.pool_id, err instanceof Error ? err.message : err);
         });

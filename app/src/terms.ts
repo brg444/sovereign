@@ -193,21 +193,26 @@ export function clientAt(terms: OptionTerms, priceCents: number): bigint {
   return terms.side === 0 ? split.writer : split.holder;
 }
 
+/** Standalone bought upside option (call `kind 0` or call spread `kind 3`): plotted against zero, not holding BTC. */
+export function isBoughtCall(terms: Pick<OptionTerms, "side" | "kind">): boolean {
+  return terms.side === 1 && (terms.kind === 0 || terms.kind === 3);
+}
+
 /**
  * The client's Bitcoin at expiry, with the premium counted: Earn keeps what the
  * vault returns plus the premium it was paid; Protect keeps its own Bitcoin plus
- * the payout, less the premium it paid; Upside nets the payout against the premium.
+ * the payout, less the premium it paid; bought calls/Upside net the payout against the premium.
  */
 export function clientBitcoinAt(terms: OptionTerms, premium: bigint, priceCents: number): bigint {
   const fromVault = clientAt(terms, priceCents);
   if (terms.side === 0) return fromVault + premium;
-  if (terms.kind === 3) return fromVault - premium;
+  if (isBoughtCall(terms)) return fromVault - premium;
   return terms.notional + fromVault - premium;
 }
 
 /**
- * Dollar value at expiry of the client's position, and of not trading. Upside
- * is a result against nothing, so its comparison line is zero.
+ * Dollar value at expiry of the client's position, and of not trading. Bought calls
+ * and Upside are results against nothing, so their comparison line is zero.
  *
  * The upfront BTC premium is valued once in dollars at `premiumSpotCents`
  * (the BTC price when the trade opens, or the quote spot for previews) and
@@ -223,11 +228,12 @@ export function valueAt(
   const dollars = priceCents / 100;
   const premDollars = (Number(premium) / 1e8) * (premiumSpotCents / 100);
   const fromVault = clientAt(terms, priceCents);
-  const baseBtc = terms.side === 0 ? fromVault : terms.kind === 3 ? fromVault : terms.notional + fromVault;
+  const callBuyer = isBoughtCall(terms);
+  const baseBtc = terms.side === 0 ? fromVault : callBuyer ? fromVault : terms.notional + fromVault;
   const baseUsd = (Number(baseBtc) / 1e8) * dollars;
   return {
     with: terms.side === 0 ? baseUsd + premDollars : baseUsd - premDollars,
-    without: terms.kind === 3 ? 0 : (Number(terms.notional) / 1e8) * dollars,
+    without: callBuyer ? 0 : (Number(terms.notional) / 1e8) * dollars,
   };
 }
 

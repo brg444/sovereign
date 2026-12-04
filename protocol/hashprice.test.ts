@@ -7,6 +7,7 @@ import {
   btcCentsForHashpriceUsd,
   computeHashpriceMark,
   encodeHashpricePreimage,
+  fetchRealizedBlockRangeHashprice,
   hashpriceAttestationDigest,
   hashpriceLegPayoffs,
   hashpricePositionSpec,
@@ -19,6 +20,8 @@ import {
   satsPerPhDayOf,
   usdPerPhDayAt,
   verifyHashpriceAttestation,
+  type BlockRangeCache,
+  type RealizedBlockSample,
 } from "./hashprice.ts";
 import { holderPayoff } from "./payoff.ts";
 
@@ -185,4 +188,108 @@ test("hashprice attestation preimage, Schnorr verification, block mark, and bund
     { rewardSats: 315_000_000, difficulty: 110e12 },
   ]);
   assert.ok(realized > 700n && realized < 900n);
+});
+
+test("H1/H2: fetchRealizedBlockRangeHashprice sums exact per-block values past 150 blocks, enforces confirmations, caches progress, and fails closed", async () => {
+  const http = await import("node:http");
+
+  const startBlock = 973_800;
+  const endBlock = 974_000; // 200 blocks (> old 150-block snapshot shortcut)
+  const blocks = new Map<number, { height: number; difficulty: number; reward: number }>();
+  for (let h = startBlock; h < endBlock; h += 1) {
+    // Difficulty retarget halfway through the range, plus varying fees.
+    const difficulty = h < startBlock + 100 ? 148.36e12 : 145.09e12;
+    const reward = 312_500_000 + ((h - startBlock) % 7) * 1_000_000;
+    blocks.set(h, { height: h, difficulty, reward });
+  }
+  const expected = realizedHashpriceFromBlocks(
+    [...blocks.values()].map((b) => ({ rewardSats: b.reward, difficulty: b.difficulty })),
+  );
+
+  let tipHeight = endBlock + 4; // only 5 confirmations on endBlock - 1
+  let failCursor: number | null = null;
+  let omitRewardHeight: number | null = null;
+  let pageRequests = 0;
+
+  const srv = http.createServer((req, res) => {
+    const u = req.url ?? "/";
+    if (u === "/blocks/tip/height") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(String(tipHeight));
+      return;
+    }
+    const m = /^\/v1\/blocks\/(\d+)$/.exec(u);
+    if (m) {
+      pageRequests += 1;
+      const cursor = Number(m[1]);
+      if (failCursor !== null && cursor <= failCursor) {
+        res.writeHead(500);
+        res.end("upstream error");
+        return;
+      }
+      const out = [];
+      for (let h = cursor; h > cursor - 15 && h >= 0; h -= 1) {
+        const b = blocks.get(h) ?? { height: h, difficulty: 145.09e12, reward: 312_500_000 };
+        out.push({
+          height: b.height,
+          difficulty: b.difficulty,
+          extras: h === omitRewardHeight ? {} : { reward: b.reward },
+        });
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(out));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const port = (srv.address() as { port: number }).port;
+  const apiUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 5 confirmations is not yet final (default requires 6: tip >= endBlock + 5).
+    const unconfirmed = await fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl, retries: 0, retryDelayMs: 0 });
+    assert.deepEqual(unconfirmed, { currentBlock: endBlock + 4, hashpriceSats: 0n });
+
+    // 6 confirmations sums all 200 blocks with true per-block difficulty and rewards.
+    tipHeight = endBlock + 5;
+    const exact = await fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl, retries: 0, retryDelayMs: 0 });
+    assert.deepEqual(exact, { currentBlock: endBlock + 5, hashpriceSats: expected });
+
+    // Any failed page fails closed (returns null, never a partial sum).
+    failCursor = startBlock + 100;
+    const partial = await fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl, retries: 0, retryDelayMs: 0 });
+    assert.equal(partial, null);
+
+    // Any missing reward field fails closed (never substitutes snapshot reward).
+    failCursor = null;
+    omitRewardHeight = startBlock + 42;
+    const missingField = await fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl, retries: 0, retryDelayMs: 0 });
+    assert.equal(missingField, null);
+
+    // BlockRangeCache preserves already-fetched pages across failure so retry avoids refetching them.
+    omitRewardHeight = null;
+    const cached = new Map<number, RealizedBlockSample>();
+    const cache: BlockRangeCache = {
+      getBlocks: (s, e) => [...cached.values()].filter((b) => b.height >= s && b.height < e).sort((a, b) => a.height - b.height),
+      putBlocks: (rows) => {
+        for (const r of rows) cached.set(r.height, r);
+      },
+    };
+    failCursor = startBlock + 100;
+    pageRequests = 0;
+    assert.equal(
+      await fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl, cache, retries: 0, retryDelayMs: 0 }),
+      null,
+    );
+    assert.ok(cached.size >= 90, `expected top pages persisted in cache, got ${cached.size}`);
+    failCursor = null;
+    const beforeRetry = pageRequests;
+    const resumed = await fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl, cache, retries: 0, retryDelayMs: 0 });
+    assert.deepEqual(resumed, { currentBlock: endBlock + 5, hashpriceSats: expected });
+    assert.ok(pageRequests - beforeRetry < 10, `expected incremental resume, made ${pageRequests - beforeRetry} requests`);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 });

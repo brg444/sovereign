@@ -967,3 +967,60 @@ test("hashprice is staged like Earn and Protect: two positions, two questions, a
     assert.equal(/\bbitcoin\b/.test(text), false, "Bitcoin is capitalized");
   }
 });
+
+test("M3/M4/L3: bought calls label as Upside call, pasted addresses warn on dealView, and shortAddress shows 8 suffix chars", async () => {
+  const { positionTitle } = await import("./routes.ts");
+  const { shortAddress } = await import("./format.ts");
+  const { isBoughtCall } = await import("./terms.ts");
+
+  const boughtCall = {
+    rfqId: "aa".repeat(32),
+    side: 1 as const,
+    kind: 0 as const,
+    collateral: "15000",
+    premium: "613",
+    strike: "4900000",
+    limit: "0",
+    expiry: NOW + 86_400,
+    status: "settled" as const,
+    userAddress: "tark1user",
+  } as Position;
+  const title = positionTitle(boughtCall);
+  assert.ok(title.startsWith("Upside call ·") && title.includes("above $49,000"), title);
+  assert.equal(title.includes("Protection"), false);
+
+  const terms = { side: 1 as const, kind: 0 as const, strike: 4_900_000, limit: 0, floor: 0, collateral: 15_000n, notional: 15_000n, expiry: NOW + 86_400 };
+  assert.equal(isBoughtCall(terms), true);
+  assert.equal(clientBitcoinAt(terms, 613n, 4_800_000), -613n);
+  assert.equal(valueAt(terms, 613n, 5_085_981).without, 0);
+
+  // L3: 8 trailing chars distinguish addresses sharing a 57-char prefix.
+  const prefix = "tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf8";
+  assert.equal(shortAddress(`${prefix}1234rjkv`), "tark1qqc…1234rjkv");
+  assert.notEqual(shortAddress(`${prefix}1234rjkv`), shortAddress(`${prefix}5678rjkv`));
+
+  // M3: pasted address notice appears on both deal and firm screens.
+  const earn = earnTerms({ collateral: 10_000_000n, days: 30, capPct: 15, spotCents: 6_000_000, now: NOW });
+  const baseDeal: Deal = {
+    product: "earn",
+    terms: earn,
+    indicative: 100_000n,
+    spotCents: 6_000_000,
+    now: NOW,
+    agreed: true,
+    quoting: false,
+    note: "",
+    canQuote: true,
+    connected: true,
+    pastedAddress: true,
+    firm: null,
+    lapsed: false,
+  };
+  assert.ok(dealView(baseDeal).includes("Pasted address"));
+  assert.ok(
+    dealView({
+      ...baseDeal,
+      firm: { desk: "Sovereign", premium: 100_000n, sendSats: 10_000_000n, until: NOW + 60, keyMismatch: false },
+    }).includes("Pasted address"),
+  );
+});

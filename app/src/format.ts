@@ -71,7 +71,7 @@ export function clock(seconds: number): string {
 }
 
 export function shortAddress(address: string): string {
-  return address.length > 16 ? `${address.slice(0, 8)}…${address.slice(-4)}` : address;
+  return address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-8)}` : address;
 }
 
 export function esc(text: string): string {

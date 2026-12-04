@@ -48,7 +48,10 @@ export type Caps = {
 
 type FileShape = {
   quotes: QuoteRow[];
+  usedIds?: string[];
 };
+
+export const MAX_USED_RFQ_IDS = 50_000;
 
 /** Legacy book rows missing valid `side`, `kind`, or a 64-hex `oraclePubkey` cannot be registered or filled. */
 export function hasOracle(row: Partial<QuoteRow>): boolean {
@@ -129,6 +132,7 @@ export function pageQuotes(rows: readonly QuoteRow[], opts: {
 
 export class Book {
   private rows: QuoteRow[] = [];
+  private readonly usedIds = new Set<string>();
   private readonly file: string;
   private writing: Promise<void> = Promise.resolve();
 
@@ -142,10 +146,31 @@ export class Book {
     try {
       const parsed = JSON.parse(await readFile(book.file, "utf8")) as FileShape;
       book.rows = Array.isArray(parsed.quotes) ? parsed.quotes : [];
+      for (const id of parsed.usedIds ?? []) {
+        if (typeof id === "string" && id) book.recordUsed(id);
+      }
+      for (const row of book.rows) {
+        if (row?.rfqId) book.recordUsed(row.rfqId);
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     return book;
+  }
+
+  private recordUsed(rfqId: string): void {
+    if (this.usedIds.has(rfqId)) return;
+    while (this.usedIds.size >= MAX_USED_RFQ_IDS) {
+      const oldest = this.usedIds.values().next().value;
+      if (oldest === undefined) break;
+      this.usedIds.delete(oldest);
+    }
+    this.usedIds.add(rfqId);
+  }
+
+  /** True if `rfqId` has ever been issued (live, expired, or filled/pruned). */
+  hasUsed(rfqId: string): boolean {
+    return this.usedIds.has(rfqId) || this.rows.some((row) => row.rfqId === rfqId);
   }
 
   get(rfqId: string): QuoteRow | undefined {
@@ -183,16 +208,15 @@ export class Book {
     return { total, byStrike };
   }
 
-  /** One rfqId, one row. Refuses while a same-id quote is still live; replaces dead ones. */
+  /** One rfqId, forever. Refuses reuse of any previously issued id (live, expired, or filled). */
   hold(row: QuoteRow, caps: Caps, now: number): boolean {
-    const prior = this.rows.find((item) => item.rfqId === row.rfqId);
-    if (prior && liveQuote(prior, now)) return false;
-    if (prior) this.rows = this.rows.filter((item) => item.rfqId !== row.rfqId);
+    if (this.hasUsed(row.rfqId)) return false;
     const amount = BigInt(row.collateral);
     const { total, byStrike } = this.exposure(now);
     const strike = (byStrike.get(row.strike) ?? 0n) + amount;
     if (strike > caps.perStrike || total + amount > caps.total) return false;
     this.rows.push(row);
+    this.recordUsed(row.rfqId);
     return true;
   }
 
@@ -201,11 +225,15 @@ export class Book {
     if (!row) return undefined;
     row.status = status;
     if (fillTxid) row.fillTxid = fillTxid;
+    this.recordUsed(rfqId);
     return row;
   }
 
   async save(): Promise<void> {
-    const run = this.writing.then(() => writeJsonFile(this.file, { quotes: this.rows }));
+    const run = this.writing.then(() => writeJsonFile(this.file, {
+      quotes: this.rows,
+      usedIds: [...this.usedIds],
+    }));
     this.writing = run.then(() => undefined, () => undefined);
     return run;
   }

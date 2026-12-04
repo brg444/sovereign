@@ -76,25 +76,33 @@ export class RfqLimiter {
 }
 
 /**
- * Cap live unpaid quotes per client pubkey and globally so one caller cannot flood
- * arkd EventSource subscriptions or starve float reservations.
+ * Cap live unpaid quotes per client pubkey, per payout script, and globally so one caller
+ * (even rotating fresh Nostr keys for the same wallet) cannot flood arkd subscriptions or
+ * starve float reservations.
  */
 export function openQuoteCapRefusal(
-  rows: readonly Pick<QuoteRow, "status" | "deadline" | "clientPubkey">[],
+  rows: readonly (Pick<QuoteRow, "status" | "deadline" | "clientPubkey"> &
+    Partial<Pick<QuoteRow, "side" | "writerPkScript" | "holderPkScript">>)[],
   clientPubkey: string,
   now: number,
-  limits: { perClient?: number; global?: number } = {},
+  limits: { perClient?: number; global?: number; userPkScript?: string } = {},
 ): string {
   const perClientMax = limits.perClient ?? MAX_OPEN_PER_CLIENT;
   const globalMax = limits.global ?? MAX_OPEN_QUOTES;
+  const targetScript = limits.userPkScript?.trim().toLowerCase() || "";
   let clientOpen = 0;
+  let scriptOpen = 0;
   let totalOpen = 0;
   for (const row of rows) {
     if (row.status !== "open" || row.deadline <= now) continue;
     totalOpen += 1;
     if (row.clientPubkey === clientPubkey) clientOpen += 1;
+    if (targetScript && (row.side === 0 || row.side === 1)) {
+      const rowScript = (row.side === 0 ? row.writerPkScript : row.holderPkScript)?.toLowerCase();
+      if (rowScript === targetScript) scriptOpen += 1;
+    }
   }
-  if (clientOpen >= perClientMax) return "too many open quotes";
+  if (clientOpen >= perClientMax || (targetScript && scriptOpen >= perClientMax)) return "too many open quotes";
   if (totalOpen >= globalMax) return "desk busy";
   return "";
 }
@@ -105,7 +113,7 @@ export function openQuoteCapRefusal(
  */
 export async function reserveQuote(opts: {
   mutex: AsyncMutex;
-  book: Pick<Book, "list" | "hold">;
+  book: Pick<Book, "list" | "hold"> & Partial<Pick<Book, "hasUsed">>;
   row: QuoteRow;
   from: string;
   now: () => number;
@@ -119,7 +127,11 @@ export async function reserveQuote(opts: {
     const now = opts.now();
     if (opts.draining()) return { ok: false, reason: "draining" };
     if (opts.row.deadline <= now) return { ok: false, reason: "expired" };
-    const capRefusal = openQuoteCapRefusal(opts.book.list(), opts.from, now, opts.limits);
+    if (opts.book.hasUsed?.(opts.row.rfqId)) {
+      return { ok: false, reason: "rfq_id used" };
+    }
+    const userPkScript = opts.row.side === 0 ? opts.row.writerPkScript : opts.row.holderPkScript;
+    const capRefusal = openQuoteCapRefusal(opts.book.list(), opts.from, now, { ...opts.limits, userPkScript });
     if (capRefusal) return { ok: false, reason: capRefusal };
     const needed = outlay(opts.row);
     if (opts.eligibleFloat() < openOutlay(opts.book.list(), now) + needed) {

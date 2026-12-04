@@ -609,6 +609,8 @@ export type Deal = {
   /** A desk and an oracle are pinned, so firm prices can be asked for. */
   canQuote: boolean;
   connected: boolean;
+  /** True when the user pasted a raw address without connecting a wallet signing key. */
+  pastedAddress?: boolean;
   /** A firm price that still holds. */
   firm: { desk: string; premium: bigint; sendSats: bigint; until: number; keyMismatch: boolean } | null;
   /** A firm price was given and has run out. */
@@ -775,7 +777,7 @@ function firmHtml(d: Deal, firm: NonNullable<Deal["firm"]>): string {
 <h1 class="st-firm-h">${sells ? `The desk will pay you <span class="nowrap">${money} now</span>` : `Your firm price is <span class="nowrap">${money}</span>`}</h1>
 <p class="st-sub">That is ${btc(firm.premium)}${against}. The price comes from ${esc(firm.desk)}.</p>
 ${worse ? `<p class="warn-note">This is ${Math.round(Math.abs(moved) * 100)}% ${sells ? "below" : "above"} the estimate. Check it before you send.</p>` : ""}
-${firm.keyMismatch ? `<p class="warn-note">Your wallet’s signing key does not produce this address, so recovering this position on your own, without any service, is not tied to your key.</p>` : ""}
+${firm.keyMismatch ? `<p class="warn-note">Your wallet’s signing key does not produce this address, so recovering this position on your own, without any service, is not tied to your key.</p>` : d.pastedAddress ? `<p class="warn-note">Pasted address: payouts settle automatically, but recovering on your own without any service requires connecting your wallet.</p>` : ""}
 <div class="st-hold">
   <p><span>This price holds for</span><b class="mono" data-until="${firm.until}">${clock(left)}</b></p>
   <div class="st-bar" aria-hidden="true"><i style="width: ${Math.min(100, Math.round((left / QUOTE_TTL_S) * 100))}%; animation-duration: ${left}s"></i></div>
@@ -835,6 +837,7 @@ export function dealView(d: Deal): string {
   <div class="st-go">
     ${button}
     <p class="st-fine">Nothing is sent at this step. The desk’s price holds for ${QUOTE_TTL_S} seconds once you ask.</p>
+    ${d.pastedAddress ? `<p class="warn-note">Pasted address: payouts settle automatically, but recovering on your own without any service requires connecting your wallet.</p>` : ""}
     <p class="firm-line" role="status">${status}</p>
   </div>
 </div>`;

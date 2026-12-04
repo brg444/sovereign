@@ -374,24 +374,50 @@ test("GET /api/hashprice combines latest DIA spot with the hashprice feed", asyn
   }
 });
 
-test("GET /api/hashprice/attestation returns 425 before endBlock, then signs and locks one attestation per range", async () => {
+test("H2: GET /api/hashprice/attestation is strictly read-only, requires admin range registration and 6 confirmations, and prevents equivocation", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-oracle-hp-att-"));
   const oracleKey = secret(15);
   const oraclePk = schnorr.getPublicKey(oracleKey);
   let blockHeight = 978_500;
   let reportedSats = 1_310_000n;
+  let pullCalls = 0;
   const oracle = await createOracle({
     dataDir: dir,
+    adminToken: "hp-admin",
     oracleKey,
     finalizeEveryMs: 0,
     now: () => RECORDED.time,
-    pullBlockRangeHashprice: async () => ({ currentBlock: blockHeight, hashpriceSats: reportedSats }),
+    pullBlockRangeHashprice: async () => {
+      pullCalls += 1;
+      return { currentBlock: blockHeight, hashpriceSats: reportedSats };
+    },
   });
   try {
+    // Public GET for an unregistered range returns 404 without signing, fetching, or writing SQLite.
+    const unknown = await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800");
+    assert.equal(unknown.status, 404);
+    assert.equal(pullCalls, 0);
+    assert.equal((await call(oracle.url, "/api/status")).json.hashpriceAttestationCount, 0);
+
+    // Registration requires admin bearer auth.
+    assert.equal((await call(oracle.url, "/api/hashprice/ranges", { startBlock: 978_480, endBlock: 982_800 })).status, 401);
+    const reg = await call(oracle.url, "/api/hashprice/ranges", { startBlock: 978_480, endBlock: 982_800 }, "hp-admin");
+    assert.equal(reg.status, 200);
+    assert.equal(reg.json.duplicate, false);
+
+    // Registered range returns 425 until background finalizer commits after 6 confirmations (endBlock + 5).
     const early = await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800");
     assert.equal(early.status, 425);
+    assert.equal(pullCalls, 0);
 
-    blockHeight = 982_805;
+    blockHeight = 982_804; // only 5 confirmations on block 982_799
+    assert.equal(await oracle.finalizeHashpriceRanges(), 0);
+    assert.equal((await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800")).status, 425);
+
+    blockHeight = 982_805; // 6 confirmations reached
+    assert.equal(await oracle.finalizeHashpriceRanges(), 1);
+    assert.equal(await oracle.finalizeHashpriceRanges(), 0);
+
     const first = await call(oracle.url, "/api/hashprice/attestation?startBlock=978480&endBlock=982800");
     assert.equal(first.status, 200);
     assert.equal(first.json.hashprice, "1310000");

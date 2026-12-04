@@ -52,8 +52,14 @@ const oracle = await createOracle({
   gridS,
   pull: () => feed.latest(),
   pullHashprice: (spotCents) => fetchNetworkHashprice({ apiUrl: hashpriceApiUrl, spotCents }),
-  pullBlockRangeHashprice: (startBlock, endBlock) =>
-    fetchRealizedBlockRangeHashprice({ startBlock, endBlock, apiUrl: hashpriceApiUrl }),
+  pullBlockRangeHashprice: (startBlock, endBlock, cache) =>
+    fetchRealizedBlockRangeHashprice({
+      startBlock,
+      endBlock,
+      apiUrl: hashpriceApiUrl,
+      cache,
+      maxPages: 40,
+    }),
   sampleEveryMs: sampleInterval,
 });
 onDiaIntent = (intent) => {

@@ -55,6 +55,33 @@ export function openSealed(secretKey: Uint8Array, event: { pubkey: string; conte
   }
 }
 
+/**
+ * Decrypt a sealed NIP-44 RFQ frame and preserve a valid-looking `rfq_id` when an
+ * `rfq_request` fails strict schema validation so the desk can send an immediate refusal
+ * instead of forcing the caller to wait for a timeout.
+ */
+export function inspectSealed(
+  secretKey: Uint8Array,
+  event: { pubkey: string; content: string },
+): { ok: true; message: Wire } | { ok: false; invalidRfqId?: string } {
+  try {
+    const conversationKey = getConversationKey(secretKey, event.pubkey);
+    const text = decrypt(event.content, conversationKey);
+    const raw: unknown = JSON.parse(text);
+    const message = parseWire(raw);
+    if (message) return { ok: true, message };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const rec = raw as { type?: unknown; rfq_id?: unknown };
+      if (rec.type === "rfq_request" && typeof rec.rfq_id === "string" && /^[0-9a-zA-Z_-]{8,128}$/.test(rec.rfq_id)) {
+        return { ok: false, invalidRfqId: rec.rfq_id };
+      }
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export type Incoming = {
   from: string;
   message: Wire;
@@ -308,6 +335,7 @@ export function connectTransport(opts: {
   relays: string[];
   secretKey: Uint8Array;
   onMessage: (incoming: Incoming) => void;
+  onInvalid?: (info: { from: string; rfqId: string }) => void;
 }): Transport {
   const pubkey = nostrPubkey(opts.secretKey);
   const sub = subscribeRelay(
@@ -315,8 +343,9 @@ export function connectTransport(opts: {
     "desk",
     { kinds: [RFQ_KIND], "#p": [pubkey] },
     (event) => {
-      const message = openSealed(opts.secretKey, event);
-      if (message) opts.onMessage({ from: event.pubkey, message });
+      const opened = inspectSealed(opts.secretKey, event);
+      if (opened.ok) opts.onMessage({ from: event.pubkey, message: opened.message });
+      else if (opened.invalidRfqId && opts.onInvalid) opts.onInvalid({ from: event.pubkey, rfqId: opened.invalidRfqId });
     },
   );
   return {
@@ -438,7 +467,7 @@ export async function collectReplies(opts: {
  */
 export function watchPositions(opts: {
   relays: string[];
-  onPosition: (position: OptionPosition) => void;
+  onPosition: (position: OptionPosition, signerPubkey: string) => void;
 }): { close(): void } {
   const sub = subscribeRelay(
     quoteRelay(opts.relays),
@@ -446,7 +475,7 @@ export function watchPositions(opts: {
     { kinds: [POSITION_KIND], "#t": [POSITION_TAG] },
     (event) => {
       const position = readPosition(event);
-      if (position) opts.onPosition(position);
+      if (position) opts.onPosition(position, event.pubkey);
     },
   );
   return { close: () => sub.close() };
@@ -458,7 +487,7 @@ export function watchPositions(opts: {
  */
 export function watchPools(opts: {
   relays: string[];
-  onPool: (pool: PoolAnnouncement) => void;
+  onPool: (pool: PoolAnnouncement, signerPubkey: string) => void;
 }): { close(): void } {
   const sub = subscribeRelay(
     quoteRelay(opts.relays),
@@ -466,7 +495,7 @@ export function watchPools(opts: {
     { kinds: [POSITION_KIND], "#t": [POOL_TAG] },
     (event) => {
       const pool = readPoolAnnouncement(event);
-      if (pool) opts.onPool(pool);
+      if (pool) opts.onPool(pool, event.pubkey);
     },
   );
   return { close: () => sub.close() };
@@ -477,7 +506,7 @@ export function watchPools(opts: {
  */
 export function watchHashpricePools(opts: {
   relays: string[];
-  onPool: (pool: HashpricePositionAnnouncement) => void;
+  onPool: (pool: HashpricePositionAnnouncement, signerPubkey: string) => void;
 }): { close(): void } {
   const sub = subscribeRelay(
     quoteRelay(opts.relays),
@@ -485,7 +514,7 @@ export function watchHashpricePools(opts: {
     { kinds: [POSITION_KIND], "#t": [HASHPRICE_POOL_TAG] },
     (event) => {
       const pool = readHashpricePoolAnnouncement(event);
-      if (pool) opts.onPool(pool);
+      if (pool) opts.onPool(pool, event.pubkey);
     },
   );
   return { close: () => sub.close() };

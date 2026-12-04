@@ -3,7 +3,7 @@ import {
   type HashpriceBundleSide,
   type PoolTradeAction,
 } from "../../protocol/hashprice.ts";
-import { valueAt, type OptionTerms } from "./terms.ts";
+import { isBoughtCall, valueAt, type OptionTerms } from "./terms.ts";
 
 // One plot for both products: Bitcoin's price on the date along the x axis, the
 // dollar value of the client's position up the y axis. Grey is simply holding the
@@ -97,7 +97,7 @@ export function valueChart(terms: OptionTerms, premium: bigint, options: ChartOp
   parts.push(`<path class="unprot" d="${path("without")}"></path>`);
   parts.push(`<path class="prot" d="${path("with")}"></path>`);
   // The scrubber (main.ts attachScrub) moves these to the price under the pointer.
-  parts.push(`<g class="scrub" visibility="hidden"><line class="scrub-x" y1="${top}" y2="${baseY}"></line>${terms.kind === 3 ? "" : `<circle class="scrub-without" r="3.5"></circle>`}<circle class="scrub-with" r="4.5"></circle></g>`);
+  parts.push(`<g class="scrub" visibility="hidden"><line class="scrub-x" y1="${top}" y2="${baseY}"></line>${isBoughtCall(terms) ? "" : `<circle class="scrub-without" r="3.5"></circle>`}<circle class="scrub-with" r="4.5"></circle></g>`);
 
   if (options.fixCents !== undefined) {
     const fx = X(Math.min(x1, Math.max(x0, options.fixCents)));

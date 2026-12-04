@@ -48,12 +48,27 @@ export type StoredFixing = {
 export type StoredHashpriceAttestation = {
   startBlock: number;
   endBlock: number;
-  /** Realized sats earned per 1 PH/s across `[startBlock, endBlock]`. */
+  /** Realized sats earned per 1 PH/s across `[startBlock, endBlock)`. */
   hashprice: string;
   /** 64-byte BIP340 Schnorr signature from `oraclePk` over `hashpriceAttestationDigest`. */
   oracleSig: string;
   attestedAt: number;
 };
+
+export type StoredHashpriceRange = {
+  startBlock: number;
+  endBlock: number;
+  registeredAt: number;
+};
+
+export type StoredBitcoinBlock = {
+  height: number;
+  rewardSats: number;
+  difficulty: number;
+};
+
+/** Maximum pending (unattested) hashprice block ranges registered at once. */
+export const MAX_HASHPRICE_RANGES = 1_000;
 
 /**
  * The canonical sample for an expiry: the newest print strictly inside `[expiry, expiry + expiryLag]`.
@@ -216,6 +231,12 @@ export class OracleStore {
   private readonly stmtPruneFixings: StatementSync;
   private readonly stmtGetHpAttestation: StatementSync;
   private readonly stmtInsertHpAttestation: StatementSync;
+  private readonly stmtHpAttestationCount: StatementSync;
+  private readonly stmtGetHpRange: StatementSync;
+  private readonly stmtInsertHpRange: StatementSync;
+  private readonly stmtPendingHpRanges: StatementSync;
+  private readonly stmtGetBlocks: StatementSync;
+  private readonly stmtInsertBlock: StatementSync;
 
   constructor(file: string) {
     this.file = file;
@@ -255,6 +276,19 @@ export class OracleStore {
         oracle_sig TEXT NOT NULL,
         attested_at INTEGER NOT NULL,
         PRIMARY KEY (start_block, end_block)
+      );
+
+      CREATE TABLE IF NOT EXISTS hashprice_ranges (
+        start_block INTEGER NOT NULL,
+        end_block INTEGER NOT NULL,
+        registered_at INTEGER NOT NULL,
+        PRIMARY KEY (start_block, end_block)
+      );
+
+      CREATE TABLE IF NOT EXISTS bitcoin_blocks (
+        height INTEGER PRIMARY KEY,
+        reward_sats INTEGER NOT NULL,
+        difficulty REAL NOT NULL
       );
     `);
 
@@ -324,6 +358,35 @@ export class OracleStore {
     this.stmtInsertHpAttestation = this.db.prepare(
       `INSERT OR IGNORE INTO hashprice_attestations (start_block, end_block, hashprice, oracle_sig, attested_at)
        VALUES (?, ?, ?, ?, ?)`,
+    );
+    this.stmtHpAttestationCount = this.db.prepare(`SELECT COUNT(*) AS count FROM hashprice_attestations`);
+    this.stmtGetHpRange = this.db.prepare(
+      `SELECT start_block, end_block, registered_at
+       FROM hashprice_ranges
+       WHERE start_block = ? AND end_block = ?`,
+    );
+    this.stmtInsertHpRange = this.db.prepare(
+      `INSERT OR IGNORE INTO hashprice_ranges (start_block, end_block, registered_at)
+       VALUES (?, ?, ?)`,
+    );
+    this.stmtPendingHpRanges = this.db.prepare(
+      `SELECT r.start_block, r.end_block, r.registered_at
+       FROM hashprice_ranges r
+       WHERE NOT EXISTS (
+         SELECT 1 FROM hashprice_attestations a
+         WHERE a.start_block = r.start_block AND a.end_block = r.end_block
+       )
+       ORDER BY r.end_block ASC, r.start_block ASC`,
+    );
+    this.stmtGetBlocks = this.db.prepare(
+      `SELECT height, reward_sats, difficulty
+       FROM bitcoin_blocks
+       WHERE height >= ? AND height < ?
+       ORDER BY height ASC`,
+    );
+    this.stmtInsertBlock = this.db.prepare(
+      `INSERT OR IGNORE INTO bitcoin_blocks (height, reward_sats, difficulty)
+       VALUES (?, ?, ?)`,
     );
   }
 
@@ -446,6 +509,68 @@ export class OracleStore {
       this.db.exec("COMMIT");
       if (!committed) throw new Error(`failed to persist hashprice attestation ${row.startBlock}..${row.endBlock}`);
       return committed;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  hashpriceAttestationCount(): number {
+    const row = this.stmtHpAttestationCount.get() as { count?: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  getHashpriceRange(startBlock: number, endBlock: number): StoredHashpriceRange | null {
+    const row = this.stmtGetHpRange.get(startBlock, endBlock) as
+      | { start_block: number; end_block: number; registered_at: number }
+      | undefined;
+    return row ? { startBlock: row.start_block, endBlock: row.end_block, registeredAt: row.registered_at } : null;
+  }
+
+  registerHashpriceRange(startBlock: number, endBlock: number, registeredAt: number): { inserted: boolean; limitReached: boolean } {
+    const existing = this.getHashpriceRange(startBlock, endBlock);
+    if (existing) return { inserted: false, limitReached: false };
+    if (this.pendingHashpriceRanges().length >= MAX_HASHPRICE_RANGES) {
+      return { inserted: false, limitReached: true };
+    }
+    const res = this.stmtInsertHpRange.run(startBlock, endBlock, registeredAt);
+    return { inserted: Number(res.changes) > 0, limitReached: false };
+  }
+
+  pendingHashpriceRanges(): StoredHashpriceRange[] {
+    const rows = this.stmtPendingHpRanges.all() as unknown as Array<{
+      start_block: number;
+      end_block: number;
+      registered_at: number;
+    }>;
+    return rows.map((row) => ({
+      startBlock: row.start_block,
+      endBlock: row.end_block,
+      registeredAt: row.registered_at,
+    }));
+  }
+
+  getBlocks(startBlock: number, endBlock: number): StoredBitcoinBlock[] {
+    const rows = this.stmtGetBlocks.all(startBlock, endBlock) as unknown as Array<{
+      height: number;
+      reward_sats: number;
+      difficulty: number;
+    }>;
+    return rows.map((row) => ({
+      height: Number(row.height),
+      rewardSats: Number(row.reward_sats),
+      difficulty: Number(row.difficulty),
+    }));
+  }
+
+  putBlocks(blocks: readonly StoredBitcoinBlock[]): void {
+    if (!blocks.length) return;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const b of blocks) {
+        this.stmtInsertBlock.run(b.height, Math.round(b.rewardSats), b.difficulty);
+      }
+      this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;

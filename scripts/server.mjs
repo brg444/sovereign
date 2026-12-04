@@ -48,11 +48,40 @@ const PAGE_CSP = [
 
 const SECURITY_HEADERS = {
   "content-security-policy": PAGE_CSP,
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
 };
+
+const POOL_QUOTE_WINDOW_MS = 60_000;
+const POOL_QUOTE_MAX_PER_IP = 20;
+const POOL_QUOTE_MAX_IPS = 5_000;
+const poolQuoteHits = new Map();
+
+function clientIp(req) {
+  const fwd = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]?.trim();
+  return fwd || req.socket?.remoteAddress || "unknown";
+}
+
+function allowPoolQuote(ip, nowMs = Date.now()) {
+  const cutoff = nowMs - POOL_QUOTE_WINDOW_MS;
+  const prev = poolQuoteHits.get(ip);
+  const active = prev ? prev.filter((t) => t > cutoff) : [];
+  if (prev) poolQuoteHits.delete(ip);
+  if (active.length >= POOL_QUOTE_MAX_PER_IP) {
+    poolQuoteHits.set(ip, active);
+    return false;
+  }
+  active.push(nowMs);
+  if (poolQuoteHits.size >= POOL_QUOTE_MAX_IPS) {
+    const oldest = poolQuoteHits.keys().next().value;
+    if (oldest !== undefined) poolQuoteHits.delete(oldest);
+  }
+  poolQuoteHits.set(ip, active);
+  return true;
+}
 
 const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -394,12 +423,11 @@ function startPageServer(siteDir) {
 
     if (url.pathname === "/api/pools/orders" && req.method === "GET") {
       const address = url.searchParams.get("address")?.trim() ?? "";
-      if (address && !/^[a-z0-9]{10,120}$/.test(address)) {
-        sendJson(res, 400, { error: "address" });
+      if (!address || !/^[a-z0-9]{10,120}$/.test(address)) {
+        sendJson(res, 400, { error: "address required" });
         return;
       }
-      const query = address ? `?address=${encodeURIComponent(address)}` : "";
-      fetch(`${deskUrl}/pools/orders${query}`, { signal: AbortSignal.timeout(8_000) })
+      fetch(`${deskUrl}/pools/orders?address=${encodeURIComponent(address)}`, { signal: AbortSignal.timeout(8_000) })
         .then(async (upstream) => {
           const text = await upstream.text();
           if (res.headersSent) return;
@@ -415,6 +443,10 @@ function startPageServer(siteDir) {
     }
 
     if (url.pathname === "/api/pools/quote" && req.method === "POST") {
+      if (!allowPoolQuote(clientIp(req))) {
+        sendJson(res, 429, { error: "Too many quote requests. Try again shortly." });
+        return;
+      }
       const chunks = [];
       let size = 0;
       let tooBig = false;
@@ -454,6 +486,17 @@ function startPageServer(siteDir) {
       return;
     }
 
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, {
+        ...SECURITY_HEADERS,
+        allow: "GET, HEAD",
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(JSON.stringify({ error: "method not allowed" }));
+      return;
+    }
+
     let rel;
     try {
       rel = decodeURIComponent(url.pathname);
@@ -482,6 +525,10 @@ function startPageServer(siteDir) {
       "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-store",
       ...(gzip ? { "content-encoding": "gzip", vary: "Accept-Encoding" } : {}),
     });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
     const stream = createReadStream(file);
     stream.on("error", () => {
       if (!res.writableEnded) res.end();
@@ -524,6 +571,7 @@ async function deskUp(key, oraclePubkey) {
     ...networkEnv(),
     DESK_KEY: key.deskKey,
     DESK_ADMIN: process.env.DESK_ADMIN?.trim() || key.admin,
+    ORACLE_ADMIN: key.admin,
     ORACLE_PUBKEY: oraclePubkey,
     ORACLE_URL: oracleUrl,
     ...(key.backupPubkey ? { BACKUP_EMULATOR_PUBKEY: key.backupPubkey } : {}),
@@ -559,10 +607,12 @@ async function deskUp(key, oraclePubkey) {
   }, "Starting desk…");
 }
 
-function settlerUp() {
+function settlerUp(pinnedDeskPubkey) {
   startService("settler", "settle/main.ts", {
     ...networkEnv(),
     ORACLE_URL: oracleUrl,
+    DESK_PUBKEYS: process.env.DESK_PUBKEYS?.trim() || pinnedDeskPubkey,
+    POSITIONS: path.join(home, "desk", "positions.json"),
     DATA_DIR: path.join(home, "settler"),
     HOST: "127.0.0.1",
     PORT: String(PORTS.settler),
@@ -623,7 +673,7 @@ statusState.desk.address = desk.address;
 statusState.desk.balance = String(desk.balance ?? "0");
 statusState.stage = BigInt(desk.balance ?? 0) > 0n ? "ready" : "fund-desk";
 
-settlerUp();
+settlerUp(desk.pubkey || deskPubkey);
 void watchDesk();
 
 say("");

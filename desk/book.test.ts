@@ -121,9 +121,18 @@ test("parallel saves all land in book.json and one rfqId stays one row", async (
     const saved = await Book.open(dir);
     assert.equal(saved.list().length, 15);
     assert.equal(saved.hold(row({ rfqId: "0".repeat(64) }), caps, 1_200), false);
+    // C1: an expired, filled, or pruned rfqId must never be accepted again (even across restart).
     saved.mark("0".repeat(64), "expired");
-    assert.equal(saved.hold(row({ rfqId: "0".repeat(64), premium: "2000000" }), caps, 1_200), true);
-    assert.equal(saved.get("0".repeat(64))?.premium, "2000000");
+    assert.equal(saved.hold(row({ rfqId: "0".repeat(64), premium: "2000000" }), caps, 1_200), false);
+    assert.equal(saved.hasUsed("0".repeat(64)), true);
+    const pruned = saved.prune(1_200);
+    assert.equal(pruned.length, 1);
+    assert.equal(saved.hasUsed("0".repeat(64)), true);
+    assert.equal(saved.hold(row({ rfqId: "0".repeat(64), premium: "2000000" }), caps, 1_200), false);
+    await saved.save();
+    const reopened = await Book.open(dir);
+    assert.equal(reopened.hasUsed("0".repeat(64)), true);
+    assert.equal(reopened.hold(row({ rfqId: "0".repeat(64), premium: "2000000" }), caps, 1_200), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

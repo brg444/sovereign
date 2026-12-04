@@ -8,8 +8,10 @@ import { PRICE_MAX } from "../protocol/constants.ts";
 import { centsOf, intentSigned, type DiaIntent } from "../protocol/dia.ts";
 import { btcUsdFixDigest, FIX_DOMAIN, FIX_EXPIRY_LAG, FIX_GRID_S } from "../protocol/fixing.ts";
 import {
+  HASHPRICE_CONFIRMATIONS,
   HASHPRICE_MAX,
   hashpriceAttestationDigest,
+  type BlockRangeCache,
   type NetworkHashprice,
 } from "../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
@@ -51,11 +53,16 @@ export type OracleDeps = {
   pull?: () => Promise<DiaIntent | null>;
   /** Latest Bitcoin network hashprice snapshot, combined with the oracle's DIA spot. */
   pullHashprice?: (spotCents: number | null) => Promise<NetworkHashprice | null>;
-  /** Compute realized BTC hashprice (sats/PH) over `[startBlock, endBlock]` once `currentBlock >= endBlock`. */
+  /** Compute exact realized BTC hashprice (sats/PH) over `[startBlock, endBlock)` once confirmed. */
   pullBlockRangeHashprice?: (
     startBlock: number,
     endBlock: number,
+    cache: BlockRangeCache,
   ) => Promise<{ currentBlock: number; hashpriceSats: bigint } | null>;
+  /** Confirmations required on `endBlock - 1` before finalizing a hashprice attestation. Default 6. */
+  hashpriceConfirmations?: number;
+  /** How often to poll & finalize registered hashprice block ranges. Default 60000ms (0 disables). */
+  hashpriceFinalizeEveryMs?: number;
   /** How often to sample. Unset means the process only records prices it is given. */
   sampleEveryMs?: number;
   /** How often the background finalizer checks for settled close windows. Default 1000ms (0 disables). */
@@ -139,9 +146,14 @@ export async function createOracle(deps: OracleDeps) {
   const now = () => deps.now?.() ?? Math.floor(Date.now() / 1000);
   const lagS = Number(FIX_EXPIRY_LAG);
   const gridS = deps.gridS ?? Number(FIX_GRID_S);
+  const hpConfirmations = Math.max(1, Math.floor(deps.hashpriceConfirmations ?? HASHPRICE_CONFIRMATIONS));
   if (!Number.isInteger(gridS) || gridS <= 0 || gridS % Number(FIX_GRID_S) !== 0) {
     throw new Error(`gridS must be a positive multiple of ${FIX_GRID_S}`);
   }
+  const blockCache: BlockRangeCache = {
+    getBlocks: (startBlock, endBlock) => store.getBlocks(startBlock, endBlock),
+    putBlocks: (blocks) => store.putBlocks(blocks),
+  };
 
   function requireAdmin(req: http.IncomingMessage) {
     if (!deps.adminToken) throw new HttpError(404, "disabled");
@@ -160,6 +172,8 @@ export async function createOracle(deps: OracleDeps) {
       },
       fixings: store.recentFixings(20).map(({ expiry, price, time }) => ({ expiry, price, time })),
       fixingCount: store.fixingCount(),
+      hashpriceAttestationCount: store.hashpriceAttestationCount(),
+      pendingHashpriceRanges: store.pendingHashpriceRanges().length,
       samples: store.sampleCount(),
       latest: store.latestSample(),
     };
@@ -305,21 +319,71 @@ export async function createOracle(deps: OracleDeps) {
     throw new HttpError(404, "no sample");
   }
 
+  function validateBlockRange(startBlock: number, endBlock: number): void {
+    if (!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || startBlock < 0 || endBlock <= startBlock) {
+      throw new HttpError(400, "block range");
+    }
+    if (endBlock - startBlock > 100_000) throw new HttpError(400, "block range too wide");
+  }
+
+  function registerHashpriceRange(startBlock: number, endBlock: number) {
+    validateBlockRange(startBlock, endBlock);
+    const res = store.registerHashpriceRange(startBlock, endBlock, now());
+    if (res.limitReached) throw new HttpError(429, "too many registered hashprice ranges");
+    return { ok: true, startBlock, endBlock, duplicate: !res.inserted };
+  }
+
+  let finalizingHp = false;
   /**
-   * Look up or finalize a BIP340 Schnorr hashprice attestation for `[startBlock, endBlock]`.
-   * Persists atomically under `PRIMARY KEY (start_block, end_block)` so one range never gets two signatures.
+   * Proactively warm confirmed Bitcoin blocks and finalize BIP340 Schnorr attestations
+   * for registered hashprice pool ranges once `endBlock - 1` has reached `hpConfirmations`.
    */
-  async function getHashpriceAttestation(startParam: string | null, endParam: string | null) {
+  async function finalizeHashpriceRanges(): Promise<number> {
+    if (finalizingHp || !deps.oracleKey || !oraclePkHex || !deps.pullBlockRangeHashprice) return 0;
+    finalizingHp = true;
+    let finalized = 0;
+    try {
+      const pendingRanges = store.pendingHashpriceRanges();
+      for (const range of pendingRanges) {
+        if (store.getHashpriceAttestation(range.startBlock, range.endBlock)) continue;
+        const realized = await deps.pullBlockRangeHashprice(range.startBlock, range.endBlock, blockCache).catch(() => null);
+        if (!realized) continue;
+        if (realized.currentBlock < range.endBlock + hpConfirmations - 1) continue;
+        if (realized.hashpriceSats < 0n || realized.hashpriceSats > HASHPRICE_MAX) continue;
+        const digest = hashpriceAttestationDigest(
+          BigInt(range.startBlock),
+          BigInt(range.endBlock),
+          realized.hashpriceSats,
+        );
+        const oracleSig = bytesToHex(schnorr.sign(digest, deps.oracleKey));
+        store.insertHashpriceAttestation({
+          startBlock: range.startBlock,
+          endBlock: range.endBlock,
+          hashprice: realized.hashpriceSats.toString(),
+          oracleSig,
+          attestedAt: now(),
+        });
+        finalized += 1;
+      }
+      return finalized;
+    } finally {
+      finalizingHp = false;
+    }
+  }
+
+  /**
+   * Strictly read-only lookup for a finalized BIP340 Schnorr hashprice attestation over `[startBlock, endBlock)`.
+   * Public HTTP callers can never trigger signing, upstream block fetches, or SQLite writes; only
+   * admin-registered pool ranges (`POST /api/hashprice/ranges`) are finalized by `finalizeHashpriceRanges()`.
+   */
+  function getHashpriceAttestation(startParam: string | null, endParam: string | null) {
     if (!deps.oracleKey || !oraclePkHex) throw new HttpError(400, "ORACLE_KEY is required");
     if (!startParam || !endParam || !/^[0-9]{1,9}$/.test(startParam) || !/^[0-9]{1,9}$/.test(endParam)) {
       throw new HttpError(400, "startBlock and endBlock required");
     }
     const startBlock = Number(startParam);
     const endBlock = Number(endParam);
-    if (!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || startBlock < 0 || endBlock <= startBlock) {
-      throw new HttpError(400, "block range");
-    }
-    if (endBlock - startBlock > 100_000) throw new HttpError(400, "block range too wide");
+    validateBlockRange(startBlock, endBlock);
 
     const existing = store.getHashpriceAttestation(startBlock, endBlock);
     if (existing) {
@@ -334,31 +398,10 @@ export async function createOracle(deps: OracleDeps) {
     }
 
     if (!deps.pullBlockRangeHashprice) throw new HttpError(404, "disabled");
-    const realized = await deps.pullBlockRangeHashprice(startBlock, endBlock).catch(() => null);
-    if (!realized) throw new HttpError(503, "hashprice unavailable");
-    if (realized.currentBlock < endBlock) {
-      throw new HttpError(425, `block range not yet mined (at ${realized.currentBlock}, need ${endBlock})`);
+    if (store.getHashpriceRange(startBlock, endBlock)) {
+      throw new HttpError(425, "waiting for block range attestation");
     }
-    if (realized.hashpriceSats < 0n || realized.hashpriceSats > HASHPRICE_MAX) {
-      throw new HttpError(503, "hashprice out of range");
-    }
-    const digest = hashpriceAttestationDigest(BigInt(startBlock), BigInt(endBlock), realized.hashpriceSats);
-    const oracleSig = bytesToHex(schnorr.sign(digest, deps.oracleKey));
-    const saved = store.insertHashpriceAttestation({
-      startBlock,
-      endBlock,
-      hashprice: realized.hashpriceSats.toString(),
-      oracleSig,
-      attestedAt: now(),
-    });
-    return {
-      startBlock: saved.startBlock,
-      endBlock: saved.endBlock,
-      hashprice: saved.hashprice,
-      oracleSig: saved.oracleSig,
-      oraclePk: oraclePkHex,
-      attestedAt: saved.attestedAt,
-    };
+    throw new HttpError(404, "unknown block range");
   }
 
   finalizeDue();
@@ -392,8 +435,19 @@ export async function createOracle(deps: OracleDeps) {
         return sendJson(
           res,
           200,
-          await getHashpriceAttestation(parsed.searchParams.get("startBlock"), parsed.searchParams.get("endBlock")),
+          getHashpriceAttestation(parsed.searchParams.get("startBlock"), parsed.searchParams.get("endBlock")),
         );
+      }
+      if (req.method === "POST" && url === "/api/hashprice/ranges") {
+        requireAdmin(req);
+        const body = asRecord(await readBody(req, 1024));
+        const keys = Object.keys(body);
+        if (keys.length !== 2 || !keys.includes("startBlock") || !keys.includes("endBlock")) {
+          throw new HttpError(400, "unknown field");
+        }
+        const startBlock = Number(whole(body.startBlock, "startBlock"));
+        const endBlock = Number(whole(body.endBlock, "endBlock"));
+        return sendJson(res, 200, registerHashpriceRange(startBlock, endBlock));
       }
       if (req.method === "GET" && url === "/api/fixing") return sendJson(res, 200, getFixing(parsed.searchParams.get("expiry")));
       if (req.method === "POST" && url === "/api/intent") {
@@ -450,10 +504,23 @@ export async function createOracle(deps: OracleDeps) {
       }, finalizeMs)
     : undefined;
 
+  const hpFinalizeMs = deps.hashpriceFinalizeEveryMs ?? (finalizeMs === 0 ? 0 : 60_000);
+  const pollHashpriceRanges = () => {
+    track(finalizeHashpriceRanges().catch((err) => {
+      console.error("oracle hashprice finalize", err instanceof Error ? err.message : "finalize failed");
+    }));
+  };
+  const hpFinalizeTimer = hpFinalizeMs > 0 && deps.pullBlockRangeHashprice
+    ? setInterval(pollHashpriceRanges, hpFinalizeMs)
+    : undefined;
+  if (hpFinalizeTimer) pollHashpriceRanges();
+
   return {
     port,
     url: `http://127.0.0.1:${port}`,
     finalizeDue,
+    registerHashpriceRange,
+    finalizeHashpriceRanges,
     ingestIntent: (intent: DiaIntent) => {
       const job = recordIntent(intent);
       track(job);
@@ -462,6 +529,7 @@ export async function createOracle(deps: OracleDeps) {
     close: async () => {
       if (sampleTimer) clearInterval(sampleTimer);
       if (finalizeTimer) clearInterval(finalizeTimer);
+      if (hpFinalizeTimer) clearInterval(hpFinalizeTimer);
       await Promise.all([...pending]);
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

@@ -251,6 +251,20 @@ export function quoteHashpriceBundles(input: {
   return { fairLong, fairShort, longBid, longAsk, shortBid, shortAsk };
 }
 
+/** Default Bitcoin confirmation depth required before finalizing a block-range hashprice attestation. */
+export const HASHPRICE_CONFIRMATIONS = 6;
+
+export type RealizedBlockSample = {
+  height: number;
+  rewardSats: number;
+  difficulty: number;
+};
+
+export type BlockRangeCache = {
+  getBlocks(startBlock: number, endBlock: number): RealizedBlockSample[];
+  putBlocks(blocks: readonly RealizedBlockSample[]): void;
+};
+
 /** Realized sats earned per 1 PH/s across an array of mined Bitcoin blocks (`rewardSats`, `difficulty` > 0). */
 export function realizedHashpriceFromBlocks(blocks: readonly { rewardSats: number; difficulty: number }[]): bigint {
   let total = 0;
@@ -261,47 +275,155 @@ export function realizedHashpriceFromBlocks(blocks: readonly { rewardSats: numbe
   return BigInt(Math.max(0, Math.round(total)));
 }
 
-/** Fetch realized sats/PH across `[startBlock, endBlock]` once mainnet reaches `endBlock`. */
+async function fetchTipHeight(base: string): Promise<number | null> {
+  try {
+    const res = await fetch(`${base}/blocks/tip/height`, {
+      headers: { accept: "text/plain" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (res.ok) {
+      const text = (await res.text()).trim();
+      if (/^[0-9]{1,9}$/.test(text)) {
+        const h = Number(text);
+        if (Number.isSafeInteger(h) && h > 0) return h;
+      }
+    }
+  } catch {
+    // Fall through to full hashprice snapshot.
+  }
+  const snap = await fetchNetworkHashprice({ apiUrl: base }).catch(() => null);
+  return snap && snap.blockHeight > 0 ? snap.blockHeight : null;
+}
+
+async function fetchBlocksPageWithRetry(
+  base: string,
+  cursor: number,
+  retries: number,
+  retryDelayMs: number,
+): Promise<unknown[] | null> {
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const page = await fetchJson(`${base}/v1/blocks/${cursor}`).catch(() => null);
+    if (Array.isArray(page) && page.length > 0) return page;
+    if (attempt < retries && retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+    }
+  }
+  return null;
+}
+
+/**
+ * Fetch exact realized sats/PH across the half-open block range `[startBlock, endBlock)`
+ * by summing every mined block's own `reward` and `difficulty` once block `endBlock - 1`
+ * has at least `confirmations` confirmations (`currentBlock >= endBlock + confirmations - 1`).
+ *
+ * Fails closed (`null`) if any page fails after retries or any block in `[startBlock, endBlock)`
+ * is missing valid `difficulty > 0` and `extras.reward >= 0`. Never approximates wide ranges
+ * with a point-in-time snapshot.
+ */
 export async function fetchRealizedBlockRangeHashprice(input: {
   startBlock: number;
   endBlock: number;
   apiUrl?: string;
+  confirmations?: number;
+  cache?: BlockRangeCache;
+  maxPages?: number;
+  retries?: number;
+  retryDelayMs?: number;
 }): Promise<{ currentBlock: number; hashpriceSats: bigint } | null> {
+  const { startBlock, endBlock } = input;
+  if (!Number.isSafeInteger(startBlock) || !Number.isSafeInteger(endBlock) || startBlock < 0 || endBlock <= startBlock) {
+    return null;
+  }
   const base = (input.apiUrl ?? DEFAULT_HASHPRICE_API_URL).replace(/\/+$/, "");
-  const snap = await fetchNetworkHashprice({ apiUrl: base }).catch(() => null);
-  if (!snap || !(snap.blockHeight > 0)) return null;
-  if (snap.blockHeight < input.endBlock) {
-    return { currentBlock: snap.blockHeight, hashpriceSats: 0n };
-  }
-  const blockCount = input.endBlock - input.startBlock;
-  // For compact ranges (<= 150 blocks, e.g. integration/staging), read exact mempool blocks.
-  if (blockCount <= 150) {
-    const collected: Array<{ rewardSats: number; difficulty: number }> = [];
-    let cursor = input.endBlock - 1;
-    while (cursor >= input.startBlock) {
-      const page = await fetchJson(`${base}/v1/blocks/${cursor}`).catch(() => null);
-      if (!Array.isArray(page) || page.length === 0) break;
-      for (const item of page) {
-        if (!item || typeof item !== "object") continue;
-        const b = item as { height?: unknown; difficulty?: unknown; extras?: { reward?: unknown } };
-        const h = Number(b.height);
-        if (!Number.isFinite(h) || h < input.startBlock || h >= input.endBlock) continue;
-        const difficulty = Number(b.difficulty) || snap.difficulty;
-        const rewardSats = Number(b.extras?.reward) || snap.avgBlockRewardSats;
-        collected.push({ rewardSats, difficulty });
+  const currentBlock = await fetchTipHeight(base);
+  if (currentBlock === null || !(currentBlock > 0)) return null;
+
+  const confirmations = Math.max(1, Math.floor(input.confirmations ?? HASHPRICE_CONFIRMATIONS));
+  // Require `confirmations` blocks mined on or after `endBlock` (`currentBlock >= endBlock + confirmations - 1`),
+  // so block `endBlock - 1` is strictly buried under `confirmations` subsequent blocks (matching oracle/service.ts).
+  const confirmedTip = currentBlock - confirmations;
+  const blockCount = endBlock - startBlock;
+  const retries = Math.max(0, Math.floor(input.retries ?? 2));
+  const retryDelayMs = Math.max(0, Math.floor(input.retryDelayMs ?? 200));
+  const maxPages = input.maxPages !== undefined ? Math.max(1, Math.floor(input.maxPages)) : Number.POSITIVE_INFINITY;
+
+  const byHeight = new Map<number, RealizedBlockSample>();
+  if (input.cache) {
+    for (const row of input.cache.getBlocks(startBlock, endBlock)) {
+      if (
+        Number.isSafeInteger(row.height)
+        && row.height >= startBlock
+        && row.height < endBlock
+        && Number.isFinite(row.difficulty)
+        && row.difficulty > 0
+        && Number.isFinite(row.rewardSats)
+        && row.rewardSats >= 0
+      ) {
+        byHeight.set(row.height, row);
       }
-      cursor -= 15;
-    }
-    if (collected.length > 0) {
-      return { currentBlock: snap.blockHeight, hashpriceSats: realizedHashpriceFromBlocks(collected) };
     }
   }
-  // For multi-week mainnet ranges, integrate per-block difficulty + avg reward over the range.
-  const perBlock = (600 * snap.avgBlockRewardSats * 1e15) / (snap.difficulty * TWO_POW_32);
-  return {
-    currentBlock: snap.blockHeight,
-    hashpriceSats: BigInt(Math.max(0, Math.round(perBlock * blockCount))),
-  };
+
+  // Opportunistically warm the cache with already-confirmed blocks inside the range
+  // even before endBlock reaches confirmation depth, or fetch up to endBlock - 1 once final.
+  const fetchUpper = Math.min(endBlock - 1, confirmedTip);
+  const ready = confirmedTip >= endBlock - 1;
+  if (!ready && !input.cache) {
+    return { currentBlock, hashpriceSats: 0n };
+  }
+
+  let cursor = fetchUpper;
+  let pages = 0;
+  while (cursor >= startBlock && pages < maxPages) {
+    while (cursor >= startBlock && byHeight.has(cursor)) cursor -= 1;
+    if (cursor < startBlock) break;
+    const page = await fetchBlocksPageWithRetry(base, cursor, retries, retryDelayMs);
+    if (!page) return ready ? null : { currentBlock, hashpriceSats: 0n };
+    pages += 1;
+
+    let minHeight = Number.POSITIVE_INFINITY;
+    const newlyConfirmed: RealizedBlockSample[] = [];
+    for (const item of page) {
+      if (!item || typeof item !== "object") continue;
+      const b = item as { height?: unknown; difficulty?: unknown; extras?: { reward?: unknown } };
+      const h = Number(b.height);
+      if (!Number.isSafeInteger(h) || h < 0) continue;
+      if (h < minHeight) minHeight = h;
+      if (h < startBlock || h >= endBlock || h > confirmedTip) continue;
+      const difficulty = typeof b.difficulty === "number" ? b.difficulty : Number(b.difficulty);
+      const rawReward = b.extras?.reward;
+      const rewardSats = rawReward === undefined || rawReward === null ? Number.NaN : Number(rawReward);
+      if (!Number.isFinite(difficulty) || !(difficulty > 0) || !Number.isFinite(rewardSats) || !(rewardSats >= 0)) {
+        return ready ? null : { currentBlock, hashpriceSats: 0n };
+      }
+      const sample: RealizedBlockSample = { height: h, rewardSats, difficulty };
+      if (!byHeight.has(h)) {
+        byHeight.set(h, sample);
+        newlyConfirmed.push(sample);
+      }
+    }
+    if (newlyConfirmed.length > 0 && input.cache) {
+      input.cache.putBlocks(newlyConfirmed);
+    }
+    if (!Number.isFinite(minHeight) || minHeight > cursor) {
+      return ready ? null : { currentBlock, hashpriceSats: 0n };
+    }
+    cursor = minHeight - 1;
+  }
+
+  if (!ready) {
+    return { currentBlock, hashpriceSats: 0n };
+  }
+  if (byHeight.size !== blockCount) {
+    return null;
+  }
+  const ordered: RealizedBlockSample[] = [];
+  for (let h = startBlock; h < endBlock; h += 1) {
+    const sample = byHeight.get(h);
+    if (!sample) return null;
+    ordered.push(sample);
+  }
+  return { currentBlock, hashpriceSats: realizedHashpriceFromBlocks(ordered) };
 }
 
 export type NetworkHashprice = {

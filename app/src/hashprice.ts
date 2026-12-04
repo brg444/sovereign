@@ -284,7 +284,7 @@ export function verifyPoolContract(
     !pool.pulseKey ||
     !pool.oraclePubkey
   ) {
-    return { ok: false, reason: "Pool is not deployed on Arkade yet." };
+    return { ok: false, reason: "Pool is not deployed yet." };
   }
   if (CONFIG.oraclePubkey && pool.oraclePubkey.toLowerCase() !== CONFIG.oraclePubkey.toLowerCase()) {
     return { ok: false, reason: "Pool oracle key does not match this page’s pinned oracle." };

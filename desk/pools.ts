@@ -87,6 +87,7 @@ export type DeployedPool = {
   createdAt: number;
   announced?: boolean;
   delegated?: boolean;
+  rangeRegistered?: boolean;
 };
 
 export type PoolOrderStatus = "waiting" | "minting" | "filled" | "expired" | "refunded";
@@ -112,8 +113,10 @@ export type PoolOrder = {
   createdAt: number;
   status: PoolOrderStatus;
   depositTxid?: string;
+  mintTxid?: string;
   fillTxid?: string;
   refundTxid?: string;
+  swept?: boolean;
   note?: string;
 };
 
@@ -172,8 +175,11 @@ export type PoolCatalogResponse = {
 const BOOTSTRAP_MIN_SATS = 15_000n;
 const LATE_REFUND_WINDOW_S = 24 * 3600;
 const FILL_GRACE_S = 30;
+const DELIVERY_TIMEOUT_S = 30 * 60;
+const EXPIRED_POLL_INTERVAL_S = 60;
 const ORDER_RETENTION_S = 7 * 24 * 3600;
 const MAX_OPEN_ORDERS = 200;
+const MAX_OPEN_ORDERS_PER_ADDRESS = 3;
 const ROLL_BUFFER_BLOCKS = 288; // ~2 days before endBlock, open next range
 const MIN_TRADE_BLOCKS = 12; // ~2 hours before endBlock, close new orders
 
@@ -304,6 +310,7 @@ export type PoolManagerConfig = {
   getOraclePubkey: () => string | null;
   getSpotCents: () => number | null;
   getHashprice: () => Promise<NetworkHashprice | null>;
+  registerAttestationRange?: (startBlock: number, endBlock: number) => Promise<void>;
   isDraining: () => boolean;
   chain: PoolChainAdapter;
   now?: () => number;
@@ -323,6 +330,7 @@ export class PoolManager {
   private pools: DeployedPool[] = [];
   private orders: PoolOrder[] = [];
   private stateCache = new Map<string, { at: number; state: PoolLiveChainState }>();
+  private lastExpiredPoll = new Map<string, number>();
   private inventoryCache: { at: number; freeSats: bigint; balances: Record<string, bigint> } | null = null;
   private bootstrapping = false;
   private processingOrders = false;
@@ -398,6 +406,18 @@ export class PoolManager {
         }
       }
     }
+    if (this.cfg.registerAttestationRange) {
+      for (const pool of this.pools) {
+        if (pool.oraclePubkey !== oraclePubkey || pool.rangeRegistered) continue;
+        try {
+          await this.cfg.registerAttestationRange(pool.startBlock, pool.endBlock);
+          pool.rangeRegistered = true;
+          dirty = true;
+        } catch {
+          // Retry next cycle.
+        }
+      }
+    }
     if (dirty) await this.savePools();
 
     const missingTenors = this.tenors.filter((days) => !active.some((p) => p.days === days));
@@ -439,6 +459,14 @@ export class PoolManager {
           deployed.delegated = true;
         } catch {
           // Retry in maintain().
+        }
+        if (this.cfg.registerAttestationRange) {
+          try {
+            await this.cfg.registerAttestationRange(deployed.startBlock, deployed.endBlock);
+            deployed.rangeRegistered = true;
+          } catch {
+            // Retry in maintain().
+          }
         }
         await this.savePools();
       }
@@ -655,7 +683,17 @@ export class PoolManager {
   }): Promise<{ ok: true; order: PoolOrder } | { ok: false; status: number; error: string }> {
     if (this.cfg.isDraining()) return { ok: false, status: 503, error: "Desk is currently draining." };
     const now = this.now();
-    const openCount = this.orders.filter((o) => o.status === "waiting" && o.deadline > now).length;
+    const cleanAddress = input.userAddress.trim();
+    let openCount = 0;
+    let addrOpenCount = 0;
+    for (const o of this.orders) {
+      if (o.status !== "waiting" || o.deadline <= now) continue;
+      openCount += 1;
+      if (o.userAddress === cleanAddress) addrOpenCount += 1;
+    }
+    if (addrOpenCount >= MAX_OPEN_ORDERS_PER_ADDRESS) {
+      return { ok: false, status: 429, error: "Too many open quotes for this wallet. Let one lapse first." };
+    }
     if (openCount >= MAX_OPEN_ORDERS) return { ok: false, status: 429, error: "Too many open quotes. Try again shortly." };
 
     if (input.quantity <= 0n || input.quantity > this.maxUnits || input.quantity > POOL_UNITS_MAX) {
@@ -663,19 +701,30 @@ export class PoolManager {
     }
     let decoded: ArkAddress;
     try {
-      decoded = ArkAddress.decode(input.userAddress.trim());
+      decoded = ArkAddress.decode(cleanAddress);
     } catch {
-      return { ok: false, status: 400, error: "Invalid Arkade address." };
+      return { ok: false, status: 400, error: "Invalid wallet address." };
     }
     if (decoded.hrp !== this.cfg.hrp) {
       return { ok: false, status: 400, error: `Address must be for ${this.cfg.network} (${this.cfg.hrp}1...).` };
     }
     const pool = this.pools.find((p) => p.id === input.poolId);
+    const hashprice = await this.cfg.getHashprice().catch(() => null);
     if (!pool) {
-      return { ok: false, status: 409, error: "This pool is awaiting desk funding before live trading opens." };
+      const isPreviewPool = Boolean(
+        hashprice
+        && hashprice.satsPerPhDay > 0
+        && hashprice.blockHeight > 0
+        && this.tenors.some(
+          (days) => hashpricePositionSpec({ days, currentBlock: hashprice.blockHeight, satsPerPhDay: hashprice.satsPerPhDay }).id === input.poolId,
+        ),
+      );
+      if (isPreviewPool) {
+        return { ok: false, status: 409, error: "This pool is awaiting desk funding before live trading opens." };
+      }
+      return { ok: false, status: 404, error: "Unknown pool." };
     }
 
-    const hashprice = await this.cfg.getHashprice().catch(() => null);
     if (!hashprice || !(hashprice.satsPerPhDay > 0) || !(hashprice.blockHeight > 0)) {
       return { ok: false, status: 503, error: "Bitcoin hashprice feed unavailable." };
     }
@@ -760,13 +809,18 @@ export class PoolManager {
     return { ok: true, order };
   }
 
-  listOrders(userAddress?: string): PoolOrder[] {
+  listOrders(userAddress?: string, opts?: { allowAll?: boolean }): PoolOrder[] {
     const clean = userAddress?.trim();
+    if (!clean && !opts?.allowAll) return [];
     const list = clean ? this.orders.filter((o) => o.userAddress === clean) : this.orders;
     return [...list].sort((a, b) => b.createdAt - a.createdAt).slice(0, 100);
   }
 
-  /** Poll open & recently expired orders: fill funded ones, refund late deposits, prune old history. */
+  /**
+   * Poll active & recoverable orders: fill funded `waiting` orders, retry or refund
+   * interrupted `minting` orders, retry pending desk sweeps on `filled` orders, refund
+   * late deposits within `LATE_REFUND_WINDOW_S`, throttle expired polling, and prune history.
+   */
   async processOrders(): Promise<void> {
     if (this.processingOrders) return;
     this.processingOrders = true;
@@ -774,13 +828,122 @@ export class PoolManager {
       const now = this.now();
       let changed = false;
 
+      const trySweepToDesk = async (
+        order: PoolOrder,
+        vtxos: Array<{ txid: string; vout: number; value: bigint; assets: Array<{ assetId: string; amount: bigint }> }>,
+      ) => {
+        if (vtxos.length === 0) {
+          order.swept = true;
+          changed = true;
+          return;
+        }
+        try {
+          await this.cfg.chain.sweepDeposit({ orderId: order.orderId, toAddress: "", vtxos });
+          order.swept = true;
+          changed = true;
+        } catch {
+          // Retry on a subsequent cycle inside LATE_REFUND_WINDOW_S.
+        }
+      };
+
       for (const order of this.orders) {
-        if (order.status === "filled" || order.status === "refunded") continue;
+        if (order.status === "refunded") continue;
+
+        if (order.status === "filled") {
+          if (order.swept || now > order.deadline + LATE_REFUND_WINDOW_S) continue;
+          const last = this.lastExpiredPoll.get(order.orderId);
+          if (last !== undefined && now - last < EXPIRED_POLL_INTERVAL_S) continue;
+          this.lastExpiredPoll.set(order.orderId, now);
+          const vtxos = await this.cfg.chain.readDepositVtxos(order.payScriptHex).catch(() => null);
+          if (vtxos !== null) {
+            await trySweepToDesk(order, vtxos);
+            if (order.swept) this.lastExpiredPoll.delete(order.orderId);
+          }
+          continue;
+        }
+
+        if (order.status === "expired") {
+          if (now > order.deadline + LATE_REFUND_WINDOW_S) {
+            this.lastExpiredPoll.delete(order.orderId);
+            continue;
+          }
+          const last = this.lastExpiredPoll.get(order.orderId);
+          if (last !== undefined && now - last < EXPIRED_POLL_INTERVAL_S) continue;
+          this.lastExpiredPoll.set(order.orderId, now);
+        }
 
         const vtxos = await this.cfg.chain.readDepositVtxos(order.payScriptHex).catch(() => []);
         const totalDepositSats = vtxos.reduce((s, c) => s + c.value, 0n);
         const leg0Amt = heldAssetAmount(vtxos, order.assetIds[0]);
         const leg1Amt = heldAssetAmount(vtxos, order.assetIds[1]);
+
+        if (order.status === "minting") {
+          const qty = BigInt(order.quantity);
+          const pool = this.pools.find((p) => p.id === order.poolId);
+          if (!pool) {
+            order.status = "expired";
+            order.note = "pool unavailable; refunding deposit";
+            changed = true;
+          } else {
+            const inv = await this.readInventory(true).catch(() => null);
+            const haveBundles = inv
+              ? minBig(inv.balances[order.assetIds[0]] ?? 0n, inv.balances[order.assetIds[1]] ?? 0n)
+              : 0n;
+            let readyToDeliver = inv !== null && haveBundles >= qty;
+
+            if (inv !== null && !readyToDeliver) {
+              if (!order.mintTxid && now <= order.deadline + FILL_GRACE_S) {
+                const needMint = qty - haveBundles;
+                try {
+                  order.mintTxid = await this.cfg.chain.issueUnits(pool, needMint);
+                  changed = true;
+                  await this.saveOrders();
+                  readyToDeliver = true;
+                } catch (err) {
+                  order.note = err instanceof Error ? err.message : "mint failed";
+                  order.status = "expired";
+                  changed = true;
+                  await this.saveOrders();
+                }
+              } else if (!order.mintTxid && now > order.deadline + FILL_GRACE_S) {
+                order.note = "mint did not complete in time; refunding deposit";
+                order.status = "expired";
+                changed = true;
+                await this.saveOrders();
+              } else if (now > order.deadline + DELIVERY_TIMEOUT_S) {
+                order.note = "delivery timed out; refunding deposit";
+                order.status = "expired";
+                changed = true;
+                await this.saveOrders();
+              } else {
+                continue;
+              }
+            }
+
+            if (readyToDeliver && order.status === "minting") {
+              try {
+                const fillTxid = await this.cfg.chain.deliverBundle(order.userAddress, order.assetIds, qty);
+                order.status = "filled";
+                order.fillTxid = fillTxid;
+                order.note = undefined;
+                changed = true;
+                await this.saveOrders();
+                await trySweepToDesk(order, vtxos);
+                continue;
+              } catch (err) {
+                order.note = err instanceof Error ? err.message : "delivery failed";
+                if (now > order.deadline + DELIVERY_TIMEOUT_S) {
+                  order.status = "expired";
+                }
+                changed = true;
+                await this.saveOrders();
+                if (order.status === "minting") continue;
+              }
+            } else if (order.status === "minting") {
+              continue;
+            }
+          }
+        }
 
         if (order.status === "waiting" && now <= order.deadline + FILL_GRACE_S) {
           const qty = BigInt(order.quantity);
@@ -800,7 +963,8 @@ export class PoolManager {
               changed = true;
               await this.saveOrders();
               try {
-                await this.cfg.chain.issueUnits(pool, needMint);
+                order.mintTxid = await this.cfg.chain.issueUnits(pool, needMint);
+                await this.saveOrders();
               } catch (err) {
                 order.note = err instanceof Error ? err.message : "mint failed";
                 order.status = "expired";
@@ -815,7 +979,7 @@ export class PoolManager {
               order.note = undefined;
               changed = true;
               await this.saveOrders();
-              void this.cfg.chain.sweepDeposit({ orderId: order.orderId, toAddress: "", vtxos }).catch(() => undefined);
+              await trySweepToDesk(order, vtxos);
             } catch (err) {
               order.note = err instanceof Error ? err.message : "delivery failed";
               changed = true;
@@ -829,7 +993,7 @@ export class PoolManager {
               order.note = undefined;
               changed = true;
               await this.saveOrders();
-              void this.cfg.chain.sweepDeposit({ orderId: order.orderId, toAddress: "", vtxos }).catch(() => undefined);
+              await trySweepToDesk(order, vtxos);
             } catch (err) {
               order.note = err instanceof Error ? err.message : "payout failed";
               changed = true;
@@ -840,6 +1004,7 @@ export class PoolManager {
 
         if (order.status === "waiting" && now > order.deadline + FILL_GRACE_S) {
           order.status = "expired";
+          this.lastExpiredPoll.set(order.orderId, now);
           changed = true;
         }
 
@@ -853,6 +1018,7 @@ export class PoolManager {
             order.status = "refunded";
             order.refundTxid = refundTxid;
             order.note = "Deposit arrived after deadline and was returned.";
+            this.lastExpiredPoll.delete(order.orderId);
             changed = true;
           } catch (err) {
             order.note = err instanceof Error ? err.message : "refund pending";
@@ -861,7 +1027,15 @@ export class PoolManager {
       }
 
       const before = this.orders.length;
-      this.orders = this.orders.filter((o) => now - o.createdAt < ORDER_RETENTION_S || o.status === "waiting");
+      const kept: PoolOrder[] = [];
+      for (const o of this.orders) {
+        if (now - o.createdAt < ORDER_RETENTION_S || o.status === "waiting" || o.status === "minting") {
+          kept.push(o);
+        } else {
+          this.lastExpiredPoll.delete(o.orderId);
+        }
+      }
+      this.orders = kept;
       if (this.orders.length !== before) changed = true;
       if (changed) await this.saveOrders();
     } finally {

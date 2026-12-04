@@ -25,7 +25,8 @@ import { cancelIntentDelegation, cancelIntentTemplate, Executor, reboardVaultDel
 import { bytesToHex, hexToBytes, xOnly } from "../../protocol/hex.ts";
 import { networkByName, networkProfile, type NetworkProfile } from "../../protocol/network.ts";
 import { intentProgram, optionVaultArtifactFor, optionVaultProgram } from "../../protocol/programs.ts";
-import { refundOptionQuote, reboardOptionVault, type RefundOutcome } from "../../settle/vault.ts";
+import { fetchOracleFixing } from "../../settle/oracle.ts";
+import { refundOptionQuote, reboardOptionVault, settleOptionQuote, type RefundOutcome, type SettleOutcome } from "../../settle/vault.ts";
 import { CONFIG } from "./config.ts";
 
 export const ACTIVE_PROFILE: NetworkProfile = networkProfile(CONFIG.network);
@@ -362,6 +363,28 @@ export async function cancelIntent(p: StoredTerms): Promise<string> {
     last = sent.txid;
   }
   return last;
+}
+
+/** Past the fixing window, anyone may submit the oracle's signed fixing to settle the vault. */
+export async function settleVault(
+  p: StoredTerms & { fillTxid?: string },
+): Promise<SettleOutcome | { result: "waiting"; reason: string }> {
+  const { client, terms } = await openStored(p);
+  const fetched = await fetchOracleFixing("./oracle/fixing", p.expiry, p.oraclePubkey, AbortSignal.timeout(10_000));
+  if (!fetched.fixing) {
+    return { result: "waiting", reason: fetched.error ?? "fixing not ready yet" };
+  }
+  return settleOptionQuote({
+    chain: client.indexer!,
+    serverKey: client.serverKey,
+    emulatorKey: client.emulatorKey!,
+    emulator: client.emulator!,
+    checkpoint: client.checkpoint,
+    fillTxid: p.fillTxid || undefined,
+    terms,
+    fixing: fetched.fixing,
+    now: Math.floor(Date.now() / 1000),
+  });
 }
 
 /** Past the void window, anyone may return the premium to the holder and the rest to the writer. */

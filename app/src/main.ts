@@ -1,5 +1,6 @@
 import { DESK_SPREAD_BPS } from "../../protocol/constants.ts";
 import { btcUsdCents, fetchSurface, type SurfacePoint } from "../../protocol/deribit.ts";
+import { FIX_EXPIRY_LAG } from "../../protocol/fixing.ts";
 import { usdPerPhDayAt, type HashpriceBundleSide, type NetworkHashprice, type PoolTradeAction } from "../../protocol/hashprice.ts";
 import type { OptionPosition } from "../../protocol/messages.ts";
 import { poolValueChart, valueChart } from "./chart.ts";
@@ -21,6 +22,7 @@ import {
   registerIntent,
   saveAddress,
   sessionKeys,
+  settleVault,
 } from "./fund.ts";
 import {
   bundlePayoutAt,
@@ -83,6 +85,7 @@ import {
   derivedNotional,
   earnTerms,
   indicativePremium,
+  isBoughtCall,
   premiumRate,
   protectTerms,
   underwriteTerms,
@@ -127,6 +130,7 @@ type PoolReview = {
   quoting: boolean;
   order: ClientPoolOrder | null;
   note: string;
+  noteTone?: "warn" | "info";
   verified: boolean | null;
   verifyNote: string;
 };
@@ -334,10 +338,15 @@ function unquotable(live: Live | null): string {
 function reviewButtons(product: Product, live: Live | null): { desk: string; phone: string; note: string; why: string } {
   const why = unquotable(live);
   const off = why ? " disabled" : "";
+  const pasted = Boolean(state.address && !state.pubkey);
+  const noteText = why
+    || (pasted
+      ? "Pasted address: payouts settle automatically, but recovering on your own without any service requires connecting your wallet."
+      : "Your deal comes next, where you can ask the desk for a firm price that holds for 60 seconds.");
   return {
     desk: `<button type="button" class="btn wide act-desk" data-act="review" data-v="${product}"${off}>See your deal</button>`,
     phone: `<button type="button" class="btn" data-act="review" data-v="${product}"${off}>See your deal</button>`,
-    note: `<p class="fine center act-desk${why ? " warn-note" : ""}">${why || "Your deal comes next, where you can ask the desk for a firm price that holds for 60 seconds."}</p>`,
+    note: `<p class="fine center act-desk${why || pasted ? " warn-note" : ""}">${noteText}</p>`,
     why,
   };
 }
@@ -367,7 +376,7 @@ const HELP: Record<string, { text: string; anchor: string; link: string }> = {
   earn: { text: "Sell your upside is a covered call. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Sell your upside works" },
   underwrite: { text: "Sell downside protection is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Sell downside protection works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
-  hashprice: { text: "Hashprice positions are Bitcoin-denominated contracts over a Bitcoin block range, backed 100% by Bitcoin locked on Arkade. Each unit is 1 PH/s split into four leg tokens: Protect revenue holds shortCall + longPut (locking your Bitcoin revenue up to the cap); Buy exposure holds longCall + shortPut (receiving what 1 PH/s mines over the block range, up to the cap). Both settle in Bitcoin on realized sats per PH/s across difficulty, subsidy, and fees.", anchor: "how-hashprice", link: "How Hashprice positions work" },
+  hashprice: { text: "Hashprice positions are Bitcoin-denominated contracts over a Bitcoin block range, backed 100% by Bitcoin locked in a contract. Each unit is 1 PH/s split into four leg tokens: Protect revenue holds shortCall + longPut (locking your Bitcoin revenue up to the cap); Buy exposure holds longCall + shortPut (receiving what 1 PH/s mines over the block range, up to the cap). Both settle in Bitcoin on realized sats per PH/s across difficulty, subsidy, and fees.", anchor: "how-hashprice", link: "How Hashprice positions work" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
   positions: { text: "Each position is a contract on Bitcoin, not a balance in this browser. Your deposit stays yours until the desk fills it. After the date the vault settles on the oracle’s price, or refunds both sides if no price arrives within 24 hours.", anchor: "how-settles", link: "How a position settles" },
 };
@@ -913,8 +922,14 @@ function hashpriceView(mode: HashpriceMode): string {
 
 function sentence(p: Position): string {
   const t = termsOf(p);
+  if (p.side === 0 && p.kind === 3) {
+    return `You locked <span class="term">${btc(t.collateral)}</span> and capped upside from <span class="term">${price(t.strike)}</span> up to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>, and were paid <span class="term">${btc(BigInt(p.premium))}</span>.`;
+  }
   if (p.side === 0 && p.kind !== 0) {
     return `You locked <span class="term">${btc(t.collateral)}</span> and took on the fall below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>, and were paid <span class="term">${btc(BigInt(p.premium))}</span>.`;
+  }
+  if (p.side === 1 && p.kind === 0) {
+    return `You bought upside on <span class="term">${btc(t.collateral)}</span> above <span class="term">${price(t.strike)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
   }
   if (p.kind === 3) {
     return `You took part in a rise on <span class="term">${btc(t.notional)}</span> from <span class="term">${price(t.strike)}</span> up to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
@@ -1096,18 +1111,22 @@ function positionSheet(p: Position): string {
     ? p.side === 0 ? "You ended with" : "The contract paid"
     : p.side === 0 ? "If it settled at today’s price, you would end with" : "If it settled at today’s price, the contract would pay";
   const boxValue = p.side === 0 ? btc(end) : btc(fromVault);
+  const callBuyer = isBoughtCall(t);
   const earnNetUsd = usdOf(fromVault, at) + usdOf(premium, openSpot);
   const boxSub = p.side === 0
     ? `${usd(earnNetUsd)}, with the ${btcShort(premium)} premium valued at ${price(openSpot)}`
-    : fromVault > 0n ? `${usd(usdOf(fromVault, at))} at ${price(at)}` : `Nothing at ${price(at)}, ${p.kind === 3 ? "below" : "above"} the strike`;
+    : fromVault > 0n ? `${usd(usdOf(fromVault, at))} at ${price(at)}` : `Nothing at ${price(at)}, ${callBuyer ? "at or below" : "at or above"} the strike`;
   const opened = RANK[p.status] >= RANK.active;
   const ledger = p.side === 0
-    ? row("BTC locked", btc(t.collateral)) + (p.kind === 0 ? row("Cap", price(t.strike)) : row("Strike", price(t.strike)) + row("Loses everything at", price(t.floor))) + row(opened ? "Paid to you" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry))
-    : row(p.kind === 3 ? "Bitcoin exposure" : "BTC hedged", btc(t.notional)) + row("Strike", price(t.strike)) + row(t.kind === 1 ? "Protection stops" : t.kind === 3 ? "Cap" : "Protection Limit", price(t.floor)) + row("Most you can receive", btc(t.collateral)) + row(opened ? "You paid" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry));
+    ? row("BTC locked", btc(t.collateral)) + (p.kind === 0 ? row("Cap", price(t.strike)) : p.kind === 3 ? row("Strike", price(t.strike)) + row("Cap", price(t.floor)) : row("Strike", price(t.strike)) + row("Loses everything at", price(t.floor))) + row(opened ? "Paid to you" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry))
+    : p.kind === 0
+      ? row("Bitcoin exposure", btc(t.collateral)) + row("Strike", price(t.strike)) + row("Most you can receive", btc(t.collateral)) + row(opened ? "You paid" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry))
+      : row(p.kind === 3 ? "Bitcoin exposure" : "BTC hedged", btc(t.notional)) + row("Strike", price(t.strike)) + row(t.kind === 1 ? "Protection stops" : t.kind === 3 ? "Cap" : "Protection Limit", price(t.floor)) + row("Most you can receive", btc(t.collateral)) + row(opened ? "You paid" : "Premium", btc(premium)) + row("Date", dayTime(t.expiry));
   const nowS = now();
   const actions: string[] = [];
   if (p.status === "sending" && nowS < p.deadline && !p.walletTxid) actions.push(`<button type="button" class="btn wide" data-act="send" data-id="${p.rfqId}">Send ${btc(BigInt(p.sendSats))} from your wallet</button>`);
   if (p.refundable && p.intentAddress) actions.push(`<button type="button" class="btn wide" data-act="takeback" data-id="${p.rfqId}">Take it back</button>`);
+  if (p.status === "fixing" && nowS >= p.expiry + Number(FIX_EXPIRY_LAG)) actions.push(`<button type="button" class="btn wide" data-act="settle" data-id="${p.rfqId}">Settle now</button>`);
   if (p.status === "fixing" && nowS >= p.expiry + p.voidAfter) actions.push(`<button type="button" class="btn quiet wide" data-act="voidrefund" data-id="${p.rfqId}">Refund both sides</button>`);
   if (p.status === "returned" || (p.status === "lapsed" && nowS > p.deadline + LAPSE_WATCH_S)) actions.push(`<button type="button" class="btn quiet wide" data-act="forget" data-id="${p.rfqId}">Remove from this list</button>`);
   const note = state.status[p.rfqId] ?? "";
@@ -1139,10 +1158,10 @@ function positionSheet(p: Position): string {
       </details>
     </section>
     <section class="card pad split-half">
-      <h3 class="h3">${p.kind === 3 ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
-      <p class="sub">${p.side === 0 ? "What comes back and the upfront premium, against simply holding." : p.kind === 3 ? "The payout less the upfront cost, against not trading." : "Your Bitcoin and the payout, less the upfront cost, against simply holding."} Premium valued at ${price(openSpot)}; paid in Bitcoin.</p>
+      <h3 class="h3">${callBuyer ? "Your result on the date" : "Dollar value on the date"}, by Bitcoin’s price</h3>
+      <p class="sub">${p.side === 0 ? "What comes back and the upfront premium, against simply holding." : callBuyer ? "The payout less the upfront cost, against not trading." : "Your Bitcoin and the payout, less the upfront cost, against simply holding."} Premium valued at ${price(openSpot)}; paid in Bitcoin.</p>
       <div class="chart" data-chart="sheet" data-id="${p.rfqId}"></div>
-      <p class="legend mono"><span><i class="l-unprot"></i>${p.kind === 3 ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "Sell your upside" : "Sell downside protection") : p.kind === 3 ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
+      <p class="legend mono"><span><i class="l-unprot"></i>${callBuyer ? "Not trading" : "Holding only"}</span><span><i class="l-prot"></i>${p.side === 0 ? (p.kind === 0 ? "Sell your upside" : p.kind === 3 ? "Sell upside spread" : "Sell downside protection") : callBuyer ? "Your result" : "With protection"}</span>${fix !== null ? `<span><i class="l-fix"></i>Fixing</span>` : ""}</p>
     </section>
   </div>
 </section>`;
@@ -1166,7 +1185,7 @@ function howView(): string {
   <div class="how-money" aria-label="What holds for every contract">
     <div><h3>Held by a contract, not by us</h3><p>Whatever you lock sits in a Bitcoin contract until the date, never in the desk’s account or ours.</p></div>
     <div><h3>Every payout is locked up front</h3><p>Before a contract opens, each side locks the most it could ever owe, so the money is already there.</p></div>
-    <div><h3>One price decides the outcome</h3><p>Bitcoin’s price at 08:00 UTC on the date. Swings before then can’t trigger margin calls or liquidations.</p></div>
+    <div><h3>One price decides the outcome</h3><p>The last signed DIA Bitcoin price inside the 60-second window starting at 08:00 UTC on the date (published about 90 seconds after). Swings before then can’t trigger margin calls or liquidations.</p></div>
     <div><h3>Paid out in Bitcoin, automatically</h3><p>Straight to your wallet. If no price arrives within 24 hours, both sides get their Bitcoin back.</p></div>
   </div>
   <p class="how-note">The desk’s price includes a spread of ${DESK_SPREAD_BPS / 100}% of the option’s fair value.</p>
@@ -1179,7 +1198,7 @@ function howView(): string {
     <section class="card" id="how-earn"><h2>Earn: Sell your upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin.</p></section>
     <section class="card" id="how-underwrite"><h2>Earn: Sell downside protection</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
-    <section class="card" id="how-hashprice"><h2>Hashprice positions</h2><p>For Bitcoin miners and desks trading Bitcoin-denominated hashprice over a block range. Each PH/s mints four leg tokens backed 100% by Bitcoin in a HashpricePosition contract on Arkade—bundled into Protect revenue (shortCall + longPut) and Buy exposure (longCall + shortPut)—settling on realized sats per PH/s across difficulty, subsidy, and fees.</p></section>
+    <section class="card" id="how-hashprice"><h2>Hashprice positions</h2><p>For Bitcoin miners and desks trading Bitcoin-denominated hashprice over a block range. Each PH/s mints four leg tokens backed 100% by Bitcoin in a HashpricePosition contract—bundled into Protect revenue (shortCall + longPut) and Buy exposure (longCall + shortPut)—settling on realized sats per PH/s across difficulty, subsidy, and fees.</p></section>
   </div>
   <button type="button" class="how-next" data-act="how-next" data-v="how-settles">How it settles<svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5l4 4 4-4"/></svg></button>
 </section>
@@ -1285,6 +1304,7 @@ function dealPage(product: Product, backHref: string): string {
     note: r.note,
     canQuote: rfqReady(),
     connected: Boolean(state.address),
+    pastedAddress: Boolean(state.address && !state.pubkey),
     firm: firm && q
       ? {
           desk: q.desk,
@@ -1315,7 +1335,7 @@ function connectHtml(): string {
     <h2 id="ctitle" class="h2">Connect your wallet</h2>
     <p class="sub">Premiums, payouts and returned deposits go to this wallet. Nothing is shared until you agree there.</p>
     ${current}
-    <button type="button" class="btn wide" data-act="wallet-connect">Open Arkade wallet</button>
+    <button type="button" class="btn wide" data-act="wallet-connect">Open wallet</button>
     <label class="paste">Or paste your wallet address
       <span class="field"><input class="mono" autocomplete="off" spellcheck="false" placeholder="${ACTIVE_PROFILE.hrp}1…" value="${esc(state.pasted)}" data-input="pasted"></span>
     </label>
@@ -1384,7 +1404,7 @@ function poolReviewHtml(r: PoolReview): string {
     statusLine = r.action === "buy"
       ? `Firm quote: <b class="mono">${btc(BigInt(order.totalSats))}</b> · holds for <span class="mono" data-until="${order.deadline}">${clock(order.deadline - now())}</span>`
       : `Firm bid: <b class="mono">${btc(BigInt(order.totalSats))}</b> · send <b class="mono">${order.quantity}</b> of both legs to <span class="mono">${esc(shortAddress(order.payAddress))}</span> within <span class="mono" data-until="${order.deadline}">${clock(order.deadline - now())}</span>`;
-  } else if (r.note) statusLine = esc(r.note);
+  } else if (r.note) statusLine = r.noteTone === "info" ? esc(r.note) : `<span class="warn-note">${esc(r.note)}</span>`;
   else if (order) statusLine = "That quote lapsed. Ask again for a fresh 60-second price.";
   else statusLine = r.agreed ? "" : "Tick the box to ask the desk for a firm 60-second quote.";
 
@@ -1485,7 +1505,7 @@ function openPoolReview(mode: HashpriceMode): void {
       .catch(() => {
         if (state.poolReview !== r) return;
         r.verified = false;
-        r.verifyNote = "Could not fetch Arkade server keys to verify the pool contract.";
+        r.verifyNote = "Could not fetch server keys to verify the pool contract.";
         renderOverlay();
       });
   }
@@ -1523,6 +1543,7 @@ async function askPoolQuote(): Promise<void> {
     state.poolOrders = [got.order, ...state.poolOrders.filter((o) => o.orderId !== got.order.orderId)];
   } else {
     r.note = got.error;
+    r.noteTone = "warn";
   }
   r.quoting = false;
   renderOverlay();
@@ -1692,6 +1713,7 @@ function applyHandoff(handoff: WalletHandoff, pending: string): void {
     if (pending.startsWith("pool:")) {
       if (state.poolReview) {
         state.poolReview.note = "Your wallet didn’t send the Bitcoin. Try again while the quote holds.";
+        state.poolReview.noteTone = "warn";
         renderOverlay();
       } else {
         say(undefined, "Your wallet didn’t send the Bitcoin. Try again while the quote holds.");
@@ -1705,6 +1727,7 @@ function applyHandoff(handoff: WalletHandoff, pending: string): void {
     if (pending.startsWith("pool:")) {
       if (state.poolReview) {
         state.poolReview.note = "Payment sent from your wallet. Waiting for desk token delivery…";
+        state.poolReview.noteTone = "info";
         renderOverlay();
       }
       void refreshPoolAccount();
@@ -1963,6 +1986,25 @@ async function forget(p: Position, button: HTMLButtonElement): Promise<void> {
   state.positions = state.positions.filter((x) => x !== p);
   persist();
   location.hash = "#/positions";
+}
+
+async function settleNow(p: Position, button: HTMLButtonElement): Promise<void> {
+  button.disabled = true;
+  button.textContent = "Settling";
+  try {
+    const out = await settleVault(p);
+    if (out.result === "waiting") {
+      state.status[p.rfqId] = `Not ready to settle yet: ${out.reason}. Try again in a moment.`;
+    } else if (out.result === "mismatch") {
+      state.status[p.rfqId] = "Oracle fixing key does not match this vault.";
+    } else {
+      state.status[p.rfqId] = "";
+    }
+    apply(p, await readPosition(watchRow(p)));
+  } catch (err) {
+    state.status[p.rfqId] = explainError("settle", err);
+  }
+  render();
 }
 
 async function voidRefund(p: Position, button: HTMLButtonElement): Promise<void> {
@@ -2283,8 +2325,8 @@ function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spo
   const plot = W - left - right;
   const X = (cents: number) => left + ((cents - x0) / (x1 - x0)) * plot;
   const Y = (v: number) => top + ((yMax - v) / (yMax - yMin || 1)) * (H - top - bottom);
-  const result = terms.kind === 3;
-  const withLabel = result ? "Your result" : terms.side === 0 ? (terms.kind === 0 ? "Sell your upside" : "Sell downside protection") : "With protection";
+  const result = isBoughtCall(terms);
+  const withLabel = result ? "Your result" : terms.side === 0 ? (terms.kind === 0 ? "Sell your upside" : terms.kind === 3 ? "Sell upside spread" : "Sell downside protection") : "With protection";
   const tip = document.createElement("div");
   tip.className = "scrub-tip";
   tip.setAttribute("aria-hidden", "true");
@@ -2643,6 +2685,11 @@ document.addEventListener("click", (event) => {
     case "takeback": {
       const p = find(id);
       if (p) void takeBack(p, el as HTMLButtonElement);
+      return;
+    }
+    case "settle": {
+      const p = find(id);
+      if (p) void settleNow(p, el as HTMLButtonElement);
       return;
     }
     case "voidrefund": {

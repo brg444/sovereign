@@ -161,7 +161,9 @@ export function termsOf(p: Position): OptionTerms {
 export function positionTitle(p: Position): string {
   const t = termsOf(p);
   if (p.side === 0 && p.kind === 0) return `Sell your upside · ${btcShort(t.collateral)} up to ${price(t.strike)}`;
+  if (p.side === 0 && p.kind === 3) return `Sell upside spread · ${btcShort(t.collateral)} from ${price(t.strike)} to ${price(t.floor)}`;
   if (p.side === 0) return `Sell downside protection · ${btcShort(t.collateral)} below ${price(t.strike)}`;
+  if (p.kind === 0) return `Upside call · ${btcShort(t.collateral)} above ${price(t.strike)}`;
   if (p.kind === 3) return `Upside · ${btcShort(t.notional)} from ${price(t.strike)} to ${price(t.floor)}`;
   return `Protection · ${btcShort(t.notional)} below ${price(t.strike)}`;
 }
@@ -172,7 +174,7 @@ export function positionsListHtml(positions: Position[], address: string, helpHt
     ? rows
         .map(
           (p) => `<a class="prow" href="#/positions/${p.rfqId}">
-  <span class="kind" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75">${p.side === 0 ? (p.kind === 0 ? NAV_ICON["#/"] : NAV_ICON["#/underwrite"]) : p.kind === 3 ? NAV_ICON["#/upside"] : NAV_ICON["#/protect"]}</svg></span>
+  <span class="kind" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75">${p.side === 0 ? (p.kind === 0 || p.kind === 3 ? NAV_ICON["#/"] : NAV_ICON["#/underwrite"]) : p.kind === 0 || p.kind === 3 ? NAV_ICON["#/upside"] : NAV_ICON["#/protect"]}</svg></span>
   <span><b>${positionTitle(p)}</b><span class="sub">${dayTime(p.expiry)}</span></span>
   <span class="pr">${pill(p.status)}<small class="mono">${p.side === 0 ? `Paid ${btcShort(BigInt(p.premium))}` : `Cost ${btcShort(BigInt(p.premium))}`}</small></span>
 </a>`,

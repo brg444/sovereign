@@ -390,6 +390,37 @@ test("RFQ messages, OptionPosition, and NIP-44 / NIP-78 Nostr sealing round-trip
   assert.deepEqual(readPosition(ev), pos);
 });
 
+test("L2: inspectSealed extracts rfq_id from malformed rfq_request frames so the desk can refuse immediately", async () => {
+  const { encrypt, getConversationKey } = await import("nostr-tools/nip44");
+  const { getPublicKey } = await import("nostr-tools/pure");
+  const { inspectSealed } = await import("./nostr.ts");
+  const clientSk = new Uint8Array(32).fill(5);
+  const deskSk = new Uint8Array(32).fill(6);
+  const clientPk = getPublicKey(clientSk);
+  const deskPk = getPublicKey(deskSk);
+  const conv = getConversationKey(clientSk, deskPk);
+
+  const malformed = {
+    v: 1,
+    type: "rfq_request",
+    rfq_id: "aa".repeat(32),
+    pair: "BTC/USD",
+    amount_side: "to",
+    amount: "100000",
+    profile: { side: 1, kind: 4, strike: 5_000_000, limit: 6_000_000, expiry: 1_800_000_000 },
+  };
+  const opened = inspectSealed(deskSk, { pubkey: clientPk, content: encrypt(JSON.stringify(malformed), conv) });
+  assert.deepEqual(opened, { ok: false, invalidRfqId: "aa".repeat(32) });
+
+  const garbage = inspectSealed(deskSk, { pubkey: clientPk, content: encrypt("{not-json", conv) });
+  assert.deepEqual(garbage, { ok: false });
+  const badType = inspectSealed(deskSk, {
+    pubkey: clientPk,
+    content: encrypt(JSON.stringify({ type: "other", rfq_id: "aa".repeat(32) }), conv),
+  });
+  assert.deepEqual(badType, { ok: false });
+});
+
 test("Executor.connect accepts operatorPubkey and legacy serverPubkey, and rejects mismatches", async () => {
   const serverKey = pubCompressed(41);
   const emulatorKey = pubCompressed(42);

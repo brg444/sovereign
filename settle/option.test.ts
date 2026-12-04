@@ -22,7 +22,7 @@ import { optionSettlePriceCents, poolSettledPriceCents } from "../protocol/cospe
 import { centsOf, SCALE, type DiaIntent } from "../protocol/dia.ts";
 import { btcUsdFixDigest } from "../protocol/fixing.ts";
 import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
-import { parsePosition } from "../protocol/messages.ts";
+import { parsePosition, type OptionPosition } from "../protocol/messages.ts";
 import { positionEvent, readPosition } from "../protocol/nostr.ts";
 import { parseOracleFixing, parseOracleKey, parseOracleLatest, serviceOrigin, type OracleFixing } from "./oracle.ts";
 import { duePositions, manualPositions, positionFromAnnouncement, settlementPositions, termsFor } from "./positions.ts";
@@ -512,5 +512,90 @@ test("settler preserves V1 kind-2 vaults alongside new V2 kind-4 vaults", async 
   if (resV2.result === "settled") {
     assert.equal(resV2.holder, 7_000_000n);
     assert.equal(resV2.writer, q43 - 7_000_000n);
+  }
+});
+
+test("C1/M2: Progress keys vaults by vault_address:fill_txid, blocks rfq_id overwrite, migrates legacy done safely, enforces bounds, and pins desk signers", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { isTrustedDeskSigner, parseDeskPubkeys, positionKey } = await import("./positions.ts");
+  const dir = await mkdtemp(path.join(tmpdir(), "sovereign-c1-progress-"));
+  try {
+    const base: OptionPosition = {
+      v: 1,
+      type: "option_position",
+      program_id: OPTION_VAULT_PROGRAM_ID,
+      rfq_id: "ab".repeat(32),
+      pair: PAIR,
+      side: 0,
+      kind: 0,
+      collateral: "10000000",
+      premium: "200000",
+      strike: "5000000",
+      limit: "0",
+      expiry: EXPIRY,
+      exit: Number(EXIT),
+      writer_pubkey: "21".repeat(32),
+      writer_pk_script: `5120${"21".repeat(32)}`,
+      holder_pubkey: "22".repeat(32),
+      holder_pk_script: `5120${"22".repeat(32)}`,
+      oracle_pubkey: "09".repeat(32),
+      backup_pubkey: "33".repeat(32),
+      void_after: Number(VOID_AFTER),
+      fallback_delay: Number(FALLBACK_DELAY),
+      final_exit_delay: Number(FINAL_EXIT_DELAY),
+      vault_address: "tark1realvault0001",
+      fill_txid: "11".repeat(32),
+    };
+    const forged = {
+      ...base,
+      writer_pubkey: "44".repeat(32),
+      writer_pk_script: `5120${"44".repeat(32)}`,
+      vault_address: "tark1forgedvault02",
+      fill_txid: "22".repeat(32),
+    };
+
+    // Forged announcement sharing rfq_id must never replace the real vault.
+    const prog = await Progress.open(dir, { maxSeen: 2 });
+    assert.equal(prog.remember(base), true);
+    assert.equal(prog.remember(base), false);
+    assert.equal(prog.remember(forged), true);
+    assert.equal(prog.positions().some((p) => p.vault_address === base.vault_address), true);
+
+    // Bounded capacity rejects overflow beyond maxSeen.
+    assert.equal(prog.remember({ ...base, vault_address: "tark1overflow00003", fill_txid: "33".repeat(32) }), false);
+
+    // Pruning drops settled entries past void_after + 24h and stale entries past void_after + 7d.
+    prog.note(positionKey(base), "ee".repeat(32));
+    assert.equal(prog.prune(EXPIRY + Number(VOID_AFTER) + 24 * 3600 + 1), 1);
+    assert.equal(prog.positions().length, 1);
+    assert.equal(prog.prune(EXPIRY + Number(VOID_AFTER) + 7 * 24 * 3600 + 1), 1);
+    assert.equal(prog.positions().length, 0);
+
+    // Legacy rfq_id done entry migrates ONLY onto the already-recorded vault, not a new vault reusing rfq_id.
+    const legacyDir = await mkdtemp(path.join(tmpdir(), "sovereign-c1-legacy-"));
+    try {
+      await writeFile(path.join(legacyDir, "progress.json"), JSON.stringify({
+        settled: [{ id: base.rfq_id, txid: "ff".repeat(32) }],
+        positions: [base],
+      }));
+      const migrated = await Progress.open(legacyDir);
+      assert.equal(migrated.has(positionKey(base)), true);
+      const reused = { ...base, vault_address: "tark1newvault00009", fill_txid: "99".repeat(32) };
+      assert.equal(migrated.remember(reused), true);
+      const due = duePositions(settlementPositions(migrated.positions()), EXPIRY + 100, migrated.ids());
+      assert.deepEqual(due.map((d) => d.vaultAddress), [reused.vault_address]);
+    } finally {
+      await rm(legacyDir, { recursive: true, force: true });
+    }
+
+    // Desk pubkey pinning rejects untrusted Nostr signers.
+    const deskHex = "aa".repeat(32);
+    const pinned = parseDeskPubkeys(` ${deskHex.toUpperCase()} `);
+    assert.equal(isTrustedDeskSigner(deskHex, pinned), true);
+    assert.equal(isTrustedDeskSigner("bb".repeat(32), pinned), false);
+    assert.equal(isTrustedDeskSigner("bb".repeat(32), parseDeskPubkeys("")), true);
+    assert.throws(() => parseDeskPubkeys("not-a-key"), /DESK_PUBKEYS/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
+import path from "node:path";
 
 import {
   arkade,
@@ -42,8 +43,12 @@ import { assertNetworkMatch, networkProfile } from "../protocol/network.ts";
 import { connectTransport, nostrPubkey, type Incoming } from "../protocol/nostr.ts";
 import { coveredCallTiers, quoteOptionPremium } from "../protocol/pricing.ts";
 import { intentProgram, optionVaultArtifactFor } from "../protocol/programs.ts";
-import { openSqliteStorage, revision } from "../protocol/sqlite-storage.ts";
-import { fetchOracleStatus, parseOracleKey, parseOracleLatest, serviceOrigin, type OracleLatest } from "../settle/oracle.ts";
+import { openSqliteStorage, revision, writeJsonFile } from "../protocol/sqlite-storage.ts";
+import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
+import { fetchOracleFixing, fetchOracleStatus, parseOracleKey, parseOracleLatest, serviceOrigin, type OracleLatest } from "../settle/oracle.ts";
+import { duePositions, settlementPositions, termsFor as watchTermsFor } from "../settle/positions.ts";
+import { Progress } from "../settle/progress.ts";
+import { settleOptionQuote } from "../settle/vault.ts";
 import { Book, hasOracle, outlay, pageQuotes, quoteCounts, type QuoteFilter, type QuoteRow } from "./book.ts";
 import { countFill, countQuote, emptyHour, hourLine, msUntilNextHour } from "./digest.ts";
 import { fillQuote, type OptionFillVerdict } from "./fill.ts";
@@ -120,7 +125,8 @@ const host = process.env.HOST?.trim() || "127.0.0.1";
 const arkUrl = process.env.ARK_URL?.trim() || defaults.arkUrl;
 const emulatorUrl = process.env.EMULATOR_URL?.trim() || defaults.emulatorUrl;
 const relays = (process.env.RELAYS ?? DEFAULT_RELAYS.join(",")).split(",").map((item) => item.trim()).filter(Boolean);
-const deskAdmin = process.env.DESK_ADMIN?.trim() || process.env.ORACLE_ADMIN?.trim() || "";
+const oracleAdmin = process.env.ORACLE_ADMIN?.trim() || "";
+const deskAdmin = process.env.DESK_ADMIN?.trim() || oracleAdmin;
 let draining = process.env.DESK_DRAIN === "1" || process.env.DESK_DRAIN?.trim().toLowerCase() === "true";
 const caps = {
   perStrike: bigintEnv("DESK_STRIKE_CAP", defaults.deskStrikeCap),
@@ -158,6 +164,42 @@ function optionalOraclePubkeyFromEnv(): string | null {
 
 const identity = SingleKey.fromHex(deskKeyHex);
 const book = await Book.open(dataDir);
+const ownVaults = await Progress.open(path.join(dataDir, "settle"));
+const positionsExportFile = path.join(dataDir, "positions.json");
+let ownVaultsSeeded = false;
+for (const row of book.list()) {
+  const position = row.status === "filled" && row.fillTxid
+    ? parsePosition({
+        v: 1,
+        type: "option_position",
+        program_id: row.programId ?? OPTION_VAULT_V1_PROGRAM_ID,
+        rfq_id: row.rfqId,
+        pair: PAIR,
+        side: row.side,
+        kind: row.kind,
+        collateral: row.collateral,
+        premium: row.premium,
+        strike: row.strike,
+        limit: row.limit,
+        expiry: row.expiry,
+        exit: row.exit,
+        writer_pubkey: row.writerPubkey,
+        writer_pk_script: row.writerPkScript,
+        holder_pubkey: row.holderPubkey,
+        holder_pk_script: row.holderPkScript,
+        oracle_pubkey: row.oraclePubkey,
+        backup_pubkey: row.backupPubkey,
+        void_after: row.voidAfter,
+        fallback_delay: row.fallbackDelay,
+        final_exit_delay: row.finalExitDelay,
+        vault_address: row.vaultAddress,
+        fill_txid: row.fillTxid,
+      })
+    : null;
+  if (position && ownVaults.remember(position)) ownVaultsSeeded = true;
+}
+if (ownVaultsSeeded) await ownVaults.save();
+await writeJsonFile(positionsExportFile, { positions: ownVaults.positions() });
 const forgotten = book.prune(Math.floor(Date.now() / 1000));
 if (forgotten.length) {
   await book.save();
@@ -444,7 +486,11 @@ async function onRequest(message: RfqRequest, from: string) {
     await refuse(from, message.rfq_id, "rate limit");
     return;
   }
-  const capRefusal = openQuoteCapRefusal(book.list(), from, now);
+  if (book.hasUsed(message.rfq_id)) {
+    await refuse(from, message.rfq_id, "rfq_id used");
+    return;
+  }
+  const capRefusal = openQuoteCapRefusal(book.list(), from, now, { userPkScript: message.profile.user_pk_script });
   if (capRefusal) {
     await refuse(from, message.rfq_id, capRefusal);
     return;
@@ -633,7 +679,67 @@ if (!oraclePubkey) {
   console.error("oracle pubkey unknown, quotes refused until oracle answers");
 }
 
-const transport = connectTransport({ relays, secretKey: secret, onMessage });
+const transport = connectTransport({
+  relays,
+  secretKey: secret,
+  onMessage,
+  onInvalid: ({ from, rfqId }) => {
+    if (!rfqLimiter.allow(from)) return;
+    void refuse(from, rfqId, "invalid request").catch(() => undefined);
+  },
+});
+
+async function recordOwnFilledVault(row: QuoteRow) {
+  const position = filledPosition(row);
+  if (!position) return;
+  if (!ownVaults.remember(position)) return;
+  try {
+    await ownVaults.save();
+    await writeJsonFile(positionsExportFile, { positions: ownVaults.positions() });
+  } catch (err) {
+    console.error("positions save", row.rfqId, err instanceof Error ? err.message : err);
+  }
+}
+
+let lastSelfSettleAt = 0;
+async function settleOwnVaults() {
+  const now = Math.floor(Date.now() / 1000);
+  if (now - lastSelfSettleAt < 10) return;
+  lastSelfSettleAt = now;
+  const pruned = ownVaults.prune(now);
+  if (pruned > 0) {
+    await ownVaults.save().catch(() => undefined);
+    await writeJsonFile(positionsExportFile, { positions: ownVaults.positions() }).catch(() => undefined);
+  }
+  const due = duePositions(settlementPositions(ownVaults.positions()), now, ownVaults.ids(), Number(FIX_EXPIRY_LAG));
+  if (!due.length) return;
+  for (const pos of due) {
+    try {
+      const fetched = await fetchOracleFixing(oracleUrl, pos.expiry, pos.oraclePkHex, AbortSignal.timeout(8_000));
+      if (!fetched.fixing) continue;
+      const terms = watchTermsFor(pos, client.serverKey, client.emulatorKey!, netProfile.hrp);
+      if (bindContracts(terms).vaultAddress !== pos.vaultAddress) continue;
+      const outcome = await settleOptionQuote({
+        chain: client.indexer!,
+        serverKey: client.serverKey,
+        emulatorKey: client.emulatorKey!,
+        emulator: client.emulator!,
+        checkpoint: client.checkpoint,
+        fillTxid: pos.fillTxid,
+        terms,
+        fixing: fetched.fixing,
+        now,
+      });
+      if (outcome.result === "settled") {
+        ownVaults.note(pos.id, outcome.txid);
+        await ownVaults.save().catch(() => undefined);
+        console.log("self-settled", pos.rfqId, outcome.txid);
+      }
+    } catch (err) {
+      console.error("self-settle", pos.rfqId, err instanceof Error ? err.message : err);
+    }
+  }
+}
 
 function filledPosition(row: QuoteRow): OptionPosition | null {
   if (row.status !== "filled" || !row.fillTxid) return null;
@@ -902,6 +1008,7 @@ async function pump() {
           }
           if (fresh) countFill(hour, BigInt(row.premium), BigInt(row.collateral));
           console.log("filled", row.rfqId, outcome.txid ?? "");
+          await recordOwnFilledVault(row);
           void delegateFilledVault(row);
           void announceFilled();
           await refreshFloat();
@@ -980,6 +1087,7 @@ async function housekeeping() {
       if (finished.length) console.log("dropped", finished.length, "finished quotes");
     }
     await announceFilled();
+    await settleOwnVaults();
     if (poolManager) {
       try {
         await poolManager.maintain();
@@ -1034,6 +1142,20 @@ const poolManager = poolsEnabled
       getOraclePubkey: () => oraclePubkey,
       getSpotCents: () => (spot ? Number(spot.cents) : oracleSpot ? Number(oracleSpot.cents) : null),
       getHashprice: fetchDeskHashprice,
+      registerAttestationRange: oracleAdmin
+        ? async (startBlock: number, endBlock: number) => {
+            const res = await fetch(`${oracleUrl}/api/hashprice/ranges`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${oracleAdmin}`,
+              },
+              body: JSON.stringify({ startBlock, endBlock }),
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (!res.ok) throw new Error(`oracle register range ${res.status}`);
+          }
+        : undefined,
       isDraining: () => draining,
       chain: createArkadePoolAdapter({
         wallet,
@@ -1252,94 +1374,110 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 4096): Promise<Recor
 
 const server = http.createServer((req, res) => {
   void (async () => {
-    let parsed: URL;
     try {
-      parsed = new URL(req.url ?? "/", "http://127.0.0.1");
-    } catch {
-      res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: "bad request" }));
-      return;
-    }
-    const pathname = parsed.pathname;
-    let status = 200;
-    let body: string;
-    if (req.method === "POST" && pathname === "/drain") {
-      if (!deskAuthorized(req.headers.authorization)) {
-        status = deskAdmin ? 401 : 404;
-        body = JSON.stringify({ error: deskAdmin ? "unauthorized" : "disabled" });
-      } else {
-        const mode = parsed.searchParams.get("enabled");
-        draining = mode == null ? true : mode !== "0" && mode !== "false";
-        console.log(`desk drain ${draining ? "enabled" : "disabled"}`);
-        body = JSON.stringify({ draining });
+      let parsed: URL;
+      try {
+        parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+      } catch {
+        res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "bad request" }));
+        return;
       }
-    } else if (pathname === "/" || pathname === "/status") {
-      body = statusBody();
-    } else if (pathname === "/tiers") {
-      const tiers = await tiersBody(parsed.searchParams);
-      status = tiers.status;
-      body = tiers.body;
-    } else if (pathname === "/quotes") {
-      const page = quotesBody(parsed.searchParams);
-      status = page.status;
-      body = page.body;
-    } else if (req.method === "GET" && pathname === "/pools") {
-      if (!poolManager) {
-        status = 404;
-        body = JSON.stringify({ error: "pools disabled" });
-      } else {
-        body = JSON.stringify(await poolManager.catalog());
-      }
-    } else if (req.method === "GET" && pathname === "/pools/orders") {
-      if (!poolManager) {
-        status = 404;
-        body = JSON.stringify({ error: "pools disabled" });
-      } else {
-        const addr = parsed.searchParams.get("address") ?? undefined;
-        body = JSON.stringify({ orders: poolManager.listOrders(addr) });
-      }
-    } else if (req.method === "POST" && pathname === "/pools/quote") {
-      if (!poolManager) {
-        status = 404;
-        body = JSON.stringify({ error: "pools disabled" });
-      } else {
-        try {
-          const payload = await readJsonBody(req, 4096);
-          const poolId = typeof payload.poolId === "string" ? payload.poolId.trim() : "";
-          const rawSide = payload.side ?? payload.token;
-          const side = rawSide === "long" || rawSide === "short" ? rawSide : null;
-          const action = payload.action === "buy" || payload.action === "sell" ? payload.action : null;
-          const rawQty = typeof payload.quantity === "number" || typeof payload.quantity === "string" ? String(payload.quantity).trim() : "";
-          const userAddress = typeof payload.userAddress === "string" ? payload.userAddress.trim() : "";
-          if (!poolId || !side || !action || !/^[1-9][0-9]{0,6}$/.test(rawQty) || !userAddress) {
-            status = 400;
-            body = JSON.stringify({ error: "invalid pool quote parameters" });
-          } else {
-            const resOrder = await poolManager.createOrder({
-              poolId,
-              side,
-              action,
-              quantity: BigInt(rawQty),
-              userAddress,
-            });
-            if (resOrder.ok) {
-              body = JSON.stringify({ order: resOrder.order });
-            } else {
-              status = resOrder.status;
-              body = JSON.stringify({ error: resOrder.error });
-            }
-          }
-        } catch (err) {
-          status = 400;
-          body = JSON.stringify({ error: err instanceof Error ? err.message : "bad request" });
+      const pathname = parsed.pathname;
+      let status = 200;
+      let body: string;
+      if (req.method === "POST" && pathname === "/drain") {
+        if (!deskAuthorized(req.headers.authorization)) {
+          status = deskAdmin ? 401 : 404;
+          body = JSON.stringify({ error: deskAdmin ? "unauthorized" : "disabled" });
+        } else {
+          const mode = parsed.searchParams.get("enabled");
+          draining = mode == null ? true : mode !== "0" && mode !== "false";
+          console.log(`desk drain ${draining ? "enabled" : "disabled"}`);
+          body = JSON.stringify({ draining });
         }
+      } else if (pathname === "/" || pathname === "/status") {
+        body = statusBody();
+      } else if (pathname === "/tiers") {
+        const tiers = await tiersBody(parsed.searchParams);
+        status = tiers.status;
+        body = tiers.body;
+      } else if (pathname === "/quotes") {
+        const page = quotesBody(parsed.searchParams);
+        status = page.status;
+        body = page.body;
+      } else if (req.method === "GET" && pathname === "/pools") {
+        if (!poolManager) {
+          status = 404;
+          body = JSON.stringify({ error: "pools disabled" });
+        } else {
+          body = JSON.stringify(await poolManager.catalog());
+        }
+      } else if (req.method === "GET" && pathname === "/pools/orders") {
+        if (!poolManager) {
+          status = 404;
+          body = JSON.stringify({ error: "pools disabled" });
+        } else {
+          const addr = parsed.searchParams.get("address")?.trim() ?? "";
+          const isAdmin = deskAuthorized(req.headers.authorization);
+          if (!addr && !isAdmin) {
+            status = 400;
+            body = JSON.stringify({ error: "address required" });
+          } else {
+            body = JSON.stringify({ orders: poolManager.listOrders(addr || undefined, { allowAll: isAdmin }) });
+          }
+        }
+      } else if (req.method === "POST" && pathname === "/pools/quote") {
+        if (!poolManager) {
+          status = 404;
+          body = JSON.stringify({ error: "pools disabled" });
+        } else {
+          try {
+            const payload = await readJsonBody(req, 4096);
+            const poolId = typeof payload.poolId === "string" ? payload.poolId.trim() : "";
+            const rawSide = payload.side ?? payload.token;
+            const side = rawSide === "long" || rawSide === "short" ? rawSide : null;
+            const action = payload.action === "buy" || payload.action === "sell" ? payload.action : null;
+            const rawQty = typeof payload.quantity === "number" || typeof payload.quantity === "string" ? String(payload.quantity).trim() : "";
+            const userAddress = typeof payload.userAddress === "string" ? payload.userAddress.trim() : "";
+            if (!poolId || !side || !action || !/^[1-9][0-9]{0,6}$/.test(rawQty) || !userAddress) {
+              status = 400;
+              body = JSON.stringify({ error: "invalid pool quote parameters" });
+            } else {
+              const resOrder = await poolManager.createOrder({
+                poolId,
+                side,
+                action,
+                quantity: BigInt(rawQty),
+                userAddress,
+              });
+              if (resOrder.ok) {
+                body = JSON.stringify({ order: resOrder.order });
+              } else {
+                status = resOrder.status;
+                body = JSON.stringify({ error: resOrder.error });
+              }
+            }
+          } catch (err) {
+            status = 400;
+            body = JSON.stringify({ error: err instanceof Error ? err.message : "bad request" });
+          }
+        }
+      } else {
+        status = 404;
+        body = JSON.stringify({ error: "not found" });
       }
-    } else {
-      status = 404;
-      body = JSON.stringify({ error: "not found" });
+      if (!res.headersSent) {
+        res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+        res.end(body);
+      }
+    } catch (err) {
+      console.error("http", err instanceof Error ? err.message : err);
+      if (!res.headersSent) {
+        res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "internal error" }));
+      }
     }
-    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end(body);
   })();
 });
 

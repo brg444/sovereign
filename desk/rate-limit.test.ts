@@ -76,7 +76,13 @@ test("reserveQuote serializes concurrent bursts and reserves exact outlay (premi
       Array.from({ length: 10 }, (_, i) => reserveQuote({
         mutex,
         book,
-        row: makeRow(i + 1, { clientPubkey: `client-${i}`, side: 0, collateral: "100000000", premium: "1500000" }),
+        row: makeRow(i + 1, {
+          clientPubkey: `client-${i}`,
+          writerPkScript: "5120" + (i + 1).toString(16).padStart(64, "0"),
+          side: 0,
+          collateral: "100000000",
+          premium: "1500000",
+        }),
         from: `client-${i}`,
         now: () => 1_200,
         caps,
@@ -99,7 +105,13 @@ test("reserveQuote serializes concurrent bursts and reserves exact outlay (premi
       Array.from({ length: 6 }, (_, i) => reserveQuote({
         mutex,
         book,
-        row: makeRow(100 + i, { clientPubkey: "alice", side: 0, collateral: "100000000", premium: "1500000" }),
+        row: makeRow(100 + i, {
+          clientPubkey: "alice",
+          writerPkScript: "5120" + "aa".repeat(32),
+          side: 0,
+          collateral: "100000000",
+          premium: "1500000",
+        }),
         from: "alice",
         now: () => 1_200,
         caps,
@@ -113,6 +125,44 @@ test("reserveQuote serializes concurrent bursts and reserves exact outlay (premi
     );
     assert.equal(sameClient.filter((res) => res.ok).length, 3);
     assert.equal(sameClient.filter((res) => !res.ok && res.reason === "too many open quotes").length, 3);
+
+    // L1: third-party reuse of a live or expired rfq_id returns uniform "rfq_id used" (never "exposure").
+    const reusedLive = await reserveQuote({
+      mutex,
+      book,
+      row: makeRow(100, { clientPubkey: "mallory", side: 0, writerPkScript: "5120" + "77".repeat(32) }),
+      from: "mallory",
+      now: () => 1_200,
+      caps,
+      draining: () => false,
+      eligibleFloat: () => floatBalance,
+      refreshFloat: async () => {},
+    });
+    assert.deepEqual(reusedLive, { ok: false, reason: "rfq_id used" });
+
+    book.mark(makeRow(100).rfqId, "expired");
+    const reusedExpired = await reserveQuote({
+      mutex,
+      book,
+      row: makeRow(100, { clientPubkey: "mallory", side: 0, writerPkScript: "5120" + "77".repeat(32) }),
+      from: "mallory",
+      now: () => 1_200,
+      caps,
+      draining: () => false,
+      eligibleFloat: () => floatBalance,
+      refreshFloat: async () => {},
+    });
+    assert.deepEqual(reusedExpired, { ok: false, reason: "rfq_id used" });
+
+    // M2: rotating fresh Nostr keys targeting the same payout script cannot bypass per-client open cap.
+    const sharedScript = "5120" + "88".repeat(32);
+    const sybilRows = [
+      { status: "open" as const, deadline: 1_500, clientPubkey: "k1", side: 1 as const, holderPkScript: sharedScript },
+      { status: "open" as const, deadline: 1_500, clientPubkey: "k2", side: 1 as const, holderPkScript: sharedScript },
+      { status: "open" as const, deadline: 1_500, clientPubkey: "k3", side: 1 as const, holderPkScript: sharedScript },
+    ];
+    assert.equal(openQuoteCapRefusal(sybilRows, "k4", 1_200, { userPkScript: sharedScript }), "too many open quotes");
+    assert.equal(openQuoteCapRefusal(sybilRows, "k4", 1_200, { userPkScript: "5120" + "99".repeat(32) }), "");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
