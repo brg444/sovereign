@@ -219,7 +219,7 @@ export function startView(ctx: Ctx, capped: Picks, downside: Picks): string {
     : esc(ctx.feedNote || "Payouts appear as soon as today’s prices load.");
   return `
 <div class="st-start">
-  <h1 class="st-h1">Be paid today on Bitcoin you hold</h1>
+  <h1 class="st-h1">Get paid today on the Bitcoin you hold</h1>
   <p class="st-lede">Lock Bitcoin in a contract until a date you choose and earn a yield on it, paid to you up front.</p>
   <h2 class="st-h2">Choose your strategy</h2>
   <div class="st-cards">

@@ -426,7 +426,7 @@ function earnView(): string {
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Be paid today on Bitcoin you hold${helpButton("earn")}</h1>
+    <h1 class="h1">Get paid today on the Bitcoin you hold${helpButton("earn")}</h1>
     <p class="lede">Lock Bitcoin until a date and be paid now. In return, your gains stop at the cap you choose. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
@@ -571,7 +571,7 @@ function underwriteView(): string {
   return `
 <div class="pagehead home-head">
   <div>
-    <h1 class="h1">Be paid today on Bitcoin you hold${helpButton("underwrite")}</h1>
+    <h1 class="h1">Get paid today on the Bitcoin you hold${helpButton("underwrite")}</h1>
     <p class="lede">Lock Bitcoin until a date and be paid now. In return, below the price you choose you lose Bitcoin as the price falls, up to all you lock. Terms in green are enforced by the contract.</p>
   </div>
   ${spotHtml()}
