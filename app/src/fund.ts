@@ -2,11 +2,20 @@ import { createSovereignClient } from "../../client/index.ts";
 import {
   clientLocks,
   paymentUri,
+  resolveSignerBinding,
   storedTerms as clientStoredTerms,
   termsFrom as clientTermsFrom,
   verifiedSignerKey,
 } from "../../client/session.ts";
-import type { FundRequest, StoredTerms, UserBinding } from "../../client/types.ts";
+import type {
+  ExecutorRenewalTemplate,
+  FundRequest,
+  SignerBinding,
+  SignerBindingKind,
+  SignerScriptOptions,
+  StoredTerms,
+  UserBinding,
+} from "../../client/types.ts";
 import type { Terms } from "../../protocol/option-contracts.ts";
 import type { NetworkProfile } from "../../protocol/network.ts";
 import type { SettleOutcome } from "../../settle/option-vault.ts";
@@ -32,8 +41,8 @@ export const ACTIVE_EXECUTOR_URL = DEFAULT_CLIENT.config.executorUrl;
 export const WALLET_URL = CONFIG.walletUrl || ACTIVE_PROFILE.walletUrl;
 export const EXPLORER_TX_URL = CONFIG.explorerTxUrl || ACTIVE_PROFILE.explorerTxUrl;
 
-export type { FundRequest, StoredTerms, UserBinding };
-export { clientLocks, paymentUri, verifiedSignerKey };
+export type { ExecutorRenewalTemplate, FundRequest, SignerBinding, SignerBindingKind, SignerScriptOptions, StoredTerms, UserBinding };
+export { clientLocks, paymentUri, resolveSignerBinding, verifiedSignerKey };
 
 export const sessionKeys = DEFAULT_CLIENT.sessionKeys;
 export const parseAddress = DEFAULT_CLIENT.parseAddress;
@@ -73,10 +82,15 @@ const KEY_SUFFIX = ACTIVE_PROFILE.isMainnet ? "-mainnet-v1" : "-v1";
 const ADDRESS_KEY = `sovereign-address${KEY_SUFFIX}`;
 const PUBKEY_KEY = `sovereign-pubkey${KEY_SUFFIX}`;
 
+function normalizeStoredPubkey(raw: string | undefined | null): string | null {
+  const hex = raw?.trim().toLowerCase() ?? "";
+  const stripped = /^0[23][0-9a-f]{64}$/.test(hex) ? hex.slice(2) : hex;
+  return /^[0-9a-f]{64}$/.test(stripped) && stripped !== "0".repeat(64) ? stripped : null;
+}
+
 function storedHex(name: string): string | null {
   try {
-    const raw = localStorage.getItem(name)?.trim().toLowerCase() ?? "";
-    return /^[0-9a-f]{64}$/.test(raw) && raw !== "0".repeat(64) ? raw : null;
+    return normalizeStoredPubkey(localStorage.getItem(name));
   } catch {
     return null;
   }
@@ -99,8 +113,8 @@ export function saveAddress(raw: string, pubkey?: string): string {
   const address = parseAddress(raw);
   try {
     localStorage.setItem(ADDRESS_KEY, address);
-    const hex = pubkey?.trim().toLowerCase() ?? "";
-    if (/^[0-9a-f]{64}$/.test(hex) && hex !== "0".repeat(64)) localStorage.setItem(PUBKEY_KEY, hex);
+    const hex = normalizeStoredPubkey(pubkey);
+    if (hex) localStorage.setItem(PUBKEY_KEY, hex);
     else localStorage.removeItem(PUBKEY_KEY);
   } catch {
     // Kept for this visit only.

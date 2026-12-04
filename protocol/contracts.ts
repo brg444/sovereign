@@ -18,6 +18,8 @@ export {
   bindContracts,
   directPayout,
   directPayoutKey,
+  p2trOutputKey,
+  parseXOnlyPubkey,
   payoutVtxo,
   scriptArg,
   type Bound,

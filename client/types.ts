@@ -55,6 +55,29 @@ export type FundRequest = {
   programId?: string;
 };
 
+export type ExecutorRenewalTemplate = {
+  exitDelay: number;
+  renewalWindow: number;
+  maxFee: number;
+  cosignerPubKey: Uint8Array;
+  serverPubKey: Uint8Array;
+  emulatorPubKey: Uint8Array;
+};
+
+export type SignerScriptOptions = {
+  delegateKeys?: readonly Uint8Array[];
+  executorTemplates?: readonly ExecutorRenewalTemplate[];
+  exitDelays?: readonly bigint[];
+};
+
+export type SignerBindingKind = "default" | "delegate" | "executor" | "wallet" | "pasted" | "invalid";
+
+export type SignerBinding = {
+  kind: SignerBindingKind;
+  signerKey?: Uint8Array;
+  payoutKey: Uint8Array;
+};
+
 export type UserBinding = {
   pubkey: string;
   pkScript: string;
@@ -62,6 +85,7 @@ export type UserBinding = {
   network: string;
   signerKey?: Uint8Array;
   payoutKey: Uint8Array;
+  bindingKind?: SignerBindingKind;
   serverKey: Uint8Array;
   emulatorKey: Uint8Array;
 };
@@ -99,6 +123,8 @@ export type FirmQuote = StoredTerms & {
   userAddress: string;
   userPubkey: string;
   userPkScript: string;
+  /** True when the wallet sent an unusable pubkey and the quote fell back to `vtxoTaprootKey`. */
+  keyUnverified?: boolean;
   /** Sats the client sends to the intent address. */
   sendSats: string;
 };

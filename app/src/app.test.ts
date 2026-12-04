@@ -1,24 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ArkAddress, CSVMultisigTapscript, Transaction, arkade } from "@arkade-os/sdk";
+import { ArkAddress, CSVMultisigTapscript, DelegateVtxo, ExecutorContractHandler, Transaction, arkade } from "@arkade-os/sdk";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { base64 } from "@scure/base";
 
 import { EXIT, OPTION_VAULT_PROGRAM_ID, OPTION_VAULT_V1_PROGRAM_ID, PAIR } from "../../protocol/constants.ts";
 import { buildOptionRefund, buildOptionSettle } from "../../protocol/cospend.ts";
-import { bindContracts, payoutVtxo } from "../../protocol/contracts.ts";
+import { bindContracts, parseXOnlyPubkey, payoutVtxo } from "../../protocol/contracts.ts";
 import { bytesToHex, hexToBytes } from "../../protocol/hex.ts";
 import { parseWire, type RfqQuote } from "../../protocol/messages.ts";
 import { settlePayouts } from "../../protocol/payoff.ts";
-import { optionVaultProgram } from "../../protocol/programs.ts";
+import { exitSequence, optionVaultProgram } from "../../protocol/programs.ts";
 import { positionFromAnnouncement, termsFor as settlerTerms } from "../../settle/positions.ts";
 import { valueChart } from "./chart.ts";
 import { aprText, clock, parseBtc, termPct } from "./format.ts";
-import { storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
+import { resolveSignerBinding, storedTerms, termsFrom, verifiedSignerKey } from "./fund.ts";
 import { FLOW_STEPS, NAV_ICON, flowHref, flowOf, navHtml, navItems, notionalOf, parseRoute, positionsListHtml } from "./routes.ts";
 import { bundlePayoutAt, indicativePoolCatalog, verifyPoolContract } from "./hashprice.ts";
-import { FILL_GRACE_S, LAPSE_WATCH_S, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
+import { FILL_GRACE_S, LAPSE_WATCH_S, fromAnnouncement, nextStatus, shouldKeepBeforeForget, type Position } from "./store.ts";
+import { pageCallback, popupHandoffMessage, readWalletHandoff, readWalletHandoffMessage, stripWalletParams } from "./wallet-link.ts";
 import type { SurfacePoint } from "../../protocol/deribit.ts";
 import {
   dealView,
@@ -1025,4 +1026,285 @@ test("M3/M4/L3: bought calls label as Upside call, pasted addresses warn on deal
       firm: { desk: "Sovereign", premium: 100_000n, sendSats: 10_000_000n, until: NOW + 60, keyMismatch: false },
     }).includes("Pasted address"),
   );
+});
+
+test("wallet signer binding supports DefaultVtxo, DelegateVtxo, Executor renewal, HD rotation, pasted addresses, and nonce-bound handoffs", () => {
+  const srvX = serverKey.subarray(1);
+  const rootPk = pubX(11);
+  const childPk = pubX(12);
+  const cosignerKey = secp256k1.getPublicKey(priv(13), true);
+  const delegateKey = pubX(14);
+  const backupPk = pubX(15);
+  const rootCompressed = bytesToHex(secp256k1.getPublicKey(priv(11), true));
+
+  // 1. Static DefaultVtxo (both 64-hex x-only and 66-hex compressed).
+  const defaultAddr = payoutVtxo(rootPk, serverKey, EXIT).address("tark", srvX).encode();
+  const bDefault = resolveSignerBinding({ address: defaultAddr, pubkey: bytesToHex(rootPk), serverKey, emulatorKey, exit: EXIT });
+  assert.equal(bDefault.kind, "default");
+  assert.equal(bytesToHex(bDefault.signerKey!), bytesToHex(rootPk));
+  const bCompressed = resolveSignerBinding({ address: defaultAddr, pubkey: rootCompressed, serverKey, emulatorKey, exit: EXIT });
+  assert.equal(bCompressed.kind, "default");
+  assert.equal(bytesToHex(bCompressed.signerKey!), bytesToHex(rootPk));
+
+  // Alternate CSV exit delay matched when probed.
+  const longExitAddr = payoutVtxo(rootPk, serverKey, 4096n).address("tark", srvX).encode();
+  assert.equal(
+    resolveSignerBinding({ address: longExitAddr, pubkey: bytesToHex(rootPk), serverKey, emulatorKey, exit: EXIT, exitDelays: [4096n] }).kind,
+    "default",
+  );
+  assert.equal(
+    resolveSignerBinding({ address: longExitAddr, pubkey: bytesToHex(rootPk), serverKey, emulatorKey, exit: EXIT }).kind,
+    "wallet",
+  );
+
+  // 2. Legacy DelegateVtxo (exact match with delegateKeys; falls cleanly to "wallet" without).
+  const delegateAddr = new DelegateVtxo.Script({
+    pubKey: rootPk,
+    serverPubKey: srvX,
+    delegatePubKey: delegateKey,
+    csvTimelock: { type: "seconds", value: EXIT },
+  }).address("tark", srvX).encode();
+  const bDelExact = resolveSignerBinding({
+    address: delegateAddr,
+    pubkey: bytesToHex(rootPk),
+    serverKey,
+    emulatorKey,
+    exit: EXIT,
+    delegateKeys: [delegateKey],
+  });
+  assert.equal(bDelExact.kind, "delegate");
+  assert.equal(bytesToHex(bDelExact.signerKey!), bytesToHex(rootPk));
+  assert.ok(verifiedSignerKey(delegateAddr, bytesToHex(rootPk), serverKey, EXIT, { delegateKeys: [delegateKey] }));
+  const bDelGeneric = resolveSignerBinding({ address: delegateAddr, pubkey: bytesToHex(rootPk), serverKey, emulatorKey, exit: EXIT });
+  assert.equal(bDelGeneric.kind, "wallet");
+  assert.equal(bytesToHex(bDelGeneric.signerKey!), bytesToHex(rootPk));
+
+  // 3. Executor auto-renewal contract (exact match with template; falls cleanly to "wallet" without wallet-chosen params).
+  const ownerEven = new Uint8Array(33);
+  ownerEven[0] = 2;
+  ownerEven.set(rootPk, 1);
+  const execTpl = {
+    exitDelay: Number(exitSequence(EXIT)),
+    renewalWindow: 86_400,
+    maxFee: 0,
+    cosignerPubKey: cosignerKey,
+    serverPubKey: serverKey,
+    emulatorPubKey: emulatorKey,
+  };
+  const execScript = ExecutorContractHandler.createScript(
+    ExecutorContractHandler.serializeParams({ template: "renewal", owner: ownerEven, ...execTpl }),
+  );
+  const execAddr = execScript.address("tark", srvX).encode();
+  const bExecExact = resolveSignerBinding({
+    address: execAddr,
+    pubkey: bytesToHex(rootPk),
+    serverKey,
+    emulatorKey,
+    exit: EXIT,
+    executorTemplates: [execTpl],
+  });
+  assert.equal(bExecExact.kind, "executor");
+  assert.equal(bytesToHex(bExecExact.signerKey!), bytesToHex(rootPk));
+  const bExecGeneric = resolveSignerBinding({ address: execAddr, pubkey: bytesToHex(rootPk), serverKey, emulatorKey, exit: EXIT });
+  assert.equal(bExecGeneric.kind, "wallet");
+  assert.equal(bytesToHex(bExecGeneric.signerKey!), bytesToHex(rootPk));
+
+  // 4. HD wallet: root wallet.pubkey paired with child receive address (client, desk, settler all derive identical contracts).
+  const hdChildScript = payoutVtxo(childPk, serverKey, EXIT);
+  const hdChildAddr = hdChildScript.address("tark", srvX).encode();
+  const hdDecoded = ArkAddress.decode(hdChildAddr);
+  const bHd = resolveSignerBinding({
+    address: hdChildAddr,
+    pubkey: bytesToHex(rootPk),
+    serverKey,
+    emulatorKey,
+    exit: EXIT,
+    disallowedKeys: [bytesToHex(oraclePk), bytesToHex(backupPk), bytesToHex(deskPk)],
+  });
+  assert.equal(bHd.kind, "wallet");
+  assert.equal(bytesToHex(bHd.signerKey!), bytesToHex(rootPk));
+  assert.equal(bytesToHex(bHd.payoutKey), bytesToHex(hdDecoded.vtxoTaprootKey.subarray(-32)));
+
+  const deskScript = bytesToHex(payoutVtxo(deskPk, serverKey, EXIT).pkScript);
+  for (const [side, kind, limit] of [[0, 0, 0n], [1, 4, 4_000_000n]] as const) {
+    for (const [addr, binding] of [[execAddr, bExecGeneric], [delegateAddr, bDelGeneric], [hdChildAddr, bHd]] as const) {
+      const expectedScript = bytesToHex(ArkAddress.decode(addr).pkScript);
+      const req = {
+        side,
+        kind,
+        strike: 6_900_000n,
+        limit,
+        collateral: 10_000_000n,
+        premium: 70_000n,
+        expiry: BigInt(expiryFor(30, NOW)),
+        deadline: BigInt(NOW + 60),
+        deskPkHex: bytesToHex(deskPk),
+        oraclePkHex: bytesToHex(oraclePk),
+        backupPkHex: bytesToHex(backupPk),
+      };
+      const client = bindContracts(termsFrom(req, { signerKey: binding.signerKey, payoutKey: binding.payoutKey, serverKey, emulatorKey }));
+      assert.equal(bytesToHex(client.userPkScript), expectedScript);
+      assert.equal(bytesToHex(client.intent.userPk as Uint8Array), bytesToHex(rootPk));
+      assert.equal(bytesToHex((side === 0 ? client.vault.writerPk : client.vault.holderPk) as Uint8Array), bytesToHex(rootPk));
+
+      const stored = {
+        side,
+        kind,
+        strike: String(req.strike),
+        limit: String(limit),
+        collateral: "10000000",
+        premium: "70000",
+        expiry: Number(req.expiry),
+        deadline: Number(req.deadline),
+        exit: Number(EXIT),
+        voidAfter: 86_400,
+        fallbackDelay: 22_016,
+        finalExitDelay: 108_032,
+        writerPubkey: side === 0 ? bytesToHex(rootPk) : bytesToHex(deskPk),
+        writerPkScript: side === 0 ? expectedScript : deskScript,
+        holderPubkey: side === 0 ? bytesToHex(deskPk) : bytesToHex(rootPk),
+        holderPkScript: side === 0 ? deskScript : expectedScript,
+        oraclePubkey: bytesToHex(oraclePk),
+        backupPubkey: bytesToHex(backupPk),
+        programId: OPTION_VAULT_PROGRAM_ID,
+      };
+      const desk = bindContracts(storedTerms(stored, serverKey, emulatorKey));
+      assert.equal(desk.intentAddress, client.intentAddress);
+      assert.equal(desk.vaultAddress, client.vaultAddress);
+
+      const ann = positionFromAnnouncement({
+        v: 1,
+        type: "option_position",
+        program_id: OPTION_VAULT_PROGRAM_ID,
+        rfq_id: "aa".repeat(32),
+        pair: PAIR,
+        side,
+        kind,
+        collateral: "10000000",
+        premium: "70000",
+        strike: "6900000",
+        limit: String(limit),
+        expiry: Number(req.expiry),
+        exit: Number(EXIT),
+        writer_pubkey: stored.writerPubkey,
+        writer_pk_script: stored.writerPkScript,
+        holder_pubkey: stored.holderPubkey,
+        holder_pk_script: stored.holderPkScript,
+        oracle_pubkey: stored.oraclePubkey,
+        backup_pubkey: stored.backupPubkey,
+        void_after: 86_400,
+        fallback_delay: 22_016,
+        final_exit_delay: 108_032,
+        vault_address: client.vaultAddress,
+        fill_txid: "bb".repeat(32),
+      });
+      assert.ok(ann);
+      const settler = bindContracts(settlerTerms(ann, serverKey, emulatorKey, "tark"));
+      assert.equal(settler.vaultAddress, client.vaultAddress);
+    }
+  }
+
+  // HD recovery preserves the announcement's original payout script even when connected to a rotated address.
+  const rotatedAddr = payoutVtxo(pubX(16), serverKey, EXIT).address("tark", srvX).encode();
+  const recovered = fromAnnouncement(
+    {
+      v: 1,
+      type: "option_position",
+      program_id: OPTION_VAULT_PROGRAM_ID,
+      rfq_id: "cc".repeat(32),
+      pair: PAIR,
+      side: 1,
+      kind: 4,
+      collateral: "10000000",
+      premium: "70000",
+      strike: "6900000",
+      limit: "4000000",
+      expiry: expiryFor(30, NOW),
+      exit: Number(EXIT),
+      writer_pubkey: bytesToHex(deskPk),
+      writer_pk_script: deskScript,
+      holder_pubkey: bytesToHex(rootPk),
+      holder_pk_script: bytesToHex(hdDecoded.pkScript),
+      oracle_pubkey: bytesToHex(oraclePk),
+      backup_pubkey: bytesToHex(backupPk),
+      void_after: 86_400,
+      fallback_delay: 22_016,
+      final_exit_delay: 108_032,
+      vault_address: "tark1vault0001",
+      fill_txid: "dd".repeat(32),
+    },
+    { address: rotatedAddr, pubkey: bytesToHex(rootPk), pkScript: bytesToHex(ArkAddress.decode(rotatedAddr).pkScript) },
+  );
+  assert.equal(recovered.userPkScript, bytesToHex(hdDecoded.pkScript));
+  assert.equal(recovered.userPubkey, bytesToHex(rootPk));
+
+  // 5. Pasted address stays "pasted" with no signerKey.
+  const bPasted = resolveSignerBinding({ address: defaultAddr, pubkey: "", serverKey, emulatorKey, exit: EXIT });
+  assert.equal(bPasted.kind, "pasted");
+  assert.equal(bPasted.signerKey, undefined);
+
+  // 6. Malformed, off-curve, tweaked-output-key, and protocol-key collisions are flagged "invalid".
+  const badKeys = [
+    "00".repeat(32),
+    "ff".repeat(32),
+    "not-hex",
+    bytesToHex(ArkAddress.decode(defaultAddr).vtxoTaprootKey.subarray(-32)),
+    bytesToHex(srvX),
+    bytesToHex(emulatorKey.subarray(1)),
+    bytesToHex(oraclePk),
+    bytesToHex(backupPk),
+    bytesToHex(deskPk),
+  ];
+  for (const bad of badKeys) {
+    const res = resolveSignerBinding({
+      address: defaultAddr,
+      pubkey: bad,
+      serverKey,
+      emulatorKey,
+      exit: EXIT,
+      disallowedKeys: [bytesToHex(oraclePk), bytesToHex(backupPk), bytesToHex(deskPk)],
+    });
+    assert.equal(res.kind, "invalid", `expected invalid for ${bad.slice(0, 12)}`);
+    assert.equal(res.signerKey, undefined);
+  }
+  assert.equal(parseXOnlyPubkey("ff".repeat(32)), undefined);
+  assert.equal(parseXOnlyPubkey("00".repeat(32)), undefined);
+  assert.ok(parseXOnlyPubkey(rootCompressed));
+
+  // 7. Wire parser rejects non-5120 witness-v1 scripts.
+  assert.equal(
+    parseWire({
+      v: 1,
+      type: "rfq_request",
+      rfq_id: "11".repeat(32),
+      pair: PAIR,
+      amount_side: "from",
+      amount: "10000000",
+      profile: {
+        side: 0,
+        kind: 0,
+        strike: 6_900_000,
+        limit: 0,
+        expiry: expiryFor(30, NOW),
+        user_pubkey: bytesToHex(rootPk),
+        user_pk_script: `5121${bytesToHex(rootPk)}`,
+      },
+    }),
+    null,
+  );
+
+  // 8. Wallet handoff preserves callback nonce, normalizes compressed pubkeys, and strips nonce on return.
+  const nonce = "0123456789abcdef0123456789abcdef";
+  const cb = pageCallback("https://sovereign.example/#/protect/deal", { flow: "connect", popup: "1", nonce });
+  const returnedUrl = new URL(cb);
+  returnedUrl.searchParams.set("address", execAddr);
+  returnedUrl.searchParams.set("pubkey", rootCompressed);
+  const returned = returnedUrl.toString();
+  const search = returnedUrl.search;
+  const direct = readWalletHandoff(search);
+  assert.deepEqual(direct, { kind: "connect", address: execAddr, pubkey: bytesToHex(rootPk), nonce });
+  const msg = popupHandoffMessage(search, true);
+  assert.ok(msg);
+  assert.deepEqual(readWalletHandoffMessage(msg), { kind: "connect", address: execAddr, pubkey: bytesToHex(rootPk), nonce });
+  assert.equal(stripWalletParams(returned), "/#/protect/deal");
 });

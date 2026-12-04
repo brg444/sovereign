@@ -12,7 +12,7 @@ import {
 import { btcUsdCents, fetchSurface, type SurfacePoint } from "../protocol/deribit.ts";
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { networkProfile, normalizeNetwork, type NetworkId, type NetworkProfile } from "../protocol/network.ts";
-import { bindContracts, payoutVtxo, type Bound, type Terms } from "../protocol/option-contracts.ts";
+import { bindContracts, p2trOutputKey, parseXOnlyPubkey, payoutVtxo, type Bound, type Terms } from "../protocol/option-contracts.ts";
 import type { OptionPosition } from "../protocol/messages.ts";
 import { classifyError, explainError, normalizeRefusalCode, refusalSentence } from "./explain.ts";
 import { applyUpdate, canForget, isWatched, recoverAnnouncement, watchRowFor, type ApplyResult } from "./lifecycle.ts";
@@ -23,6 +23,7 @@ import {
   createSession,
   paymentUri,
   resolveClientConfig,
+  resolveSignerBinding,
   storedTerms,
   termsFrom,
   verifiedSignerKey,
@@ -75,12 +76,16 @@ import {
 } from "./terms.ts";
 import type {
   ChainUpdate,
+  ExecutorRenewalTemplate,
   FirmQuote,
   FundRequest,
   Position,
   PositionDelegations,
   ResolvedSovereignConfig,
   SettleVaultOutcome,
+  SignerBinding,
+  SignerBindingKind,
+  SignerScriptOptions,
   SovereignClientConfig,
   SovereignDeskConfig,
   SovereignErrorCode,
@@ -110,7 +115,7 @@ export type SovereignClient = {
   userBinding(address: string, pubkey?: string, exit?: bigint): Promise<UserBinding>;
   addressBalance(address: string): Promise<bigint>;
   requestQuotes(input: { terms: OptionTerms; userAddress: string; userPubkey?: string }): Promise<QuoteResult>;
-  watchMyPositions(userPkScript: string, onPosition: (position: OptionPosition) => void): { close(): void };
+  watchMyPositions(userPkScript: string, onPosition: (position: OptionPosition) => void, userPubkey?: string): { close(): void };
   readPosition(row: WatchRow, now?: number): Promise<ChainUpdate>;
   readVault: ReturnType<typeof createWatcher>["readVault"];
   readSettlement: ReturnType<typeof createWatcher>["readSettlement"];
@@ -210,6 +215,8 @@ export {
   OPTION_VAULT_PROGRAM_ID,
   OPTION_VAULT_V1_PROGRAM_ID,
   oracleKeyMatches,
+  p2trOutputKey,
+  parseXOnlyPubkey,
   paymentUri,
   payoutVtxo,
   pkScriptOf,
@@ -221,6 +228,7 @@ export {
   recoverAnnouncement,
   refusalSentence,
   resolveClientConfig,
+  resolveSignerBinding,
   roundStrike,
   shouldKeepBeforeForget,
   storedTerms,
@@ -246,6 +254,7 @@ export type {
   ApplyResult,
   Bound,
   ChainUpdate,
+  ExecutorRenewalTemplate,
   FirmQuote,
   FlowPicks,
   FundRequest,
@@ -265,6 +274,9 @@ export type {
   ReadVaultOptions,
   ResolvedSovereignConfig,
   SettleVaultOutcome,
+  SignerBinding,
+  SignerBindingKind,
+  SignerScriptOptions,
   SovereignClientConfig,
   SovereignDeskConfig,
   SovereignErrorCode,

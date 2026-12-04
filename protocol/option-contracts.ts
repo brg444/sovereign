@@ -1,4 +1,5 @@
 import { arkade, DefaultVtxo, networks, RestArkProvider } from "@arkade-os/sdk";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 
 import {
   ARK_URL,
@@ -83,19 +84,51 @@ export function payoutVtxo(pubKey: Uint8Array, serverKey: Uint8Array, exit: bigi
   });
 }
 
-/** Taproot key of a pasted Arkade address, when the script is exactly that key. */
-export function directPayoutKey(pubkey: string, pkScript: string): Uint8Array | undefined {
-  let key: Uint8Array;
+const XONLY_HEX = /^[0-9a-f]{64}$/;
+const COMPRESSED_HEX = /^0[23][0-9a-f]{64}$/;
+
+/**
+ * Parse and validate a BIP-340 x-only (64-hex) or compressed (66-hex `02`/`03`)
+ * secp256k1 public key, rejecting zero, >= field prime, and off-curve values.
+ */
+export function parseXOnlyPubkey(raw: string | undefined): Uint8Array | undefined {
+  const hex = raw?.trim().toLowerCase() ?? "";
+  let compressed: string;
+  if (XONLY_HEX.test(hex)) compressed = `02${hex}`;
+  else if (COMPRESSED_HEX.test(hex)) compressed = hex;
+  else return undefined;
+  try {
+    secp256k1.Point.fromHex(compressed);
+    return hexToBytes(compressed.slice(2));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Extract the 32-byte witness-v1 Taproot output key from a canonical P2TR script (`5120<32B>`). */
+export function p2trOutputKey(pkScript: string): Uint8Array | undefined {
   let script: Uint8Array;
   try {
-    key = xOnly(hexToBytes(pubkey));
-    script = hexToBytes(pkScript);
+    script = hexToBytes(pkScript.trim().toLowerCase());
   } catch {
     return undefined;
   }
   if (script.length !== 34 || script[0] !== 0x51 || script[1] !== 0x20) return undefined;
-  if (bytesToHex(script.subarray(2)) !== bytesToHex(key)) return undefined;
-  return key;
+  return script.subarray(2);
+}
+
+/**
+ * Taproot output key for any canonical P2TR payout script paired with a 32/33-byte pubkey.
+ * Supports DefaultVtxo, Executor renewal, DelegateVtxo, HD receive addresses, custom scripts,
+ * and pasted addresses without coupling `userPk` to `DefaultVtxo.Script`.
+ */
+export function directPayoutKey(pubkey: string, pkScript: string): Uint8Array | undefined {
+  try {
+    xOnly(hexToBytes(pubkey));
+  } catch {
+    return undefined;
+  }
+  return p2trOutputKey(pkScript);
 }
 
 /** Witness version 1. `program` is the 32-byte output key the contract compares. */

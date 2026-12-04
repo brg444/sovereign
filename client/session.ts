@@ -3,6 +3,8 @@ import {
   BIP21,
   arkade,
   ContractManager,
+  DelegateVtxo,
+  ExecutorContractHandler,
   IndexedDBContractRepository,
   IndexedDBWalletRepository,
   InMemoryContractRepository,
@@ -25,7 +27,7 @@ import { cancelIntentDelegation, cancelIntentTemplate, Executor, reboardVaultDel
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { bytesToHex, hexToBytes, xOnly } from "../protocol/hex.ts";
 import { networkByName, networkProfile, type NetworkProfile } from "../protocol/network.ts";
-import { assertServerExit, bindContracts, directPayoutKey, payoutVtxo, type Terms } from "../protocol/option-contracts.ts";
+import { assertServerExit, bindContracts, directPayoutKey, parseXOnlyPubkey, payoutVtxo, type Terms } from "../protocol/option-contracts.ts";
 import { intentProgram, OPTION_INTENT_ARTIFACT, optionVaultArtifactFor, optionVaultProgram } from "../protocol/option-programs.ts";
 import { fetchOracleFixing } from "../settle/option-oracle.ts";
 import { reboardOptionVault, refundOptionQuote, settleOptionQuote, type RefundOutcome } from "../settle/option-vault.ts";
@@ -34,6 +36,8 @@ import type {
   PositionDelegations,
   ResolvedSovereignConfig,
   SettleVaultOutcome,
+  SignerBinding,
+  SignerScriptOptions,
   SovereignClientConfig,
   StoredTerms,
   UserBinding,
@@ -81,13 +85,116 @@ export function paymentUri(address: string, sats: bigint): string {
   return BIP21.create({ ark: address, amount: Number(sats) / 1e8 });
 }
 
-/** The wallet's signing key, only when it produces this `DefaultVtxo` address. */
-export function verifiedSignerKey(address: string, pubkey: string | undefined, serverKey: Uint8Array, exit: bigint): Uint8Array | undefined {
-  const hex = pubkey?.trim().toLowerCase() ?? "";
-  if (!HEX64.test(hex) || hex === "0".repeat(64)) return undefined;
+function evenCompressed(xOnlyKey: Uint8Array): Uint8Array {
+  const out = new Uint8Array(33);
+  out[0] = 0x02;
+  out.set(xOnlyKey, 1);
+  return out;
+}
+
+function matchSignerScript(
+  decoded: ArkAddress,
+  candidate: Uint8Array,
+  serverKey: Uint8Array,
+  exit: bigint,
+  opts?: SignerScriptOptions,
+): "default" | "delegate" | "executor" | null {
+  const target = bytesToHex(decoded.pkScript);
+  const delays = opts?.exitDelays?.length ? [exit, ...opts.exitDelays.filter((d) => d !== exit)] : [exit];
+  for (const delay of delays) {
+    if (bytesToHex(payoutVtxo(candidate, serverKey, delay).pkScript) === target) return "default";
+  }
+  if (opts?.delegateKeys?.length) {
+    const srv = xOnly(serverKey);
+    for (const delegateKey of opts.delegateKeys) {
+      for (const delay of delays) {
+        const script = new DelegateVtxo.Script({
+          pubKey: candidate,
+          serverPubKey: srv,
+          delegatePubKey: xOnly(delegateKey),
+          csvTimelock: { type: "seconds", value: delay },
+        });
+        if (bytesToHex(script.pkScript) === target) return "delegate";
+      }
+    }
+  }
+  if (opts?.executorTemplates?.length) {
+    const owner = evenCompressed(candidate);
+    for (const tpl of opts.executorTemplates) {
+      try {
+        const serialized = ExecutorContractHandler.serializeParams({
+          template: "renewal",
+          owner,
+          exitDelay: tpl.exitDelay,
+          renewalWindow: tpl.renewalWindow,
+          maxFee: tpl.maxFee,
+          cosignerPubKey: tpl.cosignerPubKey,
+          serverPubKey: tpl.serverPubKey,
+          emulatorPubKey: tpl.emulatorPubKey,
+        });
+        if (bytesToHex(ExecutorContractHandler.createScript(serialized).pkScript) === target) return "executor";
+      } catch {
+        // Skip invalid candidate template parameters.
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The wallet's signing key when it strictly derives `address` under DefaultVtxo,
+ * optional DelegateVtxo, or optional Executor renewal script templates.
+ */
+export function verifiedSignerKey(
+  address: string,
+  pubkey: string | undefined,
+  serverKey: Uint8Array,
+  exit: bigint,
+  opts?: SignerScriptOptions,
+): Uint8Array | undefined {
+  const candidate = parseXOnlyPubkey(pubkey);
+  if (!candidate) return undefined;
   const decoded = ArkAddress.decode(address.trim());
-  const candidate = hexToBytes(hex);
-  return bytesToHex(payoutVtxo(candidate, serverKey, exit).pkScript) === bytesToHex(decoded.pkScript) ? candidate : undefined;
+  return matchSignerScript(decoded, candidate, serverKey, exit, opts) ? candidate : undefined;
+}
+
+/**
+ * Resolve how a wallet's `pubkey` binds to its receive `address` across all wallet modes:
+ * - `"default"` / `"delegate"` / `"executor"`: `pubkey` directly derives `address`
+ * - `"wallet"`: valid on-curve signing key from a connected wallet paired with a distinct
+ *   payout script (e.g. HD mnemonic receive address, Executor auto-renewal with wallet-chosen
+ *   renewal params, custom CSV exit, or multisig/hardware script)
+ * - `"pasted"`: address pasted manually without a signing key (`vtxoTaprootKey` fallback)
+ * - `"invalid"`: malformed/off-curve key, `vtxoTaprootKey` returned as pubkey, or collision
+ *   with a server/emulator/oracle/backup/desk key
+ */
+export function resolveSignerBinding(
+  input: {
+    address: string;
+    pubkey?: string;
+    serverKey: Uint8Array;
+    emulatorKey?: Uint8Array;
+    exit: bigint;
+    disallowedKeys?: ReadonlyArray<string | Uint8Array | null | undefined>;
+  } & SignerScriptOptions,
+): SignerBinding {
+  const decoded = ArkAddress.decode(input.address.trim());
+  const payoutKey = xOnly(decoded.vtxoTaprootKey);
+  if (!input.pubkey?.trim()) return { kind: "pasted", payoutKey };
+  const candidate = parseXOnlyPubkey(input.pubkey);
+  if (!candidate) return { kind: "invalid", payoutKey };
+  const candidateHex = bytesToHex(candidate);
+  if (candidateHex === bytesToHex(payoutKey)) return { kind: "invalid", payoutKey };
+  const forbidden = new Set<string>([bytesToHex(xOnly(input.serverKey))]);
+  if (input.emulatorKey) forbidden.add(bytesToHex(xOnly(input.emulatorKey)));
+  for (const item of input.disallowedKeys ?? []) {
+    if (!item) continue;
+    const key = typeof item === "string" ? parseXOnlyPubkey(item) : xOnly(item);
+    if (key) forbidden.add(bytesToHex(key));
+  }
+  if (forbidden.has(candidateHex)) return { kind: "invalid", payoutKey };
+  const matched = matchSignerScript(decoded, candidate, input.serverKey, input.exit, input);
+  return { kind: matched ?? "wallet", signerKey: candidate, payoutKey };
 }
 
 /** Build the wallet's canonical baseline `DefaultVtxo` address for a given x-only signer pubkey and Arkade server key. */
@@ -113,7 +220,7 @@ export function termsFrom(
   profile: NetworkProfile,
 ): Terms {
   const userPk = user.signerKey ?? user.payoutKey;
-  const userPayout = user.signerKey ? undefined : user.payoutKey;
+  const userPayout = user.payoutKey;
   const deskPk = hexToBytes(req.deskPkHex);
   const exit = req.exit ?? profile.exit;
   return {
@@ -315,15 +422,26 @@ export function createSession(config: ResolvedSovereignConfig): SovereignSession
       if (bytesToHex(xOnly(client.serverKey)) !== bytesToHex(xOnly(decoded.serverPubKey))) {
         throw new Error("That address belongs to a different wallet service.");
       }
-      const payoutKey = xOnly(decoded.vtxoTaprootKey);
-      const signerKey = verifiedSignerKey(decoded.encode(), pubkey, client.serverKey, exit);
+      const binding = resolveSignerBinding({
+        address: decoded.encode(),
+        pubkey,
+        serverKey: client.serverKey,
+        emulatorKey: client.emulatorKey,
+        exit,
+        disallowedKeys: [
+          config.oraclePubkey,
+          config.backupPubkey,
+          ...config.desks.map((desk) => desk.pubkey),
+        ],
+      });
       return {
-        pubkey: bytesToHex(signerKey ?? payoutKey),
+        pubkey: bytesToHex(binding.signerKey ?? binding.payoutKey),
         pkScript: bytesToHex(decoded.pkScript),
         address: decoded.encode(),
         network,
-        signerKey,
-        payoutKey,
+        signerKey: binding.signerKey,
+        payoutKey: binding.payoutKey,
+        bindingKind: binding.kind,
         serverKey: client.serverKey,
         emulatorKey: client.emulatorKey,
       };

@@ -4,17 +4,17 @@
 // so that window can hand the return to its opener and close.
 
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
-const RETURN = ["address", "pubkey", "error", "status", "txid", "flow", "position", "popup", "relay"];
+const RETURN = ["address", "pubkey", "error", "status", "txid", "flow", "position", "popup", "relay", "nonce"];
 const OUTCOME = ["address", "pubkey", "error", "status", "txid"];
 
 export const WALLET_HANDOFF_TYPE = "arkade-wallet-handoff";
 
 export type WalletHandoff =
   | { kind: "none" }
-  | { kind: "connect"; address: string; pubkey: string }
-  | { kind: "connect-error"; error?: string; status?: string }
-  | { kind: "send-error"; positionId: string; error?: string; status?: string }
-  | { kind: "sent"; positionId: string; txid?: string };
+  | { kind: "connect"; address: string; pubkey: string; nonce?: string }
+  | { kind: "connect-error"; error?: string; status?: string; nonce?: string }
+  | { kind: "send-error"; positionId: string; error?: string; status?: string; nonce?: string }
+  | { kind: "sent"; positionId: string; txid?: string; nonce?: string };
 
 /** https, or http on localhost. No username or password. */
 export function callbackAllowed(callback: string): boolean {
@@ -58,6 +58,19 @@ function hex64(value: string | null): string | undefined {
   return /^[0-9a-f]{64}$/.test(hex) ? hex : undefined;
 }
 
+/** Accept either 64-hex x-only or 66-hex compressed (`02`/`03`) pubkey and normalize to x-only. */
+function pubkeyHex(value: string | null): string | undefined {
+  const hex = value?.trim().toLowerCase() ?? "";
+  if (/^[0-9a-f]{64}$/.test(hex)) return hex;
+  if (/^0[23][0-9a-f]{64}$/.test(hex)) return hex.slice(2);
+  return undefined;
+}
+
+function nonceHex(value: string | null): string | undefined {
+  const hex = value?.trim().toLowerCase() ?? "";
+  return /^[0-9a-f]{16,64}$/.test(hex) ? hex : undefined;
+}
+
 export type WalletHandoffMessage = {
   type: typeof WALLET_HANDOFF_TYPE;
   handoff: WalletHandoff;
@@ -91,19 +104,18 @@ function walletDetail(error?: string, status?: string): { error?: string; status
 }
 
 function messageHandoff(handoff: WalletHandoff): WalletHandoff {
+  if (handoff.kind === "none") return { kind: "none" };
+  const noncePart = handoff.nonce ? { nonce: handoff.nonce } : {};
   if (handoff.kind === "connect") {
-    return { kind: "connect", address: handoff.address, pubkey: handoff.pubkey };
+    return { kind: "connect", address: handoff.address, pubkey: handoff.pubkey, ...noncePart };
   }
-  if (handoff.kind === "connect-error") return { kind: "connect-error", ...walletDetail(handoff.error, handoff.status) };
+  if (handoff.kind === "connect-error") return { kind: "connect-error", ...walletDetail(handoff.error, handoff.status), ...noncePart };
   if (handoff.kind === "send-error") {
-    return { kind: "send-error", positionId: handoff.positionId, ...walletDetail(handoff.error, handoff.status) };
+    return { kind: "send-error", positionId: handoff.positionId, ...walletDetail(handoff.error, handoff.status), ...noncePart };
   }
-  if (handoff.kind === "sent") {
-    return handoff.txid
-      ? { kind: "sent", positionId: handoff.positionId, txid: handoff.txid }
-      : { kind: "sent", positionId: handoff.positionId };
-  }
-  return { kind: "none" };
+  return handoff.txid
+    ? { kind: "sent", positionId: handoff.positionId, txid: handoff.txid, ...noncePart }
+    : { kind: "sent", positionId: handoff.positionId, ...noncePart };
 }
 
 /** The return the opener applies. Nothing to report is not a message. */
@@ -129,29 +141,31 @@ export function readWalletHandoffMessage(data: unknown): WalletHandoff | null {
   if (record.type !== WALLET_HANDOFF_TYPE || !record.handoff || typeof record.handoff !== "object") return null;
   const handoff = record.handoff as Record<string, unknown>;
   if (handoff.kind === "none") return { kind: "none" };
+  const nonce = nonceHex(typeof handoff.nonce === "string" ? handoff.nonce : null);
+  const noncePart = nonce ? { nonce } : {};
   if (handoff.kind === "connect-error" || handoff.kind === "send-error") {
     const error = typeof handoff.error === "string" ? clipLine(handoff.error) : "";
     const status = typeof handoff.status === "string" ? clipLine(handoff.status) : "";
     const detail = walletDetail(error, status);
     if (handoff.kind === "send-error") {
       if (typeof handoff.positionId !== "string" || !handoff.positionId.trim()) return null;
-      return { kind: "send-error", positionId: handoff.positionId.trim(), ...detail };
+      return { kind: "send-error", positionId: handoff.positionId.trim(), ...detail, ...noncePart };
     }
-    return { kind: "connect-error", ...detail };
+    return { kind: "connect-error", ...detail, ...noncePart };
   }
   if (handoff.kind === "connect") {
     const address = typeof handoff.address === "string" ? handoff.address.trim() : "";
-    const pubkey = hex64(typeof handoff.pubkey === "string" ? handoff.pubkey : null);
+    const pubkey = pubkeyHex(typeof handoff.pubkey === "string" ? handoff.pubkey : null);
     if (!address || !pubkey) return null;
-    return { kind: "connect", address, pubkey };
+    return { kind: "connect", address, pubkey, ...noncePart };
   }
   if (handoff.kind === "sent") {
     if (typeof handoff.positionId !== "string") return null;
     const positionId = handoff.positionId.trim();
-    if (handoff.txid == null) return { kind: "sent", positionId };
+    if (handoff.txid == null) return { kind: "sent", positionId, ...noncePart };
     const txid = hex64(typeof handoff.txid === "string" ? handoff.txid : null);
     if (!txid) return null;
-    return { kind: "sent", positionId, txid };
+    return { kind: "sent", positionId, txid, ...noncePart };
   }
   return null;
 }
@@ -167,24 +181,26 @@ export function readWalletHandoff(search: string): WalletHandoff {
   const positionId = params.get("position")?.trim() ?? "";
   const error = clipLine(params.get("error") ?? "");
   const status = clipLine(params.get("status") ?? "");
+  const nonce = nonceHex(params.get("nonce"));
+  const noncePart = nonce ? { nonce } : {};
   if (error) {
     const detail = walletDetail(error, status && status !== "sent" ? status : "");
-    if (flow === "connect") return { kind: "connect-error", ...detail };
-    if (flow === "send") return { kind: "send-error", positionId, ...detail };
+    if (flow === "connect") return { kind: "connect-error", ...detail, ...noncePart };
+    if (flow === "send") return { kind: "send-error", positionId, ...detail, ...noncePart };
     return { kind: "none" };
   }
   if (status && status !== "sent") {
-    if (flow === "connect") return { kind: "connect-error", status };
-    if (flow === "send") return { kind: "send-error", positionId, status };
+    if (flow === "connect") return { kind: "connect-error", status, ...noncePart };
+    if (flow === "send") return { kind: "send-error", positionId, status, ...noncePart };
   }
   if (flow === "send" && status === "sent") {
-    return { kind: "sent", positionId, txid: hex64(params.get("txid")) };
+    return { kind: "sent", positionId, txid: hex64(params.get("txid")), ...noncePart };
   }
   if (flow === "connect") {
     const address = params.get("address")?.trim() ?? "";
-    const pubkey = hex64(params.get("pubkey"));
-    if (address && pubkey) return { kind: "connect", address, pubkey };
-    return { kind: "connect-error" };
+    const pubkey = pubkeyHex(params.get("pubkey"));
+    if (address && pubkey) return { kind: "connect", address, pubkey, ...noncePart };
+    return { kind: "connect-error", ...noncePart };
   }
   return { kind: "none" };
 }

@@ -24,7 +24,15 @@ import {
   type OptionKind,
   type OptionSide,
 } from "../protocol/constants.ts";
-import { assertServerExit, bindContracts, directPayoutKey, payoutVtxo, type Terms } from "../protocol/contracts.ts";
+import {
+  assertServerExit,
+  bindContracts,
+  directPayoutKey,
+  p2trOutputKey,
+  parseXOnlyPubkey,
+  payoutVtxo,
+  type Terms,
+} from "../protocol/contracts.ts";
 import { deribitOptionQuote, fetchSurface, optionVol, surfaceStatus } from "../protocol/deribit.ts";
 import { Executor, reboardVaultDelegation, reboardVaultTemplate } from "../protocol/executor.ts";
 import { fetchNetworkHashprice, type NetworkHashprice } from "../protocol/hashprice.ts";
@@ -571,12 +579,32 @@ async function onRequest(message: RfqRequest, from: string) {
     return;
   }
 
+  const parsedUserPk = parseXOnlyPubkey(message.profile.user_pubkey);
+  const parsedUserOutput = p2trOutputKey(message.profile.user_pk_script);
+  const serverPkHex = bytesToHex(xOnly(client.serverKey));
+  if (
+    !parsedUserPk
+    || !parsedUserOutput
+    || !parseXOnlyPubkey(bytesToHex(parsedUserOutput))
+    || message.profile.user_pubkey === deskPkHex
+    || message.profile.user_pubkey === oraclePubkey
+    || message.profile.user_pubkey === serverPkHex
+    || message.profile.user_pk_script === deskScriptHex
+  ) {
+    await refuse(from, message.rfq_id, "user script");
+    return;
+  }
+
   const writerPubkey = side === 0 ? message.profile.user_pubkey : deskPkHex;
   const writerPkScript = side === 0 ? message.profile.user_pk_script : deskScriptHex;
   const holderPubkey = side === 0 ? deskPkHex : message.profile.user_pubkey;
   const holderPkScript = side === 0 ? deskScriptHex : message.profile.user_pk_script;
   if (backupPubkeyHex === writerPubkey || backupPubkeyHex === holderPubkey) {
     await refuse(from, message.rfq_id, "backup key");
+    return;
+  }
+  if (client.emulatorKey && message.profile.user_pubkey === bytesToHex(xOnly(client.emulatorKey))) {
+    await refuse(from, message.rfq_id, "user script");
     return;
   }
 

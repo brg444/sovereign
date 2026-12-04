@@ -249,6 +249,7 @@ export function createRfq(session: SovereignSession) {
           userAddress: user.address,
           userPubkey: user.pubkey,
           userPkScript: user.pkScript,
+          ...(user.bindingKind === "invalid" ? { keyUnverified: true } : {}),
           sendSats: clientLocks({ side: terms.side, collateral, premium }).toString(),
         });
       }
@@ -271,8 +272,14 @@ export function createRfq(session: SovereignSession) {
       return { quotes, refusalCodes: [], note: "" };
     },
 
-    watchMyPositions(userPkScript: string, onPosition: (position: OptionPosition) => void): { close(): void } {
+    watchMyPositions(
+      userPkScript: string,
+      onPosition: (position: OptionPosition) => void,
+      userPubkey?: string,
+    ): { close(): void } {
       const mine = userPkScript.toLowerCase();
+      const minePubkey = userPubkey?.trim().toLowerCase() ?? "";
+      const matchByPubkey = HEX64.test(minePubkey) && minePubkey !== mine.slice(4);
       const desks = new Set(config.desks.map((desk) => desk.pubkey));
       if (desks.size === 0) return { close() {} };
       let closed = false;
@@ -283,7 +290,10 @@ export function createRfq(session: SovereignSession) {
           if (!desks.has(signerPubkey.toLowerCase())) return;
           const deskIs = position.side === 0 ? position.holder_pubkey : position.writer_pubkey;
           const userScript = position.side === 0 ? position.writer_pk_script : position.holder_pk_script;
-          if (!desks.has(deskIs) || userScript !== mine) return;
+          const userPk = position.side === 0 ? position.writer_pubkey : position.holder_pubkey;
+          const sameScript = userScript === mine;
+          const sameKey = matchByPubkey && userPk === minePubkey && userPk !== userScript.slice(4);
+          if (!desks.has(deskIs) || (!sameScript && !sameKey)) return;
           if (!(SUPPORTED_OPTION_VAULT_PROGRAM_IDS as readonly string[]).includes(position.program_id)) return;
           if (!oracleKeyMatches(position.oracle_pubkey, config.oraclePubkey)) return;
           void announcementBinds(position).then((ok) => {

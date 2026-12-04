@@ -1336,7 +1336,7 @@ function dealPage(product: Product, backHref: string): string {
           premium: BigInt(q.premium),
           sendSats: BigInt(q.sendSats),
           until: Math.min(q.validUntil, q.deadline),
-          keyMismatch: Boolean(state.pubkey && q.userPubkey !== state.pubkey),
+          keyMismatch: Boolean(state.pubkey && (q.userPubkey !== state.pubkey || q.keyUnverified)),
         }
       : null,
     lapsed: q !== null && !firm,
@@ -1575,20 +1575,22 @@ async function askPoolQuote(): Promise<void> {
 }
 
 function openPoolOrderWallet(order: ClientPoolOrder): void {
-  const params: Record<string, string> = { flow: "send", position: `pool:${order.orderId}` };
-  const back = pageCallback(location.href, { ...params, popup: "1" });
-  if (!callbackAllowed(back)) {
+  const baseParams: Record<string, string> = { flow: "send", position: `pool:${order.orderId}` };
+  if (!callbackAllowed(pageCallback(location.href, { ...baseParams, popup: "1" }))) {
     state.notice = "The wallet only returns to an https page, or to localhost.";
     render();
     return;
   }
-  const request = paymentUri(order.payAddress, BigInt(order.totalSats));
-  const url = walletAppUrl(WALLET_URL, "send", back, request);
-  if (!remember(`pool:${order.orderId}`)) {
+  const nonce = remember(`pool:${order.orderId}`);
+  if (!nonce) {
     state.notice = "This browser is not keeping the wallet’s return. Try again in a moment.";
     render();
     return;
   }
+  const params: Record<string, string> = { ...baseParams, nonce };
+  const back = pageCallback(location.href, { ...params, popup: "1" });
+  const request = paymentUri(order.payAddress, BigInt(order.totalSats));
+  const url = walletAppUrl(WALLET_URL, "send", back, request);
   try {
     walletWindow?.close();
   } catch {
@@ -1651,44 +1653,60 @@ const WALLET_ASK = "sovereign-wallet-ask";
 let walletWindow: Window | null = null;
 
 /**
- * What this page asked the wallet for, kept for ten minutes. localStorage, not
- * sessionStorage, so a return that lands in a fresh tab (a mobile browser, or a
- * wallet that severs the opener) can still match it.
+ * What this page asked the wallet for, bound to a random 128-bit callback nonce
+ * and kept for ten minutes. localStorage, not sessionStorage, so a return that
+ * lands in a fresh tab (a mobile browser, or a wallet that severs the opener)
+ * can still match it while rejecting unsolicited cross-site callback links.
  */
-function remember(value: string): boolean {
+function remember(value: string): string {
   try {
-    localStorage.setItem(WALLET_ASK, JSON.stringify({ value, at: Date.now() }));
-    return true;
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(WALLET_ASK, JSON.stringify({ value, nonce, at: Date.now() }));
+    return nonce;
   } catch {
-    return false;
+    return "";
   }
 }
 
-function recall(): string {
+function recall(nonce?: string): string {
   try {
     const raw = localStorage.getItem(WALLET_ASK);
+    const ask = raw ? (JSON.parse(raw) as { value?: unknown; nonce?: unknown; at?: unknown }) : null;
+    if (!ask || typeof ask.value !== "string" || typeof ask.at !== "number") {
+      localStorage.removeItem(WALLET_ASK);
+      return "";
+    }
+    if (Date.now() - ask.at >= 10 * 60_000) {
+      localStorage.removeItem(WALLET_ASK);
+      return "";
+    }
+    if (typeof ask.nonce !== "string" || !ask.nonce || nonce !== ask.nonce) {
+      return "";
+    }
     localStorage.removeItem(WALLET_ASK);
-    const ask = raw ? (JSON.parse(raw) as { value?: unknown; at?: unknown }) : null;
-    if (!ask || typeof ask.value !== "string" || typeof ask.at !== "number") return "";
-    return Date.now() - ask.at < 10 * 60_000 ? ask.value : "";
+    return ask.value;
   } catch {
     return "";
   }
 }
 
 function openWallet(p?: Position): void {
-  const params: Record<string, string> = p ? { flow: "send", position: p.rfqId } : { flow: "connect" };
-  const back = pageCallback(location.href, { ...params, popup: "1" });
-  if (!callbackAllowed(back)) {
+  const baseParams: Record<string, string> = p ? { flow: "send", position: p.rfqId } : { flow: "connect" };
+  if (!callbackAllowed(pageCallback(location.href, { ...baseParams, popup: "1" }))) {
     say(p, "The wallet only returns to an https page, or to localhost.");
     return;
   }
-  const request = p ? p.uri || paymentUri(p.intentAddress, BigInt(p.sendSats)) : undefined;
-  const url = walletAppUrl(WALLET_URL, p ? "send" : "connect", back, request);
-  if (!remember(p ? p.rfqId : "connect")) {
+  const nonce = remember(p ? p.rfqId : "connect");
+  if (!nonce) {
     say(p, "This browser is not keeping the wallet’s return. Try again in a moment.");
     return;
   }
+  const params: Record<string, string> = { ...baseParams, nonce };
+  const back = pageCallback(location.href, { ...params, popup: "1" });
+  const request = p ? p.uri || paymentUri(p.intentAddress, BigInt(p.sendSats)) : undefined;
+  const url = walletAppUrl(WALLET_URL, p ? "send" : "connect", back, request);
   try {
     walletWindow?.close();
   } catch {
@@ -1773,7 +1791,7 @@ window.addEventListener("message", (event) => {
   const target = walletMessageTarget(location.origin);
   if (!target || event.origin !== target || !walletWindow || event.source !== walletWindow) return;
   const handoff = readWalletHandoffMessage(event.data);
-  if (handoff) applyHandoff(handoff, recall());
+  if (handoff && handoff.kind !== "none") applyHandoff(handoff, recall(handoff.nonce));
 });
 
 /** A wallet return, in the popup this page opened or in this window. True when this window is the popup. */
@@ -1801,7 +1819,7 @@ function consumeHandoff(): boolean {
   const handoff = readWalletHandoff(location.search);
   if (handoff.kind !== "none") {
     history.replaceState(null, "", stripWalletParams(location.href));
-    applyHandoff(handoff, recall());
+    applyHandoff(handoff, recall(handoff.nonce));
   }
   return false;
 }
@@ -1821,7 +1839,7 @@ function setAddress(address: string, pubkey: string): void {
   void refreshPoolAccount();
   try {
     const script = pkScriptOf(address);
-    recovery = watchMyPositions(script, (a) => recover(a, { address, pubkey, pkScript: script }));
+    recovery = watchMyPositions(script, (a) => recover(a, { address, pubkey, pkScript: script }), pubkey);
   } catch {
     recovery = null;
   }

@@ -777,7 +777,7 @@ function firmHtml(d: Deal, firm: NonNullable<Deal["firm"]>): string {
 <h1 class="st-firm-h">${sells ? `The desk will pay you <span class="nowrap">${money} now</span>` : `Your firm price is <span class="nowrap">${money}</span>`}</h1>
 <p class="st-sub">That is ${btc(firm.premium)}${against}. The price comes from ${esc(firm.desk)}.</p>
 ${worse ? `<p class="warn-note">This is ${Math.round(Math.abs(moved) * 100)}% ${sells ? "below" : "above"} the estimate. Check it before you send.</p>` : ""}
-${firm.keyMismatch ? `<p class="warn-note">Your wallet’s signing key does not produce this address, so recovering this position on your own, without any service, is not tied to your key.</p>` : d.pastedAddress ? `<p class="warn-note">Pasted address: payouts settle automatically, but recovering on your own without any service requires connecting your wallet.</p>` : ""}
+${firm.keyMismatch ? `<p class="warn-note">Your wallet did not return a usable signing key for this position, so recovering on your own, without any service, is not tied to your key.</p>` : d.pastedAddress ? `<p class="warn-note">Pasted address: payouts settle automatically, but recovering on your own without any service requires connecting your wallet.</p>` : ""}
 <div class="st-hold">
   <p><span>This price holds for</span><b class="mono" data-until="${firm.until}">${clock(left)}</b></p>
   <div class="st-bar" aria-hidden="true"><i style="width: ${Math.min(100, Math.round((left / QUOTE_TTL_S) * 100))}%; animation-duration: ${left}s"></i></div>

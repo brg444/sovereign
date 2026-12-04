@@ -15,7 +15,7 @@ import {
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const AMOUNT = /^[1-9][0-9]{0,15}$/;
-const SCRIPT = /^51[0-9a-f]{66}$/;
+const SCRIPT = /^5120[0-9a-f]{64}$/;
 
 /**
  * Bilateral option RFQ request:
