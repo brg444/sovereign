@@ -448,6 +448,27 @@ test("Executor.connect accepts operatorPubkey and legacy serverPubkey, and rejec
   }
 });
 
+test("E6: pool executor renewal templates forward assets and pair unsettled/settled packet rules", async () => {
+  const {
+    reboardHashpriceSettledTemplate,
+    reboardHashpriceTemplate,
+    reboardPoolSettledTemplate,
+    reboardPoolTemplate,
+  } = await import("./executor.ts");
+  for (const [unsettled, settled] of [
+    [reboardPoolTemplate("art1"), reboardPoolSettledTemplate("art1")],
+    [reboardHashpriceTemplate("art2"), reboardHashpriceSettledTemplate("art2")],
+  ] as const) {
+    assert.deepEqual(unsettled.outputs[0]?.assets, [{ from: "pool" }]);
+    assert.deepEqual(settled.outputs[0]?.assets, [{ from: "pool" }]);
+    assert.deepEqual(unsettled.packets, { unmatched: "reject" });
+    assert.deepEqual(settled.packets, {
+      unmatched: "reject",
+      rules: [{ type: 32, action: "copy", from: "pool" }],
+    });
+  }
+});
+
 test("Bitcoin mainnet profile defaults collateralMax to 0.5 BTC (arkade.computer vtxoMaxAmount)", () => {
   const btc = networkProfile("bitcoin");
   assert.equal(MAINNET_COLLATERAL_MAX, 50_000_000n);

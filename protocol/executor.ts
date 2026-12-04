@@ -153,7 +153,15 @@ export function reboardVaultTemplate(artifactId: string, renewalWindowSeconds = 
   };
 }
 
-export function reboardPoolTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+const POOL_STATE_PACKET = 32;
+
+function poolRenewalPackets(settled: boolean) {
+  return settled
+    ? { unmatched: "reject", rules: [{ type: POOL_STATE_PACKET, action: "copy", from: "pool" }] }
+    : { unmatched: "reject" };
+}
+
+function buildReboardPoolTemplate(artifactId: string, settled: boolean, renewalWindowSeconds = 86_400n) {
   return {
     format: "template/v1",
     type: "proof",
@@ -203,15 +211,26 @@ export function reboardPoolTemplate(artifactId: string, renewalWindowSeconds = 8
         name: "renewed",
         value: { from: "pool" },
         locking: { from: "pool" },
+        assets: [{ from: "pool" }],
       },
     ],
-    packets: { unmatched: "keep" },
+    packets: poolRenewalPackets(settled),
     delegation: {
       schedule: {
         pool: { before_expiry_seconds: Number(renewalWindowSeconds) },
       },
     },
   };
+}
+
+/** Renew an unsettled `TokenizedPool` (no `STATE_PACKET`); rejects once settled so packet 32 is never dropped. */
+export function reboardPoolTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+  return buildReboardPoolTemplate(artifactId, false, renewalWindowSeconds);
+}
+
+/** Renew a settled `TokenizedPool`, forwarding `ctrlId` and copying `STATE_PACKET (32)`. */
+export function reboardPoolSettledTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+  return buildReboardPoolTemplate(artifactId, true, renewalWindowSeconds);
 }
 
 export function cancelIntentDelegation(templateId: string, bound: Bound): Delegation {
@@ -276,7 +295,7 @@ export function reboardPoolDelegation(templateId: string, bound: BoundPool): Del
   };
 }
 
-export function reboardHashpriceTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+function buildReboardHashpriceTemplate(artifactId: string, settled: boolean, renewalWindowSeconds = 86_400n) {
   return {
     format: "template/v1",
     type: "proof",
@@ -332,15 +351,26 @@ export function reboardHashpriceTemplate(artifactId: string, renewalWindowSecond
         name: "renewed",
         value: { from: "pool" },
         locking: { from: "pool" },
+        assets: [{ from: "pool" }],
       },
     ],
-    packets: { unmatched: "keep" },
+    packets: poolRenewalPackets(settled),
     delegation: {
       schedule: {
         pool: { before_expiry_seconds: Number(renewalWindowSeconds) },
       },
     },
   };
+}
+
+/** Renew an unsettled `HashpricePosition` (no `STATE_PACKET`); rejects once settled so packet 32 is never dropped. */
+export function reboardHashpriceTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+  return buildReboardHashpriceTemplate(artifactId, false, renewalWindowSeconds);
+}
+
+/** Renew a settled `HashpricePosition`, forwarding `ctrlId` and copying `STATE_PACKET (32)`. */
+export function reboardHashpriceSettledTemplate(artifactId: string, renewalWindowSeconds = 86_400n) {
+  return buildReboardHashpriceTemplate(artifactId, true, renewalWindowSeconds);
 }
 
 export function reboardHashpriceDelegation(templateId: string, bound: BoundHashpricePosition): Delegation {

@@ -23,7 +23,7 @@ import {
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { bytesToHex, xOnly } from "../protocol/hex.ts";
 import { settlePayouts } from "../protocol/payoff.ts";
-import { optionVaultProgram } from "../protocol/programs.ts";
+import { hashpricePositionProgram, optionVaultProgram } from "../protocol/programs.ts";
 import type { HashpriceAttestation, OracleFixing } from "./oracle.ts";
 
 export type ChainCoin = {
@@ -359,4 +359,42 @@ export async function settleHashpricePosition(env: {
   });
   const submitted = await submit(built, env.emulator as EmulatorProvider);
   return { result: "settled", txid: submitted.txid, hashprice: env.attestation.hashprice };
+}
+
+/**
+ * Reboard or renew an unsettled `HashpricePosition` carrier VTXO into a fresh offchain batch
+ * via its permissionless `reboard` leaf, preserving its satoshi pot and 1-unit `ctrlId` asset.
+ * Settled pools carrying `STATE_PACKET (32)` return `{ result: "settled" }` so packet 32 is
+ * never dropped (delegate those to `executord`'s `reboard_hashprice_settled` template).
+ */
+export async function reboardHashpricePosition(env: {
+  client: arkade.Arkade;
+  terms: HashpricePositionTerms & { ctrlId: string };
+  signal?: AbortSignal;
+}): Promise<
+  | { result: "reboarded"; commitmentTxid: string; intentId: string }
+  | { result: "missing" }
+  | { result: "settled" }
+> {
+  const bound = bindHashpricePosition(env.terms);
+  const contract = env.client.contract(hashpricePositionProgram(), bound.pool);
+  const scriptHex = bytesToHex(bound.poolPkScript);
+  const coins = env.client.indexer
+    ? (await env.client.indexer.getVtxos({ scripts: [scriptHex] })).vtxos.filter((c) => !c.isSpent && !c.spentBy)
+    : await contract.getUtxos();
+  const target = coins.find(
+    (c) => (c.assets ?? []).some((a) => a.assetId === env.terms.ctrlId && BigInt(a.amount) === 1n),
+  );
+  if (!target) return { result: "missing" };
+  if (env.client.indexer) {
+    const raws = await env.client.indexer.getVirtualTxs([target.txid]);
+    const prev = txById(raws.txs ?? [], target.txid);
+    if (prev && hashpriceSettledSats(prev) !== null) return { result: "settled" };
+  }
+  const res = await arkade.renewProgramContractOutputs(
+    env.client,
+    [{ contract, coin: target, fn: "reboard" }],
+    { signal: env.signal },
+  );
+  return { result: "reboarded", commitmentTxid: res.commitmentTxid, intentId: res.intentId };
 }

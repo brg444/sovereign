@@ -526,3 +526,189 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("E6: PoolManager retries failed delegations, upgrades legacy delegated flag via delegatedVersion, and directly reboards expiring unsettled pools", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { POOL_DELEGATION_VERSION, POOL_REBOARD_WINDOW_S } = await import("./pools.ts");
+  const dir = await mkdtemp(path.join(tmpdir(), "sovereign-hp-e6-"));
+  const deskSecret = priv(71);
+  const deskPubkey = nostrPubkey(deskSecret);
+  const oraclePk = schnorr.getPublicKey(priv(72));
+  const oraclePubkey = bytesToHex(oraclePk);
+  const serverKey = schnorr.getPublicKey(priv(73));
+  const emulatorKey = secp256k1.getPublicKey(priv(74), true);
+
+  let clock = Date.UTC(2026, 11, 4, 12) / 1000;
+  let failDelegate = true;
+  let delegateCalls = 0;
+  let reboardCalls = 0;
+  let coinExpiresAt = clock + POOL_REBOARD_WINDOW_S + 3600; // 73h left -> outside window
+  let settledHp: bigint | null = null;
+
+  const hp: NetworkHashprice = {
+    difficulty: 145e12,
+    networkHashrateEh: 1038.5,
+    avgBlockRewardSats: 315_200_000,
+    avgFeeSats: 2_700_000,
+    blockHeight: 978_700,
+    satsPerPhDay: 43_711,
+    usdPerPhDay: 26.05,
+    btcSpotCents: 5_959_000,
+    difficultyChangePct: 0,
+    remainingBlocks: 800,
+    estimatedRetargetAt: clock + 400_000,
+    updatedAt: clock,
+    source: "test",
+  };
+
+  const mkId = (n: number) => `${String(n).padStart(2, "0").repeat(32)}0000`;
+  const ctrlId = mkId(1);
+  const longCallId = mkId(2);
+  const shortCallId = mkId(3);
+  const longPutId = mkId(4);
+  const shortPutId = mkId(5);
+  const pulseKeyBytes = schnorr.getPublicKey(priv(75));
+  const bound = bindHashpricePosition({
+    startBlock: 978_624n,
+    endBlock: 982_944n,
+    collateral: 2_660_000n,
+    strike: 1_330_000n,
+    oraclePk,
+    pulseKey: pulseKeyBytes,
+    ctrlId,
+    longCallId,
+    shortCallId,
+    longPutId,
+    shortPutId,
+    serverKey,
+    emulatorKey,
+  });
+
+  // Seed legacy hashprice-pools.json with stale false-positive delegated: true (no delegatedVersion).
+  const legacyPool: DeployedPool = {
+    id: "hp-30d-978624-982944",
+    days: 30,
+    startBlock: 978_624,
+    endBlock: 982_944,
+    strikeSats: "1330000",
+    collateralSats: "2660000",
+    satsPerPhDay: 43_711,
+    operatorExitDelay: Number(EXIT),
+    oraclePubkey,
+    pulseKey: bytesToHex(pulseKeyBytes),
+    ctrlId,
+    longCallId,
+    shortCallId,
+    longPutId,
+    shortPutId,
+    poolAddress: bound.poolAddress,
+    genesisTxid: "77".repeat(32),
+    createdAt: clock - 86_400,
+    announced: true,
+    delegated: true,
+    rangeRegistered: true,
+  };
+  await writeFile(path.join(dir, "hashprice-pools.json"), JSON.stringify([legacyPool]));
+
+  const chain: PoolChainAdapter = {
+    async readPoolState(pool) {
+      return {
+        poolCoin: { txid: pool.genesisTxid, vout: 0, value: DUST_SATS, expiresAt: coinExpiresAt },
+        potSats: 0n,
+        settledHashprice: settledHp,
+      };
+    },
+    async readDeskInventory() {
+      return { freeSats: 0n, balances: {} };
+    },
+    async bootstrapPool() {
+      throw new Error("unexpected bootstrap");
+    },
+    async issueUnits() {
+      return "aa".repeat(32);
+    },
+    async burnUnits() {
+      return "bb".repeat(32);
+    },
+    async deliverBundle() {
+      return "cc".repeat(32);
+    },
+    async deliverSats() {
+      return "dd".repeat(32);
+    },
+    async readDepositVtxos() {
+      return [];
+    },
+    async sweepDeposit() {
+      return "ee".repeat(32);
+    },
+    async announcePool() {},
+    async delegateReboard() {
+      delegateCalls += 1;
+      if (failDelegate) throw new Error("executor rejected template");
+    },
+    async reboardPool() {
+      reboardCalls += 1;
+      coinExpiresAt = clock + 7 * 24 * 3600;
+      return { commitmentTxid: "ff".repeat(32), intentId: "intent-1" };
+    },
+  };
+
+  try {
+    const mgr = new PoolManager({
+      dataDir: dir,
+      network: "mutinynet",
+      hrp: "tark",
+      exit: EXIT,
+      deskPubkey,
+      deskSecret,
+      serverKey,
+      tenors: [30],
+      getOraclePubkey: () => oraclePubkey,
+      getSpotCents: () => 5_959_000,
+      getHashprice: async () => hp,
+      isDraining: () => false,
+      chain,
+      now: () => clock,
+    });
+    await mgr.open();
+
+    // Stale legacy delegated:true triggers re-delegation; failure clears delegated and throttles retry.
+    await mgr.maintain();
+    assert.equal(delegateCalls, 1);
+    assert.equal(mgr.listDeployed()[0]?.delegated, false);
+    assert.equal(reboardCalls, 0, "coin with 73h left is outside 72h renewal window");
+
+    await mgr.maintain();
+    assert.equal(delegateCalls, 1, "retry throttled inside 5m cooldown");
+
+    // After cooldown with healthy executor, delegates and records POOL_DELEGATION_VERSION.
+    failDelegate = false;
+    clock += 301;
+    await mgr.maintain();
+    assert.equal(delegateCalls, 2);
+    assert.equal(mgr.listDeployed()[0]?.delegated, true);
+    assert.equal(mgr.listDeployed()[0]?.delegatedVersion, POOL_DELEGATION_VERSION);
+
+    // Next tick skips re-delegation once up to date.
+    clock += 301;
+    await mgr.maintain();
+    assert.equal(delegateCalls, 2);
+
+    // Entering the 72h renewal window reboards an unsettled pool once, then respects fresh expiry.
+    clock = coinExpiresAt - (POOL_REBOARD_WINDOW_S - 60);
+    await mgr.maintain();
+    assert.equal(reboardCalls, 1);
+    clock += 700;
+    await mgr.maintain();
+    assert.equal(reboardCalls, 1, "freshly renewed coin is now >72h from expiry");
+
+    // Settled pool (with STATE_PACKET) is skipped by direct reboardPool so packet 32 is never dropped.
+    settledHp = 1_200_000n;
+    clock = coinExpiresAt - 3600;
+    await mgr.maintain();
+    assert.equal(reboardCalls, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

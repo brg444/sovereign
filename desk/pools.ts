@@ -30,7 +30,13 @@ import {
 } from "../protocol/constants.ts";
 import { bindHashpricePosition, payoutVtxo } from "../protocol/contracts.ts";
 import { hashpriceSettledSats } from "../protocol/cospend.ts";
-import { reboardHashpriceDelegation, reboardHashpriceTemplate, type Executor } from "../protocol/executor.ts";
+import {
+  reboardHashpriceDelegation,
+  reboardHashpriceSettledTemplate,
+  reboardHashpriceTemplate,
+  type Executor,
+} from "../protocol/executor.ts";
+import { reboardHashpricePosition } from "../settle/vault.ts";
 import {
   computeHashpriceMark,
   HASHPRICE_FORWARD_SPREAD_BPS,
@@ -87,6 +93,7 @@ export type DeployedPool = {
   createdAt: number;
   announced?: boolean;
   delegated?: boolean;
+  delegatedVersion?: number;
   rangeRegistered?: boolean;
 };
 
@@ -182,6 +189,12 @@ const MAX_OPEN_ORDERS = 200;
 const MAX_OPEN_ORDERS_PER_ADDRESS = 3;
 const ROLL_BUFFER_BLOCKS = 288; // ~2 days before endBlock, open next range
 const MIN_TRADE_BLOCKS = 12; // ~2 hours before endBlock, close new orders
+/** Bumped whenever the executor template set changes so existing pools re-delegate automatically. */
+export const POOL_DELEGATION_VERSION = 2;
+/** Renew pool carrier VTXOs directly when within 72h of expiry (inside Mutinynet 6d & Mainnet 29d fee-free windows). */
+export const POOL_REBOARD_WINDOW_S = 72 * 3600;
+const DELEGATE_RETRY_COOLDOWN_S = 5 * 60;
+const REBOARD_RETRY_COOLDOWN_S = 10 * 60;
 
 /** Deterministic per-order private key derived from the desk key so deposits never collide and survive restarts. */
 export function orderSecret(deskSecret: Uint8Array, orderId: string): Uint8Array {
@@ -264,7 +277,7 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
 }
 
 export type PoolLiveChainState = {
-  poolCoin: { txid: string; vout: number; value: bigint; prevTx?: Uint8Array } | null;
+  poolCoin: { txid: string; vout: number; value: bigint; expiresAt?: number; prevTx?: Uint8Array } | null;
   potSats: bigint;
   settledHashprice: bigint | null;
 };
@@ -294,6 +307,7 @@ export type PoolChainAdapter = {
   }): Promise<string>;
   announcePool(ann: HashpricePositionAnnouncement): Promise<void>;
   delegateReboard(pool: DeployedPool): Promise<void>;
+  reboardPool?(pool: DeployedPool): Promise<{ commitmentTxid: string; intentId: string } | null>;
 };
 
 export type PoolManagerConfig = {
@@ -331,6 +345,8 @@ export class PoolManager {
   private orders: PoolOrder[] = [];
   private stateCache = new Map<string, { at: number; state: PoolLiveChainState }>();
   private lastExpiredPoll = new Map<string, number>();
+  private lastDelegateAttempt = new Map<string, number>();
+  private lastReboardAttempt = new Map<string, number>();
   private inventoryCache: { at: number; freeSats: bigint; balances: Record<string, bigint> } | null = null;
   private bootstrapping = false;
   private processingOrders = false;
@@ -384,7 +400,8 @@ export class PoolManager {
       (p) => p.oraclePubkey === oraclePubkey && p.endBlock > currentBlock + ROLL_BUFFER_BLOCKS,
     );
 
-    // Announce & delegate any already-deployed pool that missed announcement.
+    // Announce & delegate any already-deployed pool that missed announcement or needs updated executor templates.
+    const now = this.now();
     let dirty = false;
     for (const pool of active) {
       if (!pool.announced) {
@@ -396,25 +413,66 @@ export class PoolManager {
           // Retry next cycle.
         }
       }
-      if (!pool.delegated) {
-        try {
-          await this.cfg.chain.delegateReboard(pool);
-          pool.delegated = true;
-          dirty = true;
-        } catch {
-          // Retry next cycle.
+    }
+    for (const pool of this.pools) {
+      if (pool.oraclePubkey !== oraclePubkey) continue;
+      const needsDelegation = !pool.delegated || pool.delegatedVersion !== POOL_DELEGATION_VERSION;
+      if (needsDelegation) {
+        const lastTry = this.lastDelegateAttempt.get(pool.id);
+        if (lastTry === undefined || now - lastTry >= DELEGATE_RETRY_COOLDOWN_S) {
+          this.lastDelegateAttempt.set(pool.id, now);
+          try {
+            await this.cfg.chain.delegateReboard(pool);
+            pool.delegated = true;
+            pool.delegatedVersion = POOL_DELEGATION_VERSION;
+            this.lastDelegateAttempt.delete(pool.id);
+            dirty = true;
+          } catch (err) {
+            if (pool.delegated) {
+              pool.delegated = false;
+              dirty = true;
+            }
+            console.warn(
+              `[pools] delegateReboard ${pool.id} failed:`,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
         }
       }
-    }
-    if (this.cfg.registerAttestationRange) {
-      for (const pool of this.pools) {
-        if (pool.oraclePubkey !== oraclePubkey || pool.rangeRegistered) continue;
+      if (this.cfg.registerAttestationRange && !pool.rangeRegistered) {
         try {
           await this.cfg.registerAttestationRange(pool.startBlock, pool.endBlock);
           pool.rangeRegistered = true;
           dirty = true;
         } catch {
           // Retry next cycle.
+        }
+      }
+      if (this.cfg.chain.reboardPool) {
+        const lastReboard = this.lastReboardAttempt.get(pool.id);
+        if (lastReboard === undefined || now - lastReboard >= REBOARD_RETRY_COOLDOWN_S) {
+          const state = await this.readPoolState(pool).catch(() => null);
+          const exp = state?.poolCoin?.expiresAt;
+          if (state?.poolCoin && state.settledHashprice === null && typeof exp === "number" && exp - now <= POOL_REBOARD_WINDOW_S) {
+            // Re-read uncached chain state before submitting a renewal so we never race a recent settle() or executor renewal.
+            const fresh = await this.readPoolState(pool, true).catch(() => null);
+            const freshExp = fresh?.poolCoin?.expiresAt;
+            if (fresh?.poolCoin && fresh.settledHashprice === null && typeof freshExp === "number" && freshExp - now <= POOL_REBOARD_WINDOW_S) {
+              this.lastReboardAttempt.set(pool.id, now);
+              try {
+                const renewed = await this.cfg.chain.reboardPool(pool);
+                if (renewed) {
+                  this.stateCache.delete(pool.id);
+                  console.log(`[pools] reboarded ${pool.id} commitment=${renewed.commitmentTxid}`);
+                }
+              } catch (err) {
+                console.warn(
+                  `[pools] reboard ${pool.id} failed:`,
+                  err instanceof Error ? err.message : String(err),
+                );
+              }
+            }
+          }
         }
       }
     }
@@ -457,8 +515,13 @@ export class PoolManager {
         try {
           await this.cfg.chain.delegateReboard(deployed);
           deployed.delegated = true;
-        } catch {
-          // Retry in maintain().
+          deployed.delegatedVersion = POOL_DELEGATION_VERSION;
+        } catch (err) {
+          this.lastDelegateAttempt.set(deployed.id, now);
+          console.warn(
+            `[pools] delegateReboard ${deployed.id} failed:`,
+            err instanceof Error ? err.message : String(err),
+          );
         }
         if (this.cfg.registerAttestationRange) {
           try {
@@ -1132,11 +1195,18 @@ export function createArkadePoolAdapter(deps: {
       const prev = raw ? Transaction.fromPSBT(base64.decode(raw)) : undefined;
       const settledHashprice = prev ? hashpriceSettledSats(prev) : null;
       const val = BigInt(poolCoin.value);
+      const rawExpiry = poolCoin.expiresAt;
+      const expiresAt = rawExpiry instanceof Date
+        ? Math.floor(rawExpiry.getTime() / 1000)
+        : typeof rawExpiry === "number" && Number.isFinite(rawExpiry)
+          ? Math.floor(rawExpiry > 1e12 ? rawExpiry / 1000 : rawExpiry)
+          : undefined;
       return {
         poolCoin: {
           txid: poolCoin.txid,
           vout: poolCoin.vout,
           value: val,
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
           prevTx: prev ? prev.toBytes(true, true) : undefined,
         },
         potSats: val > DUST_SATS ? val - DUST_SATS : 0n,
@@ -1467,14 +1537,48 @@ export function createArkadePoolAdapter(deps: {
 
     async delegateReboard(pool: DeployedPool): Promise<void> {
       const exec = await deps.getExecutor();
-      if (!exec) return;
+      if (!exec) throw new Error("executor unavailable");
       const bound = boundOf(pool);
-      const tplId = await exec.ensureTemplate(
-        "reboard_hashprice",
-        hashpricePositionArtifact as arkade.ContractArtifact,
-        reboardHashpriceTemplate,
+      const artifact = hashpricePositionArtifact as arkade.ContractArtifact;
+      const unsettledTpl = await exec.ensureTemplate("reboard_hashprice", artifact, reboardHashpriceTemplate);
+      if (!unsettledTpl) throw new Error("failed to register reboard_hashprice template");
+      if (!(await exec.delegate(reboardHashpriceDelegation(unsettledTpl, bound)))) {
+        throw new Error("failed to delegate reboard_hashprice");
+      }
+      const settledTpl = await exec.ensureTemplate(
+        "reboard_hashprice_settled",
+        artifact,
+        reboardHashpriceSettledTemplate,
       );
-      if (tplId) await exec.delegate(reboardHashpriceDelegation(tplId, bound));
+      if (!settledTpl) throw new Error("failed to register reboard_hashprice_settled template");
+      if (!(await exec.delegate(reboardHashpriceDelegation(settledTpl, bound)))) {
+        throw new Error("failed to delegate reboard_hashprice_settled");
+      }
+    },
+
+    async reboardPool(pool: DeployedPool): Promise<{ commitmentTxid: string; intentId: string } | null> {
+      const res = await reboardHashpricePosition({
+        client,
+        terms: {
+          startBlock: BigInt(pool.startBlock),
+          endBlock: BigInt(pool.endBlock),
+          collateral: BigInt(pool.collateralSats),
+          strike: BigInt(pool.strikeSats),
+          oraclePk: hexToBytes(pool.oraclePubkey),
+          pulseKey: hexToBytes(pool.pulseKey),
+          ctrlId: pool.ctrlId,
+          longCallId: pool.longCallId,
+          shortCallId: pool.shortCallId,
+          longPutId: pool.longPutId,
+          shortPutId: pool.shortPutId,
+          operatorExitDelay: BigInt(pool.operatorExitDelay),
+          serverKey: client.serverKey,
+          emulatorKey: client.emulatorKey!,
+          hrp,
+        },
+        signal: AbortSignal.timeout(90_000),
+      });
+      return res.result === "reboarded" ? { commitmentTxid: res.commitmentTxid, intentId: res.intentId } : null;
     },
   };
 }
