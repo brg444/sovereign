@@ -1347,7 +1347,7 @@ body.st-focus .site-foot { display: none; }
   .sm-strat button:hover:not([aria-checked="true"]) { color: var(--ink); background: var(--fill); }
 }
 
-.sm-stage { position: relative; max-width: 1180px; margin-top: clamp(18px, 3.8vh, 38px); }
+.sm-stage { position: relative; max-width: 1260px; margin-top: clamp(18px, 3.8vh, 38px); }
 .sm[data-flow="protect"] .sm-stage { margin-top: clamp(26px, 6.2vh, 66px); }
 .sm-sentence {
   margin: 0;
@@ -1467,14 +1467,37 @@ body.st-focus .site-foot { display: none; }
 .sm-facts b { display: block; font-size: 15px; }
 .sm-facts span { display: block; margin-top: 2px; color: var(--muted); font-size: 14px; line-height: 1.45; }
 
-/* fitSimple(): keep Simple mode inside one screen on short laptop and phone windows */
+/* fitSimple(): tighten spacing and type on short laptops so all three facts stay visible */
+.sm-fit-1 .sm-head { padding-bottom: 10px; }
 .sm-fit-1 .sm-strat { margin-top: 14px; }
 .sm-fit-1 .sm-stage, .sm-fit-1 .sm[data-flow="protect"] .sm-stage { margin-top: 14px; }
-.sm-fit-1 .sm-quote { margin-top: 16px; padding-top: 12px; }
+.sm-fit-1 .sm-quote { margin-top: 14px; padding-top: 12px; }
+.sm-fit-1 .sm-cue { margin-top: 4px; }
 .sm-fit-1 .sm-act { margin-top: 12px; }
-.sm-fit-1 .sm-facts { margin-top: 16px; padding-top: 12px; }
-.sm-fit-1 .sm-facts span { display: none; }
-.sm-fit-2 .sm-facts, .sm-fit-2 .sm-cue { display: none; }
+.sm-fit-1 .sm-facts { margin-top: 14px; padding-top: 12px; }
+@media (min-width: 701px) {
+  .sm-fit-2 .sm-head { padding-bottom: 8px; }
+  .sm-fit-2 .sm-open { font-size: 14px; }
+  .sm-fit-2 .sm-strat { margin-top: 10px; }
+  .sm-fit-2 .sm-strat button { height: 36px; font-size: 13.5px; }
+  .sm-fit-2 .sm-stage, .sm-fit-2 .sm[data-flow="protect"] .sm-stage { margin-top: 10px; }
+  .sm-fit-2 .sm-sentence { font-size: clamp(24px, min(2.9vw, 4.4vh), 38px); line-height: 1.36; }
+  .sm-fit-2 .sm-quote { margin-top: 12px; padding-top: 10px; }
+  .sm-fit-2 .sm-hero b { font-size: clamp(26px, 4vh, 36px); }
+  .sm-fit-2 .sm-hero span { font-size: 16px; }
+  .sm-fit-2 .sm-meta { margin-top: 3px; font-size: 13px; }
+  .sm-fit-2 .sm-cue { margin-top: 4px; font-size: 14px; line-height: 1.4; }
+  .sm-fit-2 .sm-act { margin-top: 10px; }
+  .sm-fit-2 .sm-act .btn { height: 44px; font-size: 15.5px; }
+  .sm-fit-2 .sm-facts { gap: 10px 28px; margin-top: 12px; padding-top: 10px; }
+  .sm-fit-2 .sm-facts b { font-size: 14px; }
+  .sm-fit-2 .sm-facts span { font-size: 13px; line-height: 1.35; }
+  .sm-fit-3 .sm-sentence { font-size: clamp(21px, min(2.55vw, 3.8vh), 32px); line-height: 1.32; }
+  .sm-fit-3 .sm-cue { display: none; }
+  .sm-fit-3 .sm-facts { margin-top: 10px; padding-top: 8px; }
+  .sm-fit-3 .sm-facts b { font-size: 13.5px; }
+  .sm-fit-3 .sm-facts span { font-size: 12px; line-height: 1.3; }
+}
 
 /* Simple slide-over checkout drawer */
 .drawer.sm-drawer { width: min(580px, 100vw); }
@@ -1587,7 +1610,7 @@ body.st-focus .site-foot { display: none; }
   .sm-fit-2 .sm-sentence { font-size: clamp(19px, 5.2vw, 24px); line-height: 1.4; }
   .sm-fit-2 .sm-hero b { font-size: 28px; }
   .sm-fit-2 .sm-act .btn { height: 46px; }
-  .sm-fit-2 .sm-note, .sm-fit-2 .st-miners { display: none; }
+  .sm-fit-2 .sm-cue, .sm-fit-2 .sm-note, .sm-fit-2 .st-miners { display: none; }
 }
 @media (max-width: 400px) {
   .sm-strat svg { display: none; }

@@ -2503,7 +2503,7 @@ function pageTermSheet(): void {
   side.style.marginBottom = `${Math.max(gap, screen - gap - side.getBoundingClientRect().height)}px`;
 }
 
-const SIMPLE_FIT = ["sm-fit-1", "sm-fit-2"];
+const SIMPLE_FIT = ["sm-fit-1", "sm-fit-2", "sm-fit-3"];
 
 function fitSimple(): void {
   const main = document.getElementById("main");
