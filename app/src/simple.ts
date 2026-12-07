@@ -57,7 +57,8 @@ type Quoted = { terms: OptionTerms; premium: bigint | null };
 
 function quote(flow: Flow, p: Picks, ctx: Ctx): Quoted | null {
   if (ctx.spot === null) return null;
-  const terms = flowTerms(flow, p, ctx.spot, ctx.now);
+  const normalized = flow === "carry" ? { ...p, far: 50 } : p;
+  const terms = flowTerms(flow, normalized, ctx.spot, ctx.now);
   const ind = ctx.points ? indicativePremium(terms, ctx.spot, ctx.points, ctx.now) : null;
   return { terms, premium: ind?.premium ?? null };
 }
@@ -120,8 +121,8 @@ export function simpleSentenceHtml(flow: Flow, p: Picks, ctx: Ctx, openChip: Sim
 
   if (flow === "carry") {
     const start = chipBtn("near", startVal, startTag, "where losses start", openChip === "near");
-    const stop = chipBtn("far", stopVal, stopTag, "where all is lost", openChip === "far");
-    return `Lock ${amount} until ${date} and carry any fall in price from ${start} down&nbsp;to&nbsp;${join(stop, ".")}`;
+    const half = q ? price(q.terms.floor) : "half";
+    return `Lock ${amount} until ${date} and cover any drop in price from ${start} <span class="sm-phrase">down to <span class="sm-fixed" title="Half the price where losses start">${esc(half)}</span>.</span>`;
   }
 
   const start = chipBtn("near", startVal, startTag, "where protection starts", openChip === "near");
@@ -137,7 +138,7 @@ export function drawerSentenceHtml(d: Deal): string {
     return `You’re locking ${term(btc(t.collateral))} until ${date} with a cap at ${term(price(t.strike))}.`;
   }
   if (d.product === "underwrite") {
-    return `You’re locking ${term(btc(t.collateral))} until ${date} and carrying any fall in price from ${term(price(t.strike))} down to ${term(price(t.floor))}.`;
+    return `You’re locking ${term(btc(t.collateral))} until ${date} and covering any drop in price from ${term(price(t.strike))} down to ${term(price(t.floor))}.`;
   }
   if (d.product === "protect") {
     return `You’re protecting ${term(btc(t.notional))} until ${date}, from ${term(price(t.strike))} down to ${term(price(t.floor))}.`;
@@ -265,44 +266,25 @@ export function simplePopoverHtml(flow: Flow, chip: SimpleChip, p: Picks, ctx: C
   }
 
   if (flow === "carry") {
-    if (chip === "near") {
-      const rows: PopRow[] = UW_STRIKES.map((strike) => {
-        const q = quote("carry", { ...p, near: strike }, ctx);
-        const chance = q ? chanceText(q.terms.strike, false, q.terms.expiry, ctx) : "";
-        return {
-          act: ACT.carry.near,
-          v: strike,
-          on: strike === p.near,
-          main: q ? price(q.terms.strike) : `−${strike}%`,
-          sub: `${strike}% below today`,
-          lead: liveLead("carry", q, ctx),
-          tail: shareTail(q, chance, ctx),
-          mono: true,
-        };
-      });
-      const sub = ctx.spot !== null ? `Bitcoin’s price is ${price(ctx.spot)} today. Closer to today pays more.` : "A price closer to today’s pays more.";
-      return popShell("Below what price would you start losing Bitcoin?", sub, popRowsHtml("Where losses start", rows), CHANCES);
-    }
-    const rows: PopRow[] = LIMITS.map((limit) => {
-      const q = quote("carry", { ...p, far: limit }, ctx);
-      const chance = q ? chanceText(q.terms.floor, false, q.terms.expiry, ctx) : "";
+    const rows: PopRow[] = UW_STRIKES.map((strike) => {
+      const q = quote("carry", { ...p, near: strike, far: 50 }, ctx);
+      const chance = q ? chanceText(q.terms.strike, false, q.terms.expiry, ctx) : "";
+      const sub = q ? `${strike}% below today · zero at ${price(q.terms.floor)}` : `${strike}% below today`;
       return {
-        act: ACT.carry.far,
-        v: limit,
-        on: limit === p.far,
-        main: q ? price(q.terms.floor) : `−${limit}%`,
-        sub: limit >= 50 ? "half the start price" : `${limit}% below the start`,
+        act: ACT.carry.near,
+        v: strike,
+        on: strike === p.near,
+        main: q ? price(q.terms.strike) : `−${strike}%`,
+        sub,
         lead: liveLead("carry", q, ctx),
         tail: shareTail(q, chance, ctx),
         mono: true,
       };
     });
-    return popShell(
-      "At what price is all of it lost?",
-      "Between the two prices you offset the buyer’s dollar fall from your locked Bitcoin. At this lower price none comes back.",
-      popRowsHtml("Where all is lost", rows),
-      CHANCES,
-    );
+    const sub = ctx.spot !== null
+      ? `Bitcoin’s price is ${price(ctx.spot)} today. Losses stop at half the price you pick.`
+      : "Losses stop at half the price you pick.";
+    return popShell("Below what price would you start losing Bitcoin?", sub, popRowsHtml("Where losses start", rows), CHANCES);
   }
 
   // protect
@@ -379,7 +361,7 @@ function liveReadoutHtml(flow: Flow, p: Picks, ctx: Ctx, why: string, pastedAddr
       cue =
         flow === "cap"
           ? `At or below ${price(q.terms.strike)} on ${date}, all ${btcShort(q.terms.collateral)} comes back. Gains stop above that cap.`
-          : `At or above ${price(q.terms.strike)} on ${date}, all ${btcShort(q.terms.collateral)} comes back. At or below ${price(q.terms.floor)}, none comes back.`;
+          : `At or above ${price(q.terms.strike)} on ${date}, all ${btcShort(q.terms.collateral)} comes back. At or below ${price(q.terms.floor)} (half), none comes back.`;
     }
   } else {
     metric = `<p class="sm-k">${flow === "protect" ? "Estimated cost, paid once today" : "Estimated payout, paid up front"}</p>
@@ -425,10 +407,11 @@ export function simpleView(flow: Flow, p: Picks, ctx: Ctx, opts: SimpleViewOpts)
   <button type="button" role="radio" aria-checked="${flow === "carry"}" data-act="earnMode" data-v="carry">${ICON_CARRY}<span>Sell downside protection</span></button>
 </div>`;
 
+  const activeChip = opts.chip === "far" && flow !== "protect" ? null : opts.chip;
   const pop =
-    opts.chip !== null
+    activeChip !== null
       ? `<div class="sm-pop-scrim" data-act="closeChip" aria-hidden="true"></div>
-<div class="sm-pop" id="sm-pop" data-chip="${opts.chip}" role="dialog" aria-modal="false" aria-labelledby="sm-pop-title">${simplePopoverHtml(flow, opts.chip, p, ctx, opts.amountError)}</div>`
+<div class="sm-pop" id="sm-pop" data-chip="${activeChip}" role="dialog" aria-modal="false" aria-labelledby="sm-pop-title">${simplePopoverHtml(flow, activeChip, p, ctx, opts.amountError)}</div>`
       : "";
 
   const facts =
@@ -451,7 +434,7 @@ export function simpleView(flow: Flow, p: Picks, ctx: Ctx, opts: SimpleViewOpts)
   </div>
   ${strat}
   <div class="sm-stage">
-    <h1 class="sm-sentence" id="sm-sentence">${simpleSentenceHtml(flow, p, ctx, opts.chip)}</h1>
+    <h1 class="sm-sentence" id="sm-sentence">${simpleSentenceHtml(flow, p, ctx, activeChip)}</h1>
     ${pop}
   </div>
   ${liveReadoutHtml(flow, p, ctx, opts.why, Boolean(opts.pastedAddress))}

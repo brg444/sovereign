@@ -1354,7 +1354,17 @@ test("Simple mode renders inline chip sentences, anchored popovers, live readout
     const pasted = simpleView(flow, picks[flow], ctx, { chip: null, why: "", amountError: "", pastedAddress: true });
     assert.ok(pasted.includes("Pasted address"));
 
-    const chips: SimpleChip[] = flow === "cap" ? ["amount", "date", "near"] : ["amount", "date", "near", "far"];
+    const chips: SimpleChip[] = flow === "protect" ? ["amount", "date", "near", "far"] : ["amount", "date", "near"];
+    if (flow === "carry") {
+      assert.equal(html.includes('data-act="chip" data-v="far"'), false, "Sell downside fixes floor at half without a far chip");
+      assert.ok(html.includes('class="sm-fixed"') && html.includes("$42,750"), "Sell downside shows fixed half-price inline");
+      assert.ok(html.includes("cover any drop in price"), "Sell downside uses plain 'cover any drop in price' copy");
+      assert.equal(html.includes("carry any fall"), false);
+      // Even if a legacy far value (e.g. 20 or 30) is passed, Simple carry normalizes to half (kind 1).
+      const normalized = simpleView("carry", { ...picks.carry, far: 20 }, ctx, { chip: "far", why: "", amountError: "" });
+      assert.ok(normalized.includes("$42,750"));
+      assert.equal(normalized.includes('id="sm-pop"'), false, "far chip popover cannot open on Sell downside");
+    }
     for (const chip of chips) {
       const pop = simplePopoverHtml(flow, chip, picks[flow], ctx, "");
       chunks.push(pop);
@@ -1363,6 +1373,10 @@ test("Simple mode renders inline chip sentences, anchored popovers, live readout
         assert.ok(pop.includes(flow === "protect" ? 'aria-label="BTC hedged"' : 'aria-label="BTC locked"'));
         assert.ok(pop.includes(">Max<"));
         assert.equal(simplePopoverHtml(flow, "amount", picks[flow], { ...ctx, balance: null }, "").includes(">Max<"), false);
+      }
+      if (flow === "carry" && chip === "near") {
+        assert.ok(pop.includes("zero at $42,750"), "Sell downside strike options display their derived half floor");
+        assert.equal(pop.includes('data-act="uwLimit"'), false);
       }
       if (chip === "near" || chip === "far") {
         assert.ok(pop.includes("not a forecast"), `${flow}/${chip}: includes non-forecast caption`);

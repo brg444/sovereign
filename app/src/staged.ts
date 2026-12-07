@@ -202,7 +202,7 @@ export function saidHtml(flow: Flow, step: Step, p: Picks, ctx: Ctx, links: bool
   const start = at >= 2 && q ? term(price(q.terms.strike), to("start")) : blank("a price");
   const stop = at >= 3 && q ? term(price(q.terms.floor), to("stop")) : blank("a lower price");
   return flow === "carry"
-    ? `Lock ${amount} until ${date} and carry any fall in price from ${start} down to ${stop}.`
+    ? `Lock ${amount} until ${date} and cover any drop in price from ${start} down to ${stop}.`
     : `Protect ${amount} until ${date}, from ${start} down to ${stop}.`;
 }
 
@@ -643,7 +643,7 @@ function dealSaid(d: Deal, premium: bigint | null): string {
     return `Lock ${to(btc(t.collateral), "amount")} until ${to(date, "date")} with a cap at ${to(price(t.strike), "cap")}${money ? `, and be paid ${money}` : ""}.`;
   }
   if (d.product === "underwrite") {
-    return `Lock ${to(btc(t.collateral), "amount")} until ${to(date, "date")} and carry any fall in price from ${to(price(t.strike), "start")} down to ${to(price(t.floor), "stop")}${money ? `, and be paid ${money}` : ""}.`;
+    return `Lock ${to(btc(t.collateral), "amount")} until ${to(date, "date")} and cover any drop in price from ${to(price(t.strike), "start")} down to ${to(price(t.floor), "stop")}${money ? `, and be paid ${money}` : ""}.`;
   }
   if (d.product === "protect") {
     return `Protect ${to(btc(t.notional), "amount")} until ${to(date, "date")}, from ${to(price(t.strike), "start")} down to ${to(price(t.floor), "stop")}${money ? `, for ${money}` : ""}.`;

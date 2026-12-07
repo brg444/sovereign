@@ -1360,6 +1360,7 @@ body.st-focus .site-foot { display: none; }
 }
 .sm-join { white-space: nowrap; }
 @media (min-width: 701px) { .sm-phrase { white-space: nowrap; } }
+.sm-fixed { font-weight: 500; border-bottom: 1.5px dotted var(--rule); white-space: nowrap; }
 .sm-chip {
   display: inline-flex;
   align-items: baseline;

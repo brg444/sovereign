@@ -81,7 +81,6 @@ import {
   UW_STRIKES,
   clientAt,
   clientBitcoinAt,
-  derivedNotional,
   earnTerms,
   indicativePremium,
   isBoughtCall,
@@ -354,7 +353,7 @@ function underwriteLive(): Live | null {
   if (state.spot === null) return null;
   const t = now();
   const w = state.underwrite;
-  const terms = underwriteTerms({ collateral: w.amount, days: w.days, strikePct: w.strike, limitPct: w.limit, spotCents: state.spot, now: t });
+  const terms = underwriteTerms({ collateral: w.amount, days: w.days, strikePct: w.strike, limitPct: 50, spotCents: state.spot, now: t });
   const ind = state.points ? indicativePremium(terms, state.spot, state.points, t) : null;
   return { terms, premium: ind?.premium ?? null, spot: state.spot };
 }
@@ -418,7 +417,7 @@ function shortDate(unix: number): string {
 
 const HELP: Record<string, { text: string; anchor: string; link: string }> = {
   earn: { text: "Sell your upside is a covered call. You lock Bitcoin in a contract until the date and the desk pays you a premium today. If Bitcoin settles at or below the cap, all of it comes back; above the cap you receive the cap’s dollar value in Bitcoin, so the rise beyond it goes to the desk.", anchor: "how-earn", link: "How Sell your upside works" },
-  underwrite: { text: "Sell downside protection is the second way to earn: a put you write, backed by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the limit. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Sell downside protection works" },
+  underwrite: { text: "Sell downside protection is the second way to earn: a limited put you write, backed 1:1 by your Bitcoin. The desk pays you today for taking on a fall below the price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at half that price. Nothing beyond what you lock can ever be taken.", anchor: "how-underwrite", link: "How Sell downside protection works" },
   protect: { text: "Protect is a put you buy from the desk. You pay once today and your Bitcoin stays in your wallet. If Bitcoin settles below the strike, the contract pays you in Bitcoin, more the further it falls, until the Protection Limit. The desk locks that maximum in the contract in the same transaction that takes your payment.", anchor: "how-protect", link: "How Protect works" },
   hashprice: { text: "Hashprice positions are Bitcoin-denominated contracts over a Bitcoin block range, backed 100% by Bitcoin locked in a contract. Each unit is 1 PH/s split into four leg tokens: Protect revenue holds shortCall + longPut (locking your Bitcoin revenue up to the cap); Buy exposure holds longCall + shortPut (receiving what 1 PH/s mines over the block range, up to the cap). Both settle in Bitcoin on realized sats per PH/s across difficulty, subsidy, and fees.", anchor: "how-hashprice", link: "How Hashprice positions work" },
   upside: { text: "Upside is a call spread you buy from the desk. You pay once today, and if Bitcoin settles above the strike the contract pays you in Bitcoin, more the higher it settles, until the cap. The desk locks the most it can owe when you pay, and the most you can lose is the premium.", anchor: "how-settles", link: "How a contract settles" },
@@ -598,14 +597,7 @@ function underwriteView(): string {
   const premium = live?.premium ?? null;
   const pay = premium ?? 0n;
   const rate = t && premium !== null ? premiumRate(t, premium, now()) : null;
-  const limitLabel = (v: number) => (v >= 50 ? "Half" : `−${v}%`);
-  const stopsNote = t
-    ? t.kind === 1
-      ? "Half the price where losses start. Down to it, you lose dollars twice as fast as holding."
-      : t.kind === 4 && t.strike > t.floor
-        ? `Down to it, you cover the dollar fall on ${btcShort(derivedNotional(t))} (${(t.strike / (t.strike - t.floor)).toFixed(1).replace(/\.0$/, "")}× dollar loss rate vs holding); here none is left.`
-        : "Down to it, you lose Bitcoin in a straight line; here none is left."
-    : "";
+  const stopsNote = "Half the price where losses start. Down to it, you lose dollars twice as fast as holding; at or below it, none comes back.";
   const outcomes = t
     ? ([
         [spot, "Today’s price"],
@@ -636,7 +628,7 @@ function underwriteView(): string {
     ${sheetRow("BTC locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "BTC locked")}${customAmountTag(w.amount)}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below your price. Held by the contract, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Where losses start, below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">At or above this price, all your Bitcoin comes back.</p>`)}
-    ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Where everything is lost")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
+    ${sheetRow("Loses everything at", `<div class="ts-inline"><span class="term">${t ? price(t.floor) : "—"}</span><span class="ts-d">${t ? `Half of ${price(t.strike)}` : "Half the start price"}</span></div><p class="ts-d">${stopsNote}</p>`)}
     ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">Yours whatever the price does next.</p>`, "dup")}
     ${sheetRow("Settled", `<p class="ts-p">In Bitcoin, on the 08:00 UTC price that day</p><p class="ts-d">Automatically, to your wallet, on DIA’s signed BTC/USD price countersigned by the oracle. Nothing beyond what you lock can be taken: no margin calls</p>`)}
     ${scenarios}
@@ -1266,7 +1258,7 @@ function howView(): string {
   <p class="how-lede">With Earn you lock Bitcoin and get paid today. With Protect you buy a dollar floor for your Bitcoin. With Hashprice you lock in or buy Bitcoin mining revenue per PH/s over a block range.</p>
   <div class="how-roles">
     <section class="card" id="how-earn"><h2>Earn: Sell your upside</h2><p>For Bitcoin holders who would sell higher anyway. Lock Bitcoin until a date and the desk pays you a premium today. At or below the cap all your Bitcoin comes back; above it, you receive the cap’s dollar value in Bitcoin.</p></section>
-    <section class="card" id="how-underwrite"><h2>Earn: Sell downside protection</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at the lower price you choose.</p></section>
+    <section class="card" id="how-underwrite"><h2>Earn: Sell downside protection</h2><p>For holders who expect Bitcoin to hold a level. Lock Bitcoin and be paid today for taking on the fall below a price you choose. At or above that price all your Bitcoin comes back; below it the desk takes Bitcoin from the contract as the price falls, all of it at half that price.</p></section>
     <section class="card" id="how-protect"><h2>Protect</h2><p>For holders and treasuries that need a floor in dollars. Pay once today and keep your Bitcoin in your wallet. If the price settles below your strike, the contract pays you in Bitcoin, down to the Protection Limit you chose.</p></section>
     <section class="card" id="how-hashprice"><h2>Hashprice positions</h2><p>For Bitcoin miners and desks trading Bitcoin-denominated hashprice over a block range. Each PH/s mints four leg tokens backed 100% by Bitcoin in a HashpricePosition contract—bundled into Protect revenue (shortCall + longPut) and Buy exposure (longCall + shortPut)—settling on realized sats per PH/s across difficulty, subsidy, and fees.</p></section>
   </div>
@@ -2809,6 +2801,7 @@ document.addEventListener("click", (event) => {
     }
     case "chip": {
       const next: SimpleChip = v === "amount" || v === "date" || v === "near" || v === "far" ? v : "amount";
+      if (next === "far" && activeFlow(route()) !== "protect") return;
       state.simpleChip = state.simpleChip === next ? null : next;
       state.amountError = "";
       render();
@@ -2919,9 +2912,6 @@ document.addEventListener("click", (event) => {
       break;
     case "uwStrike":
       state.underwrite.strike = Number(v);
-      break;
-    case "uwLimit":
-      state.underwrite.limit = Number(v);
       break;
     case "protAmount":
       state.protect.amount = BigInt(v);
