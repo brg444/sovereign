@@ -22,6 +22,14 @@ import { FILL_GRACE_S, LAPSE_WATCH_S, fromAnnouncement, nextStatus, shouldKeepBe
 import { pageCallback, popupHandoffMessage, readWalletHandoff, readWalletHandoffMessage, stripWalletParams } from "./wallet-link.ts";
 import type { SurfacePoint } from "../../protocol/deribit.ts";
 import {
+  drawerSentenceHtml,
+  simpleDrawerHtml,
+  simplePopoverHtml,
+  simpleView,
+  viewModeToggleHtml,
+  type SimpleChip,
+} from "./simple.ts";
+import {
   dealView,
   flowTerms,
   protectCostRange,
@@ -1307,4 +1315,120 @@ test("wallet signer binding supports DefaultVtxo, DelegateVtxo, Executor renewal
   assert.ok(msg);
   assert.deepEqual(readWalletHandoffMessage(msg), { kind: "connect", address: execAddr, pubkey: bytesToHex(rootPk), nonce });
   assert.equal(stripWalletParams(returned), "/#/protect/deal");
+});
+
+test("Simple mode renders inline chip sentences, anchored popovers, live readout, slide-over drawer, and keeps Sovereign copy rules", () => {
+  const now = Math.floor(Date.UTC(2026, 11, 2, 10) / 1000);
+  const ctx = stagedCtx(now);
+  const picks: Record<"cap" | "carry" | "protect", Picks> = {
+    cap: { amount: 10_000_000n, days: 30, near: 15, far: 0 },
+    carry: { amount: 10_000_000n, days: 30, near: 10, far: 50 },
+    protect: { amount: 10_000_000n, days: 30, near: 5, far: 30 },
+  };
+
+  // Mode toggle reflects the active mode.
+  const togSimple = viewModeToggleHtml("simple");
+  assert.ok(togSimple.includes('aria-checked="true" data-act="viewMode" data-v="simple"'));
+  assert.ok(togSimple.includes('aria-checked="false" data-act="viewMode" data-v="expanded"'));
+  const togExp = viewModeToggleHtml("expanded");
+  assert.ok(togExp.includes('aria-checked="true" data-act="viewMode" data-v="expanded"'));
+
+  const chunks: string[] = [];
+  for (const flow of ["cap", "carry", "protect"] as const) {
+    const html = simpleView(flow, picks[flow], ctx, { chip: null, why: "", amountError: "" });
+    chunks.push(html);
+    assert.ok(html.includes('data-act="viewMode" data-v="expanded"'), `${flow}: exposes Expanded switch`);
+    assert.ok(html.includes(`data-act="simpleReview" data-v="${flow}"`), `${flow}: shows drawer CTA on first paint`);
+    assert.equal(html.includes("disabled>See your deal"), false, `${flow}: CTA enabled when quotable`);
+    if (flow === "protect") {
+      assert.equal(html.includes('data-act="earnMode"'), false, "Protect omits Earn strategy toggle");
+      assert.ok(html.includes("once, today") && html.includes("Protection Limit"));
+    } else {
+      assert.ok(html.includes("Sell your upside") && html.includes("Sell downside protection"));
+      assert.ok(html.includes("paid today"));
+    }
+
+    const held = simpleView(flow, picks[flow], ctx, { chip: null, why: "Too small to quote.", amountError: "" });
+    assert.ok(held.includes("Too small to quote.") && held.includes("disabled>See your deal"));
+
+    const pasted = simpleView(flow, picks[flow], ctx, { chip: null, why: "", amountError: "", pastedAddress: true });
+    assert.ok(pasted.includes("Pasted address"));
+
+    const chips: SimpleChip[] = flow === "cap" ? ["amount", "date", "near"] : ["amount", "date", "near", "far"];
+    for (const chip of chips) {
+      const pop = simplePopoverHtml(flow, chip, picks[flow], ctx, "");
+      chunks.push(pop);
+      if (chip === "amount") {
+        assert.ok(pop.includes('data-input="amount"') && pop.includes('value="0.1"'));
+        assert.ok(pop.includes(flow === "protect" ? 'aria-label="BTC hedged"' : 'aria-label="BTC locked"'));
+        assert.ok(pop.includes(">Max<"));
+        assert.equal(simplePopoverHtml(flow, "amount", picks[flow], { ...ctx, balance: null }, "").includes(">Max<"), false);
+      }
+      if (chip === "near" || chip === "far") {
+        assert.ok(pop.includes("not a forecast"), `${flow}/${chip}: includes non-forecast caption`);
+      }
+      // Missing spot/surface avoids em-dashes and still renders cleanly.
+      chunks.push(simplePopoverHtml(flow, chip, picks[flow], { ...ctx, spot: null, points: null }, ""));
+    }
+    chunks.push(simpleView(flow, picks[flow], { ...ctx, spot: null, points: null }, { chip: null, why: "Waiting for Bitcoin’s price.", amountError: "" }));
+
+    // Slide-over checkout drawer (indicative + firm states).
+    const terms = flowTerms(flow, picks[flow], ctx.spot!, now);
+    const indicative = indicativePremium(terms, ctx.spot!, ctx.points!, now)!.premium;
+    const base: Deal = {
+      product: flow === "cap" ? "earn" : flow === "carry" ? "underwrite" : "protect",
+      terms,
+      indicative,
+      spotCents: ctx.spot!,
+      now,
+      agreed: false,
+      quoting: false,
+      note: "",
+      canQuote: true,
+      connected: true,
+      firm: null,
+      lapsed: false,
+    };
+    const drawer = simpleDrawerHtml(base);
+    chunks.push(drawer);
+    assert.ok(drawerSentenceHtml(base).startsWith(flow === "protect" ? "You’re protecting" : "You’re locking"));
+    assert.ok(drawer.includes('data-chart="review"'), `${flow}: drawer includes interactive chart host`);
+    assert.ok(drawer.includes('data-act="openTerms"'), `${flow}: drawer links to full term sheet`);
+    assert.ok(drawer.includes("If Bitcoin’s price ends"));
+    assert.ok(drawer.indexOf("What you take on") < drawer.indexOf('data-act="agree"'), `${flow}: risk precedes checkbox`);
+    assert.ok(drawer.includes("disabled>Get a firm price"));
+    assert.ok(simpleDrawerHtml({ ...base, agreed: true }).includes('data-act="ask"'));
+    assert.ok(simpleDrawerHtml({ ...base, connected: false }).includes('data-act="connect"'));
+    assert.ok(simpleDrawerHtml({ ...base, canQuote: false }).includes("Firm prices unavailable"));
+    assert.ok(simpleDrawerHtml({ ...base, pastedAddress: true }).includes("Pasted address"));
+
+    const firm = simpleDrawerHtml({
+      ...base,
+      agreed: true,
+      firm: { desk: "Sovereign", premium: indicative, sendSats: 10_000_000n, until: now + 55, keyMismatch: false },
+    });
+    chunks.push(firm);
+    assert.ok(firm.includes('data-act="place"') && firm.includes('data-act="unfirm"') && firm.includes(`data-until="${now + 55}"`));
+    assert.ok(firm.includes("the same as the estimate you saw"));
+    assert.equal(firm.includes('data-act="agree"'), false);
+
+    const worse = simpleDrawerHtml({
+      ...base,
+      agreed: true,
+      pastedAddress: true,
+      firm: { desk: "Sovereign", premium: flow === "protect" ? (indicative * 13n) / 10n : (indicative * 7n) / 10n, sendSats: 10_000_000n, until: now + 30, keyMismatch: true },
+    });
+    assert.ok(worse.includes("30%") && worse.includes("signing key"));
+
+    // Custom backHref on Expanded dealView returns to the term sheet instead of a wizard step.
+    const expDeal = dealView({ ...base, backHref: flowHref(flow, "terms") });
+    assert.ok(expDeal.includes(`href="${flowHref(flow, "terms")}"`));
+  }
+
+  const all = chunks.join("\n");
+  for (const banned of ["Arkade", "Switzerland", "Discount Certificate", "bitcoin", "\u2014"]) {
+    assert.equal(all.includes(banned), false, `banned substring: ${banned}`);
+  }
+  assert.equal(/\b(APR|APY)\b/.test(all), false, "no APR/APY on Simple composer or drawer");
+  assert.equal(/Bitcoin (falls|has fallen|ends)/.test(all), false, "price falls/ends, not Bitcoin");
 });

@@ -49,7 +49,7 @@ export type Ctx = {
 };
 
 /** The click actions the page already handles for each flow's choices. */
-const ACT: Record<Flow, { amount: string; days: string; near: string; far: string }> = {
+export const ACT: Record<Flow, { amount: string; days: string; near: string; far: string }> = {
   cap: { amount: "earnAmount", days: "earnDays", near: "earnCap", far: "" },
   carry: { amount: "uwAmount", days: "uwDays", near: "uwStrike", far: "uwLimit" },
   protect: { amount: "protAmount", days: "protDays", near: "protStrike", far: "protLimit" },
@@ -58,7 +58,7 @@ const ACT: Record<Flow, { amount: string; days: string; near: string; far: strin
 export const FLOW_PRODUCT: Record<Flow, Product> = { cap: "earn", carry: "underwrite", protect: "protect" };
 const PRODUCT_FLOW: Record<Product, Flow | null> = { earn: "cap", underwrite: "carry", protect: "protect", upside: null };
 
-const TITLE: Record<Flow, string> = {
+export const TITLE: Record<Flow, string> = {
   cap: "Sell your upside",
   carry: "Sell downside protection",
   protect: "Protect your Bitcoin",
@@ -71,7 +71,7 @@ const LABEL: Record<Flow, Partial<Record<Step, string>>> = {
 };
 
 /** The mark's rising line, drawn over and over while the desk prices. */
-const WAIT = `<svg class="st-wait" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
+export const WAIT = `<svg class="st-wait" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
 
 export const CHEV_R = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
 export const CHEV_L = `<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
@@ -162,7 +162,7 @@ function moneyRangeText(r: { loSats: bigint; hiSats: bigint }, spotCents: number
 }
 
 /** "15% chance", or "" when the market gives no reading. */
-function chanceText(levelCents: number, above: boolean, expiry: number, ctx: Ctx): string {
+export function chanceText(levelCents: number, above: boolean, expiry: number, ctx: Ctx): string {
   if (ctx.spot === null || !ctx.points) return "";
   const p = chanceBeyond({ levelCents, above, spotCents: ctx.spot, points: ctx.points, expiry, now: ctx.now });
   if (p === null) return "";
@@ -334,7 +334,7 @@ function dateBody(flow: Flow, p: Picks, ctx: Ctx): Body {
   };
 }
 
-const CHANCES = "These chances are what option prices imply today, not a forecast.";
+export const CHANCES = "These chances are what option prices imply today, not a forecast.";
 
 function todayLine(ctx: Ctx): string {
   return ctx.spot === null ? "" : `Bitcoin’s price is ${price(ctx.spot)} today. `;
@@ -617,6 +617,8 @@ export type Deal = {
   lapsed: boolean;
   /** On a phone the deal is two screens: 1 the outcomes, 2 what you take on and the firm price. */
   part?: 1 | 2;
+  /** Override where the "Change your choices" link returns. */
+  backHref?: string;
 };
 
 /** The phone's split of a deal page: a Continue after the outcomes, a way back before the checks. */
@@ -649,7 +651,7 @@ function dealSaid(d: Deal, premium: bigint | null): string {
   return `Take part in a rise in price on ${term(btc(t.notional))} from ${term(price(t.strike))} up to ${term(price(t.floor))}, until ${term(date)}${money ? `, for ${money}` : ""}.`;
 }
 
-function outcomes(d: Deal, money: string): Array<[string, string]> {
+export function outcomes(d: Deal, money: string): Array<[string, string]> {
   const t = d.terms;
   const locked = btcShort(t.collateral);
   if (d.product === "earn") {
@@ -685,7 +687,7 @@ function outcomes(d: Deal, money: string): Array<[string, string]> {
   ];
 }
 
-function takesOn(d: Deal, money: string): string {
+export function takesOn(d: Deal, money: string): string {
   const t = d.terms;
   const date = dayLocal(t.expiry);
   const at = timeLocal(t.expiry);
@@ -706,7 +708,7 @@ function takesOn(d: Deal, money: string): string {
   return `The ${money} is the most you can lose. The payout depends only on the price at ${at} your time on ${date}, so a rise in price that fades before then pays nothing.`;
 }
 
-function acknowledgment(d: Deal, money: string): string {
+export function acknowledgment(d: Deal, money: string): string {
   const t = d.terms;
   const date = dayLocal(t.expiry);
   if (d.product === "earn") return `I understand that my ${btcShort(t.collateral)} is locked until ${date} and that above ${price(t.strike)} I get back less Bitcoin than I locked.`;
@@ -722,7 +724,7 @@ export function kv(label: string, value: string, strong = false): string {
 }
 
 /** The terms as a list, beside the deal on a desktop window. */
-function termRows(d: Deal, premium: bigint | null): string {
+export function termRows(d: Deal, premium: bigint | null): string {
   const t = d.terms;
   const ends = `${dayLocal(t.expiry)}, ${timeLocal(t.expiry)} your time`;
   const money = premium === null ? "—" : dollars(premium, d.spotCents);
@@ -752,7 +754,7 @@ function termRows(d: Deal, premium: bigint | null): string {
   ].join("");
 }
 
-function firmHtml(d: Deal, firm: NonNullable<Deal["firm"]>): string {
+export function firmParts(d: Deal, firm: NonNullable<Deal["firm"]>): { body: string; actions: string } {
   const t = d.terms;
   const sells = writes(d.product);
   const money = dollars(firm.premium, d.spotCents);
@@ -773,7 +775,7 @@ function firmHtml(d: Deal, firm: NonNullable<Deal["firm"]>): string {
         `The desk locks the most it could owe you, ${btc(t.collateral)}, in that same transaction.`,
         `On ${date} the contract settles on that day’s price and pays your wallet automatically.`,
       ];
-  return `
+  const body = `
 <h1 class="st-firm-h">${sells ? `The desk will pay you <span class="nowrap">${money} now</span>` : `Your firm price is <span class="nowrap">${money}</span>`}</h1>
 <p class="st-sub">That is ${btc(firm.premium)}${against}. The price comes from ${esc(firm.desk)}.</p>
 ${worse ? `<p class="warn-note">This is ${Math.round(Math.abs(moved) * 100)}% ${sells ? "below" : "above"} the estimate. Check it before you send.</p>` : ""}
@@ -783,11 +785,18 @@ ${firm.keyMismatch ? `<p class="warn-note">Your wallet did not return a usable s
   <div class="st-bar" aria-hidden="true"><i style="width: ${Math.min(100, Math.round((left / QUOTE_TTL_S) * 100))}%; animation-duration: ${left}s"></i></div>
 </div>
 <h2 class="st-h">What happens when you send</h2>
-<ol class="st-list">${steps.map((s, i) => `<li><span class="st-n" aria-hidden="true">${i + 1}</span><span>${s}</span></li>`).join("")}</ol>
-<div class="st-go st-go-firm">
+<ol class="st-list">${steps.map((s, i) => `<li><span class="st-n" aria-hidden="true">${i + 1}</span><span>${s}</span></li>`).join("")}</ol>`;
+  const actions = `
   <button type="button" class="btn" data-act="place">Send ${btc(firm.sendSats)} from your wallet</button>
   <button type="button" class="textbtn" data-act="unfirm">Not now</button>
-  <p class="st-fine">If the desk does not open the contract in time, the Bitcoin you sent comes straight back to you.</p>
+  <p class="st-fine">If the desk does not open the contract in time, the Bitcoin you sent comes straight back to you.</p>`;
+  return { body, actions };
+}
+
+export function firmHtml(d: Deal, firm: NonNullable<Deal["firm"]>): string {
+  const { body, actions } = firmParts(d, firm);
+  return `${body}
+<div class="st-go st-go-firm">${actions}
 </div>`;
 }
 
@@ -797,7 +806,7 @@ export function dealView(d: Deal): string {
   const steps = flow ? FLOW_STEPS[flow] : [];
   const premium = d.firm ? d.firm.premium : d.indicative;
   const money = premium === null ? "price" : dollars(premium, d.spotCents);
-  const back = flow ? flowHref(flow, steps[steps.length - 2]!) : "#/upside";
+  const back = d.backHref ?? (flow ? flowHref(flow, steps[steps.length - 2]!) : "#/upside");
   const full = flow ? flowHref(flow, "terms") : "#/upside";
 
   let button = "";

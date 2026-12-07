@@ -43,7 +43,6 @@ import {
 import { requestQuotes, watchMyPositions, type FirmQuote } from "./rfq.ts";
 import {
   flowHref,
-  flowOf,
   hpHref,
   navHtml,
   parseRoute,
@@ -57,7 +56,8 @@ import {
   type Route,
 } from "./routes.ts";
 import { hpDealView, hpStartView, hpStepView, type HpCtx } from "./hashstaged.ts";
-import { FLOW_PRODUCT, dealView, startView, stepView, type Ctx, type Picks } from "./staged.ts";
+import { simpleDrawerHtml, simpleView, viewModeToggleHtml, type SimpleChip, type ViewMode } from "./simple.ts";
+import { FLOW_PRODUCT, dealView, type Ctx, type Deal, type Picks } from "./staged.ts";
 import { applyUpdate, isWatched, recoverAnnouncement, watchRowFor } from "../../client/lifecycle.ts";
 import {
   LAPSE_WATCH_S,
@@ -150,6 +150,14 @@ const state = {
   address: "",
   pubkey: "",
   balance: null as bigint | null,
+  /** Simple chip-sentence composer (default) vs Expanded full term sheet. */
+  viewMode: "simple" as ViewMode,
+  /** Last selected Earn trade-off, preserved across tab and mode switches. */
+  earnMode: "cap" as EarnMode,
+  /** Active inline term popover in Simple mode, or null when closed. */
+  simpleChip: null as SimpleChip | null,
+  /** True when the Simple slide-over checkout drawer is mounted in #overlay. */
+  reviewDrawer: false,
   review: null as Review | null,
   poolReview: null as PoolReview | null,
   connect: false,
@@ -268,6 +276,43 @@ function sheetRow(label: string, body: string, cls = ""): string {
 function spotHtml(): string {
   if (state.spot === null) return `<p class="spot mono"><span class="muted">${esc(state.feedNote || "Reading Bitcoin’s price")}</span></p>`;
   return `<p class="spot mono" title="Deribit BTC/USD index"><span>Bitcoin</span><b>${price(state.spot)}</b></p>`;
+}
+
+const VIEW_MODE_KEY = "sovereign-view";
+
+function readViewMode(): ViewMode {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === "expanded" ? "expanded" : "simple";
+  } catch {
+    return "simple";
+  }
+}
+
+function saveViewMode(mode: ViewMode): void {
+  try {
+    localStorage.setItem(VIEW_MODE_KEY, mode);
+  } catch {
+    // Not persisted.
+  }
+}
+
+function simpleHref(flow: Flow): string {
+  return flow === "cap" ? "#/earn/capped" : flow === "carry" ? "#/earn/downside" : "#/protect";
+}
+
+function activeFlow(r: Route): Flow | null {
+  if (r.name === "protect") return "protect";
+  if (r.name === "earn") return r.mode ?? state.earnMode;
+  return null;
+}
+
+function expandedHeadMeta(): string {
+  return `<div class="head-meta">${spotHtml()}${viewModeToggleHtml("expanded")}</div>`;
+}
+
+/** Shows a typed custom BTC amount when switching from Simple to Expanded mode. */
+function customAmountTag(amount: bigint): string {
+  return AMOUNTS.includes(amount) ? "" : `<span class="term">${btcShort(amount)}</span>`;
 }
 
 const amountLabel = (sats: bigint) => btcShort(sats);
@@ -437,13 +482,13 @@ function earnView(): string {
     <h1 class="h1">Get paid today on the Bitcoin you hold${helpButton("earn")}</h1>
     <p class="lede">Lock Bitcoin until a date and be paid now. In return, your gains stop at the cap you choose. Terms in green are enforced by the contract.</p>
   </div>
-  ${spotHtml()}
+  ${expandedHeadMeta()}
 </div>
 <div class="split ts-split">
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
     ${earnModeRow("cap")}
-    ${sheetRow("BTC locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "BTC locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`)}
+    ${sheetRow("BTC locked", `<div class="ts-inline">${seg("earnAmount", AMOUNTS, e.amount, amountLabel, "BTC locked")}${customAmountTag(e.amount)}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">Held by the contract until the date, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("earnDays", TENORS, e.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Cap", `<div class="ts-inline">${seg("earnCap", CAPS, e.cap, (v) => `+${v}%`, "Cap above today")}<span class="term">${cap}</span></div><p class="ts-d">Above the cap you receive its dollar value in Bitcoin, not the full ${btcShort(e.amount)}.</p>`)}
     ${sheetRow("Paid to you", `<span class="term">${premiumText(premium)} today</span><p class="ts-d">From the desk, in the transaction that opens the contract. Yours whatever the price does next.</p>`, "dup")}
@@ -512,12 +557,12 @@ function protectView(): string {
     <h1 class="h1">Protect the dollar value of your Bitcoin${helpButton("protect")}</h1>
     <p class="lede">Pay once today. If Bitcoin settles below your strike on the date, the contract pays you in Bitcoin, down to the Protection Limit. Terms in green are enforced by the contract.</p>
   </div>
-  ${spotHtml()}
+  ${expandedHeadMeta()}
 </div>
 <div class="split ts-split">
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
-    ${sheetRow("BTC hedged", `<div class="ts-inline">${seg("protAmount", AMOUNTS, p.amount, amountLabel, "BTC hedged")}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">It stays in your wallet. You send only the premium.</p>`, "first")}
+    ${sheetRow("BTC hedged", `<div class="ts-inline">${seg("protAmount", AMOUNTS, p.amount, amountLabel, "BTC hedged")}${customAmountTag(p.amount)}<span class="ts-d">${t ? `${usd(usdOf(t.notional, spot))} today` : ""}</span></div><p class="ts-d">It stays in your wallet. You send only the premium.</p>`, "first")}
     ${sheetRow("Date", `<div class="ts-inline">${seg("protDays", TENORS, p.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Protection starts", `<div class="ts-inline">${seg("protStrike", STRIKES, p.strike, (v) => (v === 0 ? "Today" : `−${v}%`), "Strike below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">The strike. Nothing is paid at or above it.</p>`)}
     ${sheetRow("Payout caps at", `<div class="ts-inline">${seg("protLimit", LIMITS, p.limit, limitLabel, "Protection Limit below the strike")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
@@ -582,13 +627,13 @@ function underwriteView(): string {
     <h1 class="h1">Get paid today on the Bitcoin you hold${helpButton("underwrite")}</h1>
     <p class="lede">Lock Bitcoin until a date and be paid now. In return, below the price you choose you lose Bitcoin as the price falls, up to all you lock. Terms in green are enforced by the contract.</p>
   </div>
-  ${spotHtml()}
+  ${expandedHeadMeta()}
 </div>
 <div class="split ts-split">
   <div class="split-main ts-col">
   <section class="card ts" aria-label="Term sheet">
     ${earnModeRow("carry")}
-    ${sheetRow("BTC locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "BTC locked")}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below your price. Held by the contract, never by the desk.</p>`)}
+    ${sheetRow("BTC locked", `<div class="ts-inline">${seg("uwAmount", AMOUNTS, w.amount, amountLabel, "BTC locked")}${customAmountTag(w.amount)}<span class="ts-d">${t ? `${usd(usdOf(t.collateral, spot))} today` : ""}</span></div><p class="ts-d">All of it is at risk below your price. Held by the contract, never by the desk.</p>`)}
     ${sheetRow("Date", `<div class="ts-inline">${seg("uwDays", TENORS, w.days, tenorLabel, "Term")}<span class="term">${t ? shortDate(t.expiry) : "—"}</span></div><p class="ts-d">${t ? `${daysTo(t.expiry)} days, to ${dayTime(t.expiry)}, a date Deribit lists Bitcoin options for` : ""}</p>`)}
     ${sheetRow("Starts losing", `<div class="ts-inline">${seg("uwStrike", UW_STRIKES, w.strike, (v) => `−${v}%`, "Where losses start, below today")}<span class="term">${t ? price(t.strike) : "—"}</span></div><p class="ts-d">At or above this price, all your Bitcoin comes back.</p>`)}
     ${sheetRow("Loses everything at", `<div class="ts-inline">${seg("uwLimit", LIMITS, w.limit, limitLabel, "Where everything is lost")}<span class="term">${t ? price(t.floor) : "—"}</span></div><p class="ts-d">${stopsNote}</p>`)}
@@ -1271,18 +1316,73 @@ function setAmount(flow: Flow, sats: bigint): void {
   else state.protect.amount = sats;
 }
 
-function stepHtml(flow: Flow, step: NonNullable<Route["step"]>): string {
-  return stepView(flow, step, picksOf(flow), flowCtx(), state.amountError || unquotable(liveFor(FLOW_PRODUCT[flow])));
+function amountRangeError(flow: Flow): string {
+  const live = liveFor(FLOW_PRODUCT[flow]);
+  if (!live) return "";
+  const c = live.terms.collateral;
+  if (c < ACTIVE_PROFILE.collateralMin) return `Too small to quote: needs at least ${btc(ACTIVE_PROFILE.collateralMin)} locked.`;
+  if (c > ACTIVE_PROFILE.collateralMax) return `Too large to quote: at most ${btc(ACTIVE_PROFILE.collateralMax)} can be locked.`;
+  return "";
 }
 
-/** Everything in the open step but the field being typed in, redrawn as the amount changes. */
-function patchStep(): void {
-  const r = route();
-  const flow = flowOf(r);
-  if (!flow || !r.step || r.step === "deal" || r.step === "terms") return;
+function simpleHtml(flow: Flow): string {
+  const product = FLOW_PRODUCT[flow];
+  const why = state.amountError || unquotable(liveFor(product));
+  return simpleView(flow, picksOf(flow), flowCtx(), {
+    chip: state.simpleChip,
+    why,
+    amountError: state.amountError || amountRangeError(flow),
+    pastedAddress: Boolean(state.address && !state.pubkey),
+    helpHtml: helpButton(product),
+  });
+}
+
+/** Anchors the inline term popover to its active chip on desktop; phones use a CSS bottom sheet. */
+function positionPopover(): void {
+  const pop = app.querySelector<HTMLElement>("#sm-pop");
+  if (!pop) return;
+  if (matchMedia("(max-width: 700px)").matches) {
+    pop.style.removeProperty("left");
+    pop.style.removeProperty("top");
+    pop.style.removeProperty("max-height");
+    return;
+  }
+  const stage = pop.closest<HTMLElement>(".sm-stage");
+  const chip = app.querySelector<HTMLElement>(`.sm-chip[data-v="${pop.dataset.chip ?? ""}"]`);
+  if (!stage || !chip) return;
+  const sr = stage.getBoundingClientRect();
+  const cr = chip.getBoundingClientRect();
+  const bar = document.querySelector<HTMLElement>(".bar")?.getBoundingClientRect().bottom ?? 69;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const pad = 16;
+  const gap = 10;
+  pop.style.left = "0px";
+  pop.style.top = "0px";
+  pop.style.removeProperty("max-height");
+  const pw = pop.offsetWidth;
+  const ph = pop.offsetHeight;
+  const minLeft = pad - sr.left;
+  const maxLeft = Math.max(minLeft, vw - pad - pw - sr.left);
+  const left = Math.max(minLeft, Math.min(cr.left - sr.left, maxLeft));
+  const below = vh - cr.bottom - gap - pad;
+  const above = cr.top - bar - gap - pad;
+  let top = cr.bottom - sr.top + gap;
+  let maxH = below;
+  if (ph > below && above > below) {
+    maxH = above;
+    top = Math.max(bar + pad, cr.top - gap - Math.min(ph, above)) - sr.top;
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  if (ph > maxH && maxH >= 160) pop.style.maxHeight = `${Math.floor(maxH)}px`;
+}
+
+/** Updates everything around the focused BTC input inside the Simple amount popover without disturbing the caret. */
+function patchSimpleAmount(flow: Flow): void {
   const fresh = document.createElement("div");
-  fresh.innerHTML = stepHtml(flow, r.step);
-  for (const selector of [".st-go", ".st-chips", ".st-side", ".st-open > .st-said", "[data-amt-usd]"]) {
+  fresh.innerHTML = simpleHtml(flow);
+  for (const selector of [".sm-sentence", ".sm-quote", ".sm-presets", "[data-amt-usd]", "[data-amt-err]"]) {
     const from = fresh.querySelector(selector);
     const to = app.querySelector(selector);
     if (from && to) to.innerHTML = from.innerHTML;
@@ -1291,7 +1391,7 @@ function patchStep(): void {
     const usdHint = app.querySelector("[data-amt-usd]");
     if (usdHint) usdHint.textContent = "";
   }
-  drawCharts();
+  positionPopover();
 }
 
 /** The deal page for a product: the last step of its flow, or Upside's own. */
@@ -1300,26 +1400,12 @@ function dealHref(product: Product): string {
   return flowHref(product === "earn" ? "cap" : product === "underwrite" ? "carry" : "protect", "deal");
 }
 
-/**
- * The deal keeps the terms it opened with, so a price that moves while the
- * person reads does not move the deal under them. Leaving the page drops it.
- */
-function dealPage(product: Product, backHref: string): string {
-  let r = state.review;
-  if (!r || r.product !== product) {
-    const live = liveFor(product);
-    const why = unquotable(live);
-    if (!live || why) {
-      state.review = null;
-      return `<div class="st st-deal"><p class="st-take">${why}</p><p><a class="textbtn" href="${backHref}">Change your choices</a></p></div>`;
-    }
-    r = state.review = { product, terms: live.terms, indicative: live.premium, spotCents: live.spot, agreed: false, quoting: false, quote: null, note: "" };
-  }
+function dealModel(r: Review, backHref?: string): Deal {
   const t = now();
   const q = r.quote;
   const firm = q !== null && q.validUntil > t && q.deadline > t;
-  return dealView({
-    product,
+  return {
+    product: r.product,
     terms: r.terms,
     indicative: r.indicative,
     spotCents: r.spotCents,
@@ -1341,7 +1427,26 @@ function dealPage(product: Product, backHref: string): string {
       : null,
     lapsed: q !== null && !firm,
     part: state.dealPart,
-  });
+    backHref,
+  };
+}
+
+/**
+ * The deal keeps the terms it opened with, so a price that moves while the
+ * person reads does not move the deal under them. Leaving the page drops it.
+ */
+function dealPage(product: Product, backHref: string): string {
+  let r = state.review;
+  if (!r || r.product !== product) {
+    const live = liveFor(product);
+    const why = unquotable(live);
+    if (!live || why) {
+      state.review = null;
+      return `<div class="st st-deal"><p class="st-take">${why}</p><p><a class="textbtn" href="${backHref}">Change your choices</a></p></div>`;
+    }
+    r = state.review = { product, terms: live.terms, indicative: live.premium, spotCents: live.spot, agreed: false, quoting: false, quote: null, note: "" };
+  }
+  return dealView(dealModel(r, backHref));
 }
 
 // ---------------------------------------------------------------------------
@@ -1485,17 +1590,67 @@ function poolReviewHtml(r: PoolReview): string {
 </aside>`;
 }
 
-function renderOverlay(): void {
-  overlay.innerHTML = state.connect ? connectHtml() : state.poolReview ? poolReviewHtml(state.poolReview) : "";
+type OverlayKind = "" | "connect" | "review" | "pool";
+let lastOverlayKind: OverlayKind = "";
+
+function renderOverlay(resetScroll = false): void {
+  const kind: OverlayKind = state.connect ? "connect" : state.reviewDrawer && state.review ? "review" : state.poolReview ? "pool" : "";
+  const same = kind !== "" && kind === lastOverlayKind;
+  const prevScroll = same && !resetScroll ? (overlay.querySelector<HTMLElement>(".drawer .scroll")?.scrollTop ?? 0) : 0;
+  const termsOpen = same && kind === "review" && Boolean(overlay.querySelector<HTMLDetailsElement>(".sm-drawer details.more")?.open);
+  lastOverlayKind = kind;
+
+  if (kind === "connect") overlay.innerHTML = connectHtml();
+  else if (kind === "review" && state.review) overlay.innerHTML = simpleDrawerHtml(dealModel(state.review), { noAnim: same });
+  else if (kind === "pool" && state.poolReview) overlay.innerHTML = poolReviewHtml(state.poolReview);
+  else overlay.innerHTML = "";
+
+  if (same && kind !== "review") {
+    overlay.querySelector(".scrim")?.classList.add("no-anim");
+    overlay.querySelector(".drawer")?.classList.add("no-anim");
+  }
+  if (termsOpen) {
+    const det = overlay.querySelector<HTMLDetailsElement>(".sm-drawer details.more");
+    if (det) det.open = true;
+  }
+  if (kind === "review") drawOverlayCharts();
+  if (prevScroll > 0) {
+    const scroller = overlay.querySelector<HTMLElement>(".drawer .scroll");
+    if (scroller) scroller.scrollTop = prevScroll;
+  }
   const id = route().id;
-  document.body.classList.toggle("locked", state.poolReview !== null || state.connect || Boolean(route().name === "positions" && id && find(id)));
+  document.body.classList.toggle("locked", kind !== "" || Boolean(route().name === "positions" && id && find(id)));
+}
+
+function refreshReviewUi(resetScroll = false): void {
+  if (state.reviewDrawer && state.review) renderOverlay(resetScroll);
+  else render();
 }
 
 /** From a term sheet to its deal. */
 function openReview(product: Product): void {
   const live = liveFor(product);
   if (!live || unquotable(live)) return;
+  state.reviewDrawer = false;
   location.hash = dealHref(product);
+}
+
+/** From Simple mode into its slide-over checkout drawer, keeping the composed sentence behind it. */
+function openSimpleReview(flow: Flow): void {
+  const product = FLOW_PRODUCT[flow];
+  const live = liveFor(product);
+  if (!live || state.amountError || unquotable(live)) return;
+  quoteGen++;
+  const hadChip = state.simpleChip !== null;
+  state.simpleChip = null;
+  state.amountError = "";
+  state.review = { product, terms: live.terms, indicative: live.premium, spotCents: live.spot, agreed: false, quoting: false, quote: null, note: "" };
+  state.reviewDrawer = true;
+  state.poolReview = null;
+  state.connect = false;
+  if (hadChip) render();
+  else renderOverlay(true);
+  overlay.querySelector<HTMLElement>(".back")?.focus();
 }
 
 function openPoolReview(mode: HashpriceMode): void {
@@ -1515,6 +1670,7 @@ function openPoolReview(mode: HashpriceMode): void {
   };
   state.poolReview = r;
   state.review = null;
+  state.reviewDrawer = false;
   state.connect = false;
   renderOverlay();
   overlay.querySelector<HTMLElement>(".back")?.focus();
@@ -1536,15 +1692,22 @@ function openPoolReview(mode: HashpriceMode): void {
   }
 }
 
-/** Close the connect drawer, or the pool review under it. The deal is a page, so it stays. */
+/** Close the connect drawer first, then the Simple checkout drawer or pool review under it. */
 function closeOverlay(): void {
+  let refocusSimple = false;
   if (state.connect) {
     state.connect = false;
     state.connectError = "";
+  } else if (state.reviewDrawer) {
+    quoteGen++;
+    state.reviewDrawer = false;
+    state.review = null;
+    refocusSimple = true;
   } else {
     state.poolReview = null;
   }
   renderOverlay();
+  if (refocusSimple) app.querySelector<HTMLElement>('[data-act="simpleReview"]')?.focus();
 }
 
 async function askPoolQuote(): Promise<void> {
@@ -1609,7 +1772,7 @@ async function askQuote(): Promise<void> {
   r.quoting = true;
   r.quote = null;
   r.note = "";
-  render();
+  refreshReviewUi();
   try {
     const got = await requestQuotes({ terms: r.terms, userAddress: state.address, userPubkey: state.pubkey || undefined });
     if (gen !== quoteGen) return;
@@ -1620,8 +1783,8 @@ async function askQuote(): Promise<void> {
     r.note = explainError("quote", err);
   }
   r.quoting = false;
-  render();
-  window.scrollTo(0, 0);
+  refreshReviewUi(Boolean(r.quote));
+  if (!state.reviewDrawer) window.scrollTo(0, 0);
 }
 
 /** Synchronous from the click to window.open, so the wallet popup is not blocked. */
@@ -1638,6 +1801,7 @@ function place(): void {
   const placed = p;
   quoteGen++;
   state.review = null;
+  state.reviewDrawer = false;
   renderOverlay();
   location.hash = `#/positions/${placed.rfqId}`;
   startWatch(true);
@@ -2103,7 +2267,21 @@ async function refreshFeeds(): Promise<void> {
   if (note !== state.feedNote) changed = true;
   state.feedNote = note;
   const r = route();
-  if (changed && r.name !== "how" && (r.name !== "positions" || r.id)) render();
+  if (changed && r.name !== "how" && (r.name !== "positions" || r.id)) {
+    const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.dataset.input === "amount";
+    const f = activeFlow(r);
+    if (typing && f) {
+      patchSimpleAmount(f);
+      const spot = app.querySelector<HTMLElement>(".head-meta .spot");
+      if (spot) spot.outerHTML = spotHtml();
+    } else if (!state.reviewDrawer) {
+      render();
+    } else {
+      // Keep the frozen checkout drawer undisturbed; update the spot line behind it.
+      const spot = app.querySelector<HTMLElement>(".head-meta .spot");
+      if (spot) spot.outerHTML = spotHtml();
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2114,6 +2292,9 @@ async function refreshFeeds(): Promise<void> {
  *  until it ends level with the sheet or the bottom of the screen. */
 function chartHeight(host: HTMLElement, W: number): number {
   const vh = window.innerHeight;
+  if (host.dataset.chart === "review") {
+    return Math.round(Math.max(150, Math.min(W * 0.44, vh * 0.28, 215)));
+  }
   if (host.dataset.chart === "sheet") {
     // in a position's drawer the chart takes the height its card leaves it
     if (host.closest(".psheet-chart") && host.clientHeight > 0) return Math.round(Math.max(120, Math.min(host.clientHeight, 560)));
@@ -2280,7 +2461,9 @@ function pageTermSheet(): void {
 
   const bar = document.querySelector<HTMLElement>(".bar")?.getBoundingClientRect().height ?? 0;
   const act = main.querySelector<HTMLElement>(".home-act")?.getBoundingClientRect().height ?? 0;
-  const screen = Math.floor(height - bar - act);
+  const nav = document.querySelector<HTMLElement>(".nav");
+  const tabbar = nav && getComputedStyle(nav).position === "fixed" ? nav.getBoundingClientRect().height : 0;
+  const screen = Math.floor(height - bar - act - tabbar);
   main.style.setProperty("--ts-bar", `${Math.round(bar)}px`);
   // a short phone closes up the card that shows what you receive, and the trade-off's helper lines
   main.classList.toggle("ts-short", screen < 430);
@@ -2320,10 +2503,37 @@ function pageTermSheet(): void {
   side.style.marginBottom = `${Math.max(gap, screen - gap - side.getBoundingClientRect().height)}px`;
 }
 
+const SIMPLE_FIT = ["sm-fit-1", "sm-fit-2"];
+
+function fitSimple(): void {
+  const main = document.getElementById("main");
+  if (!main) return;
+  main.classList.remove(...SIMPLE_FIT);
+  const phone = matchMedia("(max-width: 700px)").matches;
+  const sm = main.querySelector<HTMLElement>(".sm");
+  if (!sm) return;
+  if (!phone && !matchMedia("(min-width: 1024px)").matches) {
+    positionPopover();
+    return;
+  }
+  const fits = phone
+    ? () => document.documentElement.scrollHeight <= window.innerHeight
+    : () => sm.getBoundingClientRect().bottom + window.scrollY + 16 <= window.innerHeight;
+  if (phone) main.classList.add("measuring");
+  for (const level of SIMPLE_FIT) {
+    if (fits()) break;
+    main.classList.add(level);
+  }
+  main.classList.remove("measuring");
+  positionPopover();
+}
+
 function drawCharts(): void {
   if (document.querySelector(".ts-col")) fitTermSheet();
+  else if (document.querySelector(".sm")) fitSimple();
   else if (document.querySelector(".st, .st-start")) fitStaged();
   else drawChartsOnce();
+  drawOverlayCharts();
 }
 
 /**
@@ -2395,8 +2605,20 @@ function attachScrub(host: HTMLElement, terms: OptionTerms, premium: bigint, spo
   };
 }
 
+function drawOverlayCharts(): void {
+  for (const host of overlay.querySelectorAll<HTMLElement>('.chart[data-chart="review"]')) {
+    host.innerHTML = "";
+    const r = state.review;
+    if (!r) continue;
+    const W = Math.max(240, Math.floor(host.clientWidth));
+    const H = chartHeight(host, W);
+    host.innerHTML = valueChart(r.terms, r.indicative ?? 0n, { width: W, height: H, spotCents: r.spotCents });
+    attachScrub(host, r.terms, r.indicative ?? 0n, r.spotCents);
+  }
+}
+
 function drawChartsOnce(): void {
-  for (const host of document.querySelectorAll<HTMLElement>(".chart[data-chart]")) {
+  for (const host of app.querySelectorAll<HTMLElement>(".chart[data-chart]")) {
     host.innerHTML = "";
     const W = Math.max(260, Math.floor(host.clientWidth));
     const H = chartHeight(host, W);
@@ -2446,22 +2668,22 @@ function drawChartsOnce(): void {
 function render(): void {
   const r = route();
   let content = "";
-  // A step on a phone is its own screen: the app's bar and tabs give way to the step's.
+  // A deal page or Hashprice step on a phone is its own screen: the app's bar and tabs give way.
   let focus = false;
-  const flow = flowOf(r);
+  if (r.name === "earn" && r.mode) state.earnMode = r.mode;
+  const flow = activeFlow(r);
   if (flow) {
-    const step = r.step ?? "amount";
-    if (step === "terms") {
-      content = `<a class="back st-backlink" href="${flowHref(flow, "deal")}">${BACK}Back to your deal</a>${flow === "cap" ? earnView() : flow === "carry" ? underwriteView() : protectView()}`;
-    } else if (step === "deal") {
-      content = dealPage(FLOW_PRODUCT[flow], flowHref(flow, "amount"));
+    if (r.step === "deal") {
+      const back = state.viewMode === "expanded" ? flowHref(flow, "terms") : simpleHref(flow);
+      content = dealPage(FLOW_PRODUCT[flow], back);
       focus = true;
+    } else if (r.step === "terms" || state.viewMode === "expanded") {
+      state.simpleChip = null;
+      content = flow === "cap" ? earnView() : flow === "carry" ? underwriteView() : protectView();
     } else {
-      content = stepHtml(flow, step);
-      focus = !(flow === "protect" && step === "amount");
+      content = simpleHtml(flow);
     }
-  } else if (r.name === "earn") content = startView(flowCtx(), picksOf("cap"), picksOf("carry"));
-  else if (r.name === "hashprice") {
+  } else if (r.name === "hashprice") {
     const mode = r.hpMode;
     if (!mode) content = hpStartView(hpCtx());
     else if (r.step === "terms") {
@@ -2489,8 +2711,9 @@ function render(): void {
   }
   document.body.classList.toggle("st-focus", focus);
   app.innerHTML = shell(r, content);
-  // a term sheet is part of a flow, so on a phone it hides the tab bar as the steps do
-  document.body.classList.toggle("ts-focus", Boolean(app.querySelector(".ts-col")));
+  // Keep bottom navigation reachable on phones in Expanded mode; only hide it inside Hashprice's staged flow.
+  document.body.classList.toggle("ts-focus", r.name === "hashprice" && Boolean(app.querySelector(".ts-col")));
+  document.body.classList.toggle("sm-pop-open", state.simpleChip !== null);
   if (entering) {
     entering = false;
     document.getElementById("main")?.classList.add("enter");
@@ -2529,17 +2752,104 @@ function closeHelp(except?: Element | null): void {
   });
 }
 
+function dismissChipDom(): void {
+  state.simpleChip = null;
+  state.amountError = "";
+  document.body.classList.remove("sm-pop-open");
+  app.querySelector("#sm-pop")?.remove();
+  app.querySelector(".sm-pop-scrim")?.remove();
+  app.querySelectorAll('.sm-chip[aria-expanded="true"]').forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
+
 document.addEventListener("click", (event) => {
-  const inside = (event.target as Element | null)?.closest(".help-wrap") ?? null;
+  const target = event.target as Element | null;
+  const inside = target?.closest(".help-wrap") ?? null;
   closeHelp(inside);
-  const el = (event.target as Element | null)?.closest<HTMLElement>("[data-act]");
+  const el = target?.closest<HTMLElement>("[data-act]");
+  if (state.simpleChip !== null && !target?.closest("#sm-pop") && !target?.closest(".sm-chip")) {
+    const act = el?.dataset.act;
+    if (act !== "closeChip") {
+      const prevErr = Boolean(state.amountError);
+      dismissChipDom();
+      if (!el && !target?.closest("a") && prevErr) render();
+    }
+  }
   if (!el) return;
   const v = el.dataset.v ?? "";
   const id = el.dataset.id ?? "";
+  const popPick = el.dataset.popPick === "1";
+  const prevChip = state.simpleChip;
   switch (el.dataset.act) {
     case "theme":
       toggleTheme();
       return;
+    case "viewMode": {
+      const next: ViewMode = v === "expanded" ? "expanded" : "simple";
+      state.viewMode = next;
+      saveViewMode(next);
+      state.simpleChip = null;
+      state.amountError = "";
+      const flow = activeFlow(route());
+      if (flow) {
+        const href = next === "expanded" ? flowHref(flow, "terms") : simpleHref(flow);
+        if (location.hash !== href) history.replaceState(null, "", href);
+      }
+      render();
+      return;
+    }
+    case "earnMode": {
+      const next: EarnMode = v === "carry" ? "carry" : "cap";
+      state.earnMode = next;
+      state.simpleChip = null;
+      state.amountError = "";
+      const href = simpleHref(next);
+      if (location.hash !== href) history.replaceState(null, "", href);
+      render();
+      return;
+    }
+    case "chip": {
+      const next: SimpleChip = v === "amount" || v === "date" || v === "near" || v === "far" ? v : "amount";
+      state.simpleChip = state.simpleChip === next ? null : next;
+      state.amountError = "";
+      render();
+      if (state.simpleChip === "amount") {
+        const input = app.querySelector<HTMLInputElement>('[data-input="amount"]');
+        input?.focus();
+        input?.select();
+      } else if (state.simpleChip) {
+        app.querySelector<HTMLElement>('#sm-pop .sm-pop-row[aria-checked="true"], #sm-pop .sm-pop-x')?.focus();
+      } else {
+        app.querySelector<HTMLElement>(`.sm-chip[data-v="${next}"]`)?.focus();
+      }
+      return;
+    }
+    case "closeChip": {
+      const was = state.simpleChip;
+      state.simpleChip = null;
+      state.amountError = "";
+      render();
+      if (was) app.querySelector<HTMLElement>(`.sm-chip[data-v="${was}"]`)?.focus();
+      return;
+    }
+    case "simpleReview": {
+      const flow: Flow = v === "carry" ? "carry" : v === "protect" ? "protect" : "cap";
+      openSimpleReview(flow);
+      return;
+    }
+    case "openTerms": {
+      const prod = state.review?.product;
+      const flow: Flow = prod === "underwrite" ? "carry" : prod === "protect" ? "protect" : "cap";
+      quoteGen++;
+      state.reviewDrawer = false;
+      state.review = null;
+      state.simpleChip = null;
+      state.amountError = "";
+      state.viewMode = "expanded";
+      saveViewMode("expanded");
+      renderOverlay();
+      location.hash = flowHref(flow, "terms");
+      return;
+    }
     case "connect":
       state.connect = true;
       renderOverlay();
@@ -2682,8 +2992,8 @@ document.addEventListener("click", (event) => {
           quoteGen++;
           state.review.quoting = false;
         }
-        render();
-        app.querySelector<HTMLInputElement>('[data-act="agree"]')?.focus();
+        refreshReviewUi();
+        (state.reviewDrawer ? overlay : app).querySelector<HTMLInputElement>('[data-act="agree"]')?.focus();
       }
       return;
     case "dealPart":
@@ -2696,7 +3006,7 @@ document.addEventListener("click", (event) => {
         quoteGen++;
         state.review.quote = null;
         state.review.note = "";
-        render();
+        refreshReviewUi(true);
       }
       return;
     case "ask":
@@ -2734,7 +3044,9 @@ document.addEventListener("click", (event) => {
       return;
   }
   state.amountError = "";
+  if (popPick) state.simpleChip = null;
   render();
+  if (popPick && prevChip) app.querySelector<HTMLElement>(`.sm-chip[data-v="${prevChip}"]`)?.focus();
 });
 
 document.addEventListener("input", (event) => {
@@ -2745,17 +3057,34 @@ document.addEventListener("input", (event) => {
     const sats = parseBtc(el.value);
     state.amountError = sats === null || sats <= 0n ? "Enter an amount in Bitcoin, such as 0.05." : "";
     if (sats !== null && sats > 0n) setAmount(flow, sats);
-    patchStep();
+    patchSimpleAmount(flow);
   }
 });
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && state.simpleChip === "amount") {
+    const active = document.activeElement as HTMLInputElement | null;
+    if (active?.dataset.input === "amount" && !state.amountError) {
+      event.preventDefault();
+      state.simpleChip = null;
+      render();
+      app.querySelector<HTMLElement>('.sm-chip[data-v="amount"]')?.focus();
+      return;
+    }
+  }
   if (event.key !== "Escape") return;
   if (document.querySelector(".help-pop:not([hidden])")) {
     closeHelp();
     return;
   }
-  if (state.poolReview || state.connect) closeOverlay();
+  if (state.connect || state.reviewDrawer || state.poolReview) closeOverlay();
+  else if (state.simpleChip !== null) {
+    const was = state.simpleChip;
+    state.simpleChip = null;
+    state.amountError = "";
+    render();
+    app.querySelector<HTMLElement>(`.sm-chip[data-v="${was}"]`)?.focus();
+  }
   else if (route().name === "positions" && route().id && find(route().id ?? "")) location.hash = "#/positions";
 });
 
@@ -2764,12 +3093,14 @@ let entering = true;
 
 window.addEventListener("hashchange", () => {
   entering = true;
-  if (state.review || state.poolReview || state.connect) {
+  if (state.review || state.reviewDrawer || state.poolReview || state.connect) {
     quoteGen++;
     state.review = null;
+    state.reviewDrawer = false;
     state.poolReview = null;
     state.connect = false;
   }
+  state.simpleChip = null;
   state.dealPart = 1;
   state.amountError = "";
   render();
@@ -2797,7 +3128,7 @@ function tick(): void {
     if (until <= t) lapsed = true;
   });
   if (lapsed) {
-    if (state.poolReview) renderOverlay();
+    if (state.poolReview || state.reviewDrawer) renderOverlay();
     else render();
   }
   if (state.address && state.poolReview?.order && (state.poolReview.order.status === "waiting" || state.poolReview.order.status === "minting") && t - lastPoolPoll >= 3) {
@@ -2818,6 +3149,7 @@ function boot(): void {
   } catch {
     // Default theme.
   }
+  state.viewMode = readViewMode();
   if (consumeHandoff()) return;
   if (!state.address) {
     const address = readAddress();
