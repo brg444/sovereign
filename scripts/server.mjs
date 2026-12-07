@@ -59,10 +59,61 @@ const POOL_QUOTE_WINDOW_MS = 60_000;
 const POOL_QUOTE_MAX_PER_IP = 20;
 const POOL_QUOTE_MAX_IPS = 5_000;
 const poolQuoteHits = new Map();
+const apiRfqHits = new Map();
+const apiActionHits = new Map();
+
+const API_CORS_HEADERS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "content-type",
+};
+
+function allowSlidingIp(map, ip, maxPerWindow, windowMs = 60_000, nowMs = Date.now()) {
+  const cutoff = nowMs - windowMs;
+  const prev = map.get(ip);
+  const active = prev ? prev.filter((t) => t > cutoff) : [];
+  if (prev) map.delete(ip);
+  if (active.length >= maxPerWindow) {
+    map.set(ip, active);
+    return false;
+  }
+  active.push(nowMs);
+  if (map.size >= POOL_QUOTE_MAX_IPS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(ip, active);
+  return true;
+}
+
+const TRUST_PROXY_HOPS = Math.max(0, Number.isFinite(Number(process.env.TRUST_PROXY_HOPS)) ? Math.floor(Number(process.env.TRUST_PROXY_HOPS)) : 1);
+
+function isPrivateProxyPeer(addr) {
+  if (!addr) return false;
+  const ip = addr.startsWith("::ffff:") ? addr.slice(7) : addr;
+  if (ip === "::1" || ip === "127.0.0.1" || ip.startsWith("127.")) return true;
+  if (ip.startsWith("10.") || ip.startsWith("192.168.")) return true;
+  const m172 = /^172\.(\d+)\./.exec(ip);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  const m100 = /^100\.(\d+)\./.exec(ip);
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true; // RFC 6598 CGNAT / Railway mesh
+  const lower = ip.toLowerCase();
+  if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:")) return true;
+  return false;
+}
 
 function clientIp(req) {
-  const fwd = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]?.trim();
-  return fwd || req.socket?.remoteAddress || "unknown";
+  const remote = req.socket?.remoteAddress || "";
+  if (TRUST_PROXY_HOPS > 0 && isPrivateProxyPeer(remote)) {
+    const parts = String(req.headers["x-forwarded-for"] ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (parts.length >= TRUST_PROXY_HOPS) {
+      return parts[parts.length - TRUST_PROXY_HOPS];
+    }
+  }
+  return remote || "unknown";
 }
 
 function allowPoolQuote(ip, nowMs = Date.now()) {
@@ -288,6 +339,13 @@ function buildPage(key, oraclePubkey) {
     encoding: "utf8",
   });
   if (built.status !== 0) die(`app build failed:\n${built.stderr || built.stdout}`);
+
+  const builtBuilder = spawnSync(process.execPath, [path.join(root, "scripts/builder-build.mjs")], {
+    cwd: root,
+    env: { ...env, OUT_DIR: path.join(home, "site", "builder") },
+    encoding: "utf8",
+  });
+  if (builtBuilder.status !== 0) die(`builder build failed:\n${builtBuilder.stderr || builtBuilder.stdout}`);
 }
 
 function sendJson(res, status, body) {
@@ -432,6 +490,146 @@ function startPageServer(siteDir) {
           res.end(text);
         })
         .catch(() => sendJson(res, 502, { error: "oracle" }));
+      return;
+    }
+
+    if (url.pathname === "/builder" && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(302, {
+        ...SECURITY_HEADERS,
+        location: `/builder/${url.search}`,
+        "cache-control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
+    if (url.pathname.startsWith("/api/v1/")) {
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          ...SECURITY_HEADERS,
+          ...API_CORS_HEADERS,
+          "cache-control": "no-store",
+        });
+        res.end();
+        return;
+      }
+      if (req.method !== "GET" && req.method !== "POST") {
+        res.writeHead(405, {
+          ...SECURITY_HEADERS,
+          ...API_CORS_HEADERS,
+          allow: "GET, POST, OPTIONS",
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify({ error: "method not allowed" }));
+        return;
+      }
+      const ip = clientIp(req);
+      const isRfqPost = req.method === "POST" && (url.pathname === "/api/v1/rfq" || url.pathname === "/api/v1/rfq/batch");
+      const isActionPost = req.method === "POST" && !isRfqPost;
+      if (isRfqPost && !allowSlidingIp(apiRfqHits, ip, 30)) {
+        res.writeHead(429, {
+          ...SECURITY_HEADERS,
+          ...API_CORS_HEADERS,
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify({ error: "Too many quote requests. Try again shortly." }));
+        return;
+      }
+      if (isActionPost && !allowSlidingIp(apiActionHits, ip, 10)) {
+        res.writeHead(429, {
+          ...SECURITY_HEADERS,
+          ...API_CORS_HEADERS,
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify({ error: "Too many action requests. Try again shortly." }));
+        return;
+      }
+      const targetPath = url.pathname.slice("/api".length);
+      const upstreamUrl = `${deskUrl}${targetPath}${url.search}`;
+      const forwardHeaders = {
+        "x-sovereign-client": `ip:${ip}`,
+      };
+      if (req.method === "GET") {
+        fetch(upstreamUrl, { headers: forwardHeaders, signal: AbortSignal.timeout(10_000) })
+          .then(async (upstream) => {
+            const text = await upstream.text();
+            if (res.headersSent) return;
+            res.writeHead(upstream.status, {
+              ...SECURITY_HEADERS,
+              ...API_CORS_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": upstream.headers.get("cache-control") || "no-store",
+            });
+            res.end(text);
+          })
+          .catch(() => {
+            if (res.headersSent) return;
+            res.writeHead(502, {
+              ...SECURITY_HEADERS,
+              ...API_CORS_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(JSON.stringify({ error: "desk" }));
+          });
+        return;
+      }
+      const maxBytes = isRfqPost ? 16_384 : 4_096;
+      const chunks = [];
+      let size = 0;
+      let tooBig = false;
+      req.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > maxBytes) {
+          if (!tooBig) {
+            tooBig = true;
+            res.writeHead(413, {
+              ...SECURITY_HEADERS,
+              ...API_CORS_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(JSON.stringify({ error: "body too large" }));
+            req.destroy();
+          }
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (tooBig || res.headersSent) return;
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        fetch(upstreamUrl, {
+          method: "POST",
+          headers: { ...forwardHeaders, "content-type": "application/json" },
+          body: rawBody,
+          signal: AbortSignal.timeout(25_000),
+        })
+          .then(async (upstream) => {
+            const text = await upstream.text();
+            if (res.headersSent) return;
+            res.writeHead(upstream.status, {
+              ...SECURITY_HEADERS,
+              ...API_CORS_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(text);
+          })
+          .catch(() => {
+            if (res.headersSent) return;
+            res.writeHead(502, {
+              ...SECURITY_HEADERS,
+              ...API_CORS_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(JSON.stringify({ error: "desk" }));
+          });
+      });
       return;
     }
 
@@ -614,6 +812,11 @@ async function deskUp(key, oraclePubkey) {
     "DESK_STRIKE_CAP",
     "DESK_TOTAL_CAP",
     "DESK_SPREAD_BPS",
+    "DESK_CLOSE_SPREAD_BPS",
+    "DESK_MAX_BUILDER_FEE_BPS",
+    "DESK_HTTP_RFQ_RPM",
+    "DESK_RENEWAL_WINDOW_S",
+    "TRUST_PROXY_HOPS",
     "DESK_VOL",
     "DESK_ALLOWED_KINDS",
     "DESK_ALLOWED_SIDES",

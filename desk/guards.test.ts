@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  adverseOptionSpotAndFair,
   adverseSpotCents,
   BASIS_MAX_BPS,
   COIN_EXPIRY_MARGIN_S,
@@ -103,4 +104,29 @@ test("adverseSpotCents and optionFillAllowed protect desk on both side 0 (Covere
   assert.equal(optionFillAllowed({
     kind: 2, side: 1, spotCents: 9_500_000, strikeCents: 9_500_000, limitCents: 7_500_000, expiry, now: now + 20, vol, collateral: col, premium: psQuote.premiumSats,
   }), false);
+});
+
+test("H-NEW-1: adverseOptionSpotAndFair handles non-monotonic USD-flat kind 5 ITM and peak interior max", () => {
+  const K = 10_000_000;
+  const L = 12_000_000;
+  // Deep ITM ($150k..$150.75k): BTC value Q*L/S_T decreases with spot -> endpoints flip vs monotonic call.
+  const itmS0 = adverseOptionSpotAndFair({
+    kind: 5, side: 0, oracleCents: 15_000_000n, exchangeCents: 15_075_000n,
+    strikeCents: K, limitCents: L, years: 1 / 365, vol: 0.6,
+  });
+  const itmS1 = adverseOptionSpotAndFair({
+    kind: 5, side: 1, oracleCents: 15_000_000n, exchangeCents: 15_075_000n,
+    strikeCents: K, limitCents: L, years: 1 / 365, vol: 0.6,
+  });
+  assert.equal(itmS0.spotCents, 15_075_000n);
+  assert.equal(itmS1.spotCents, 15_000_000n);
+  assert.ok(itmS0.fairFraction < itmS1.fairFraction);
+
+  // Near-peak 5-min window straddling limit ($119.7k..$120.3k): side-1 max lies strictly in the interior.
+  const peakS1 = adverseOptionSpotAndFair({
+    kind: 5, side: 1, oracleCents: 11_970_000n, exchangeCents: 12_030_000n,
+    strikeCents: K, limitCents: L, years: 300 / (365 * 86_400), vol: 0.6,
+  });
+  assert.ok(peakS1.spotCents > 11_970_000n && peakS1.spotCents < 12_030_000n);
+  assert.ok(peakS1.fairFraction > 0.9971);
 });

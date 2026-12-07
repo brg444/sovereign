@@ -13,58 +13,67 @@ import {
 } from "@arkade-os/sdk";
 
 import {
+  BATCH_OPTION_INTENT_V1_PROGRAM_ID,
+  DEFAULT_MAX_BUILDER_FEE_BPS,
   DEFAULT_RELAYS,
   DESK_SPREAD_BPS,
+  OPTION_INTENT_V1_PROGRAM_ID,
   OPTION_MAX_TENOR_S,
   OPTION_MIN_TENOR_S,
-  OPTION_VAULT_PROGRAM_ID,
   OPTION_VAULT_V1_PROGRAM_ID,
+  OPTION_VAULT_V2_PROGRAM_ID,
+  OPTION_VAULT_V3_PROGRAM_ID,
   PAIR,
-  QUOTE_TTL_S,
   type OptionKind,
   type OptionSide,
 } from "../protocol/constants.ts";
+import { bindBatchIntent } from "../protocol/batch.ts";
 import {
   assertServerExit,
   bindContracts,
   directPayoutKey,
-  p2trOutputKey,
-  parseXOnlyPubkey,
   payoutVtxo,
   type Terms,
 } from "../protocol/contracts.ts";
-import { deribitOptionQuote, fetchSurface, optionVol, surfaceStatus } from "../protocol/deribit.ts";
-import { Executor, reboardVaultDelegation, reboardVaultTemplate } from "../protocol/executor.ts";
+import { fetchSurface, optionVol, surfaceStatus } from "../protocol/deribit.ts";
+import { Executor, reboardVaultDelegation, reboardVaultTemplate, reboardVaultTemplateName } from "../protocol/executor.ts";
 import { fetchNetworkHashprice, type NetworkHashprice } from "../protocol/hashprice.ts";
 import { bytesToHex, hexToBytes, xOnly } from "../protocol/hex.ts";
+import { ALL_OPTION_KINDS, DEFAULT_DESK_KINDS } from "../protocol/kinds.ts";
 import {
   parsePosition,
-  premiumRefusal,
-  requestRefusal,
+  parseWire,
+  type BatchRfqRequest,
+  type CloseRequest,
+  type CloseSubmit,
   type OptionPosition,
   type QuoteLimits,
-  type RfqQuote,
   type RfqRequest,
   type RfqStatus,
 } from "../protocol/messages.ts";
 import { assertNetworkMatch, networkProfile } from "../protocol/network.ts";
 import { connectTransport, nostrPubkey, type Incoming } from "../protocol/nostr.ts";
-import { coveredCallTiers, quoteOptionPremium } from "../protocol/pricing.ts";
-import { intentProgram, optionVaultArtifactFor } from "../protocol/programs.ts";
+import { coveredCallTiers } from "../protocol/pricing.ts";
+import { batchIntentProgram, intentProgram, optionVaultArtifactFor } from "../protocol/programs.ts";
 import { openSqliteStorage, revision, writeJsonFile } from "../protocol/sqlite-storage.ts";
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { fetchOracleFixing, fetchOracleStatus, parseOracleKey, parseOracleLatest, serviceOrigin, type OracleLatest } from "../settle/oracle.ts";
 import { duePositions, settlementPositions, termsFor as watchTermsFor } from "../settle/positions.ts";
 import { Progress } from "../settle/progress.ts";
-import { settleOptionQuote } from "../settle/vault.ts";
-import { Book, hasOracle, outlay, pageQuotes, quoteCounts, type QuoteFilter, type QuoteRow } from "./book.ts";
+import { reboardOptionVault, refundOptionQuote, settleOptionQuote } from "../settle/vault.ts";
+import { createDeskApiHandler, type VaultCoinView } from "./api.ts";
+import { batchFillAllowed, processBatchRfqRequest, type BatchHandlerContext } from "./batch-handler.ts";
+import { Book, hasOracle, outlay, pageQuotes, quoteCounts, type BatchRow, type QuoteFilter, type QuoteRow } from "./book.ts";
+import { CloseCoordinator, fetchClosedVaultTxid, fetchLiveVaultPrev, type CloseDeskContext } from "./close.ts";
 import { countFill, countQuote, emptyHour, hourLine, msUntilNextHour } from "./digest.ts";
+import { fillBatchQuote } from "./fill-batch.ts";
 import { fillQuote, type OptionFillVerdict } from "./fill.ts";
 import { finalizeDeskSpends, pendingOutpoints } from "./finalize.ts";
-import { adverseSpotCents, coinOutlives, minCoinExpiry, optionFillAllowed, optionSpot } from "./guards.ts";
+import { adverseOptionSpotAndFair, coinOutlives, optionFillAllowed, optionSpot } from "./guards.ts";
 import { maintainDeskCoins } from "./maintain.ts";
 import { createArkadePoolAdapter, PoolManager } from "./pools.ts";
-import { AsyncMutex, openQuoteCapRefusal, reserveQuote, RfqLimiter } from "./rate-limit.ts";
+import { AsyncMutex, RfqLimiter } from "./rate-limit.ts";
+import { processRfqRequest, resolveVolForKind } from "./rfq-handler.ts";
 import { spotCents } from "./spot.ts";
 
 /**
@@ -149,8 +158,26 @@ const spreadBps = process.env.DESK_SPREAD_BPS?.trim() ? Number(process.env.DESK_
 if (!Number.isFinite(spreadBps) || spreadBps < 0 || spreadBps >= 5_000) {
   throw new Error("DESK_SPREAD_BPS must be in [0, 5000)");
 }
-const allowedKinds = parseIntList<OptionKind>(process.env.DESK_ALLOWED_KINDS, [0, 1, 2, 3, 4]);
+const closeSpreadBps = process.env.DESK_CLOSE_SPREAD_BPS?.trim() ? Number(process.env.DESK_CLOSE_SPREAD_BPS) : spreadBps;
+if (!Number.isFinite(closeSpreadBps) || closeSpreadBps < 0 || closeSpreadBps >= 5_000) {
+  throw new Error("DESK_CLOSE_SPREAD_BPS must be in [0, 5000)");
+}
+const renewalWindowS = process.env.DESK_RENEWAL_WINDOW_S?.trim() ? Number(process.env.DESK_RENEWAL_WINDOW_S) : 86_400;
+if (!Number.isInteger(renewalWindowS) || renewalWindowS < 60) {
+  throw new Error("DESK_RENEWAL_WINDOW_S must be an integer >= 60");
+}
+const allowedKinds = process.env.DESK_ALLOWED_KINDS?.trim()
+  ? parseIntList<OptionKind>(process.env.DESK_ALLOWED_KINDS, ALL_OPTION_KINDS)
+  : [...DEFAULT_DESK_KINDS];
 const allowedSides = parseIntList<OptionSide>(process.env.DESK_ALLOWED_SIDES, [0, 1]);
+const maxBuilderFeeBps = process.env.DESK_MAX_BUILDER_FEE_BPS?.trim()
+  ? Number(process.env.DESK_MAX_BUILDER_FEE_BPS)
+  : DEFAULT_MAX_BUILDER_FEE_BPS;
+if (!Number.isInteger(maxBuilderFeeBps) || maxBuilderFeeBps < 0 || maxBuilderFeeBps > 1_000) {
+  throw new Error("DESK_MAX_BUILDER_FEE_BPS must be an integer in [0, 1000]");
+}
+const deskVaultPrograms: readonly string[] = [OPTION_VAULT_V2_PROGRAM_ID, OPTION_VAULT_V3_PROGRAM_ID];
+const deskIntentPrograms: readonly string[] = [OPTION_INTENT_V1_PROGRAM_ID, BATCH_OPTION_INTENT_V1_PROGRAM_ID];
 const minTenorS = process.env.DESK_MIN_TENOR_S?.trim() ? Number(process.env.DESK_MIN_TENOR_S) : OPTION_MIN_TENOR_S;
 const poolsEnabled = process.env.DESK_POOLS_ENABLED?.trim() !== "0" && process.env.DESK_POOLS_ENABLED?.trim()?.toLowerCase() !== "false";
 const poolTenors = (process.env.DESK_POOL_TENORS?.trim() || "30,90")
@@ -297,6 +324,7 @@ const quoteLimits: QuoteLimits = {
   maxTenorS,
   allowedKinds,
   allowedSides,
+  maxBuilderFeeBps,
 };
 const deprecatedSigners = (arkInfo.deprecatedSigners ?? []).map((item) => ({
   pubkey: item.pubkey,
@@ -368,7 +396,7 @@ async function delegateFilledVault(row: QuoteRow) {
   if (!exec) return;
   const programId = row.programId ?? OPTION_VAULT_V1_PROGRAM_ID;
   const bound = bindContracts(termsFor(row));
-  const templateName = programId === OPTION_VAULT_V1_PROGRAM_ID ? "reboard_vault" : "reboard_vault_v2";
+  const templateName = reboardVaultTemplateName(programId);
   const id = await exec.ensureTemplate(templateName, optionVaultArtifactFor(programId), reboardVaultTemplate);
   if (id) await exec.delegate(reboardVaultDelegation(id, bound));
 }
@@ -378,13 +406,17 @@ let spot: { cents: bigint; sources: string[] } | null = null;
 let polling = false;
 
 function termsFor(row: QuoteRow): Terms {
+  const premium = BigInt(row.premium);
+  const fee = row.builderFee ? BigInt(row.builderFee) : 0n;
+  const intentPremium = fee > 0n ? (row.side === 0 ? premium - fee : premium + fee) : undefined;
   return {
     side: row.side,
     kind: row.kind,
     strike: BigInt(row.strike),
     limit: BigInt(row.limit),
     collateral: BigInt(row.collateral),
-    premium: BigInt(row.premium),
+    premium,
+    ...(intentPremium !== undefined ? { intentPremium } : {}),
     expiry: BigInt(row.expiry),
     deadline: BigInt(row.deadline),
     exit: BigInt(row.exit),
@@ -404,251 +436,72 @@ function termsFor(row: QuoteRow): Terms {
   };
 }
 
-function quoteMessage(row: QuoteRow): RfqQuote {
-  const bound = bindContracts(termsFor(row));
-  return {
-    v: 1,
-    type: "rfq_quote",
-    rfq_id: row.rfqId,
-    pair: PAIR,
-    from_amount: row.side === 0 ? row.collateral : row.premium,
-    to_amount: row.side === 0 ? row.premium : row.collateral,
-    solver_pubkey: deskPkHex,
-    valid_until: row.validUntil,
-    profile: {
-      side: row.side,
-      kind: row.kind,
-      strike: Number(row.strike),
-      limit: Number(row.limit),
-      expiry: row.expiry,
-      writer_pubkey: row.writerPubkey,
-      writer_pk_script: bytesToHex(bound.writerPkScript),
-      holder_pubkey: row.holderPubkey,
-      holder_pk_script: bytesToHex(bound.holderPkScript),
-      oracle_pubkey: row.oraclePubkey,
-      backup_pubkey: row.backupPubkey,
-      void_after: row.voidAfter,
-      fallback_delay: row.fallbackDelay,
-      final_exit_delay: row.finalExitDelay,
-      deadline: row.deadline,
-      exit: row.exit,
-      intent_address: row.intentAddress,
-      vault_address: row.vaultAddress,
-    },
-  };
-}
-
 async function refuse(to: string, rfqId: string, reason: string) {
   await transport.publish(to, { v: 1, type: "rfq_refusal", rfq_id: rfqId, reason });
 }
 
 const holdMutex = new AsyncMutex();
+const inFlightFills = new Set<string>();
+const nostrLimiter = new RfqLimiter();
+const httpRfqRpm = process.env.DESK_HTTP_RFQ_RPM?.trim() ? Number(process.env.DESK_HTTP_RFQ_RPM) : 120;
+const httpLimiter = new RfqLimiter({
+  maxPerClient: 15,
+  maxGlobal: Number.isInteger(httpRfqRpm) && httpRfqRpm > 0 ? httpRfqRpm : 120,
+});
 
-async function offer(row: QuoteRow, from: string, minExpiry: number) {
-  const reserved = await reserveQuote({
-    mutex: holdMutex,
-    book,
-    row,
-    from,
+function rfqHandlerCtx() {
+  return {
     now: () => Math.floor(Date.now() / 1000),
+    book,
+    holdMutex,
     caps,
-    draining: () => draining,
-    eligibleFloat: () => eligibleFloatBalance(minExpiry),
-    refreshFloat,
-  });
-  if (!reserved.ok) {
-    await refuse(from, row.rfqId, reserved.reason);
-    return;
-  }
-  await book.save();
-  try {
-    await track(row);
-  } catch (err) {
-    console.error("register", row.rfqId, err instanceof Error ? err.message : err);
-    book.mark(row.rfqId, "expired");
-    await book.save();
-    await refuse(from, row.rfqId, "register");
-    return;
-  }
-  await transport.publish(from, quoteMessage(row));
-  countQuote(hour);
-  if (process.env.DESK_LOG?.trim() === "debug") {
-    console.log("quote", row.rfqId, `side=${row.side}`, `kind=${row.kind}`, row.premium, row.collateral, row.intentAddress);
-  }
-}
-
-const rfqLimiter = new RfqLimiter();
-
-async function onRequest(message: RfqRequest, from: string) {
-  const now = Math.floor(Date.now() / 1000);
-  const existing = book.get(message.rfq_id);
-  if (existing && existing.status === "open" && existing.clientPubkey === from && existing.deadline > now) {
-    await transport.publish(from, quoteMessage(existing));
-    return;
-  }
-  if (draining) {
-    await refuse(from, message.rfq_id, "draining");
-    return;
-  }
-  if (!rfqLimiter.allow(from)) {
-    await refuse(from, message.rfq_id, "rate limit");
-    return;
-  }
-  if (book.hasUsed(message.rfq_id)) {
-    await refuse(from, message.rfq_id, "rfq_id used");
-    return;
-  }
-  const capRefusal = openQuoteCapRefusal(book.list(), from, now, { userPkScript: message.profile.user_pk_script });
-  if (capRefusal) {
-    await refuse(from, message.rfq_id, capRefusal);
-    return;
-  }
-  const badReq = requestRefusal(message, now, quoteLimits);
-  if (badReq) {
-    await refuse(from, message.rfq_id, badReq);
-    return;
-  }
-  if (oracleKeyMismatch || !oraclePubkey || oraclePubkey === backupPubkeyHex) {
-    await refuse(from, message.rfq_id, oracleKeyMismatch ? "oracle mismatch" : "oracle");
-    return;
-  }
-  await refreshOracleStatus();
-  if (oracleKeyMismatch || !oraclePubkey || oraclePubkey === backupPubkeyHex) {
-    await refuse(from, message.rfq_id, oracleKeyMismatch ? "oracle mismatch" : "oracle");
-    return;
-  }
-  let tick;
-  try {
-    tick = await spotCents();
-    spot = tick;
-  } catch {
-    await refuse(from, message.rfq_id, "spot unavailable");
-    return;
-  }
-  const priced = optionSpot({ oracle: oracleSpot, exchangeCents: tick.cents, now });
-  if (!priced.ok) {
-    await refuse(from, message.rfq_id, priced.reason);
-    return;
-  }
-
-  const { side, kind, strike, limit, expiry } = message.profile;
-  const collateral = BigInt(message.amount);
-  const quoteSpot = adverseSpotCents(kind, side, priced.cents, tick.cents);
-
-  let quoted: { fairSats: bigint; premiumSats: bigint; fairFraction: number } | null;
-  if (volOverride != null) {
-    quoted = quoteOptionPremium({
-      kind,
-      side,
-      collateral,
-      spotCents: Number(quoteSpot),
-      strikeCents: strike,
-      limitCents: limit,
-      years: Math.max(expiry - now, 1) / YEAR,
-      vol: volOverride,
-      spreadBps,
-    });
-  } else {
-    let points;
-    try {
-      points = await fetchSurface();
-    } catch {
-      await refuse(from, message.rfq_id, "deribit unavailable");
-      return;
-    }
-    quoted = deribitOptionQuote({
-      kind,
-      side,
-      collateral,
-      strikeCents: strike,
-      limitCents: limit,
-      expiry,
-      now,
-      spotCents: Number(quoteSpot),
-      points,
-      spreadBps,
-    });
-  }
-  if (!quoted) {
-    await refuse(from, message.rfq_id, "unquotable");
-    return;
-  }
-  const badPrem = premiumRefusal(quoted.premiumSats, collateral, qMax);
-  if (badPrem) {
-    await refuse(from, message.rfq_id, badPrem);
-    return;
-  }
-
-  const parsedUserPk = parseXOnlyPubkey(message.profile.user_pubkey);
-  const parsedUserOutput = p2trOutputKey(message.profile.user_pk_script);
-  const serverPkHex = bytesToHex(xOnly(client.serverKey));
-  if (
-    !parsedUserPk
-    || !parsedUserOutput
-    || !parseXOnlyPubkey(bytesToHex(parsedUserOutput))
-    || message.profile.user_pubkey === deskPkHex
-    || message.profile.user_pubkey === oraclePubkey
-    || message.profile.user_pubkey === serverPkHex
-    || message.profile.user_pk_script === deskScriptHex
-  ) {
-    await refuse(from, message.rfq_id, "user script");
-    return;
-  }
-
-  const writerPubkey = side === 0 ? message.profile.user_pubkey : deskPkHex;
-  const writerPkScript = side === 0 ? message.profile.user_pk_script : deskScriptHex;
-  const holderPubkey = side === 0 ? deskPkHex : message.profile.user_pubkey;
-  const holderPkScript = side === 0 ? deskScriptHex : message.profile.user_pk_script;
-  if (backupPubkeyHex === writerPubkey || backupPubkeyHex === holderPubkey) {
-    await refuse(from, message.rfq_id, "backup key");
-    return;
-  }
-  if (client.emulatorKey && message.profile.user_pubkey === bytesToHex(xOnly(client.emulatorKey))) {
-    await refuse(from, message.rfq_id, "user script");
-    return;
-  }
-
-  const minExpiry = minCoinExpiry(expiry, now);
-  const row: QuoteRow = {
-    rfqId: message.rfq_id,
-    side,
-    kind,
-    collateral: collateral.toString(),
-    premium: quoted.premiumSats.toString(),
-    strike: String(strike),
-    limit: String(limit),
-    expiry,
-    deadline: now + QUOTE_TTL_S,
-    validUntil: now + QUOTE_TTL_S,
-    exit: Number(netProfile.exit),
-    writerPubkey,
-    writerPkScript,
-    holderPubkey,
-    holderPkScript,
-    oraclePubkey,
-    backupPubkey: backupPubkeyHex,
+    quoteLimits,
+    qMax,
+    spreadBps,
+    maxBuilderFeeBps,
+    volOverride,
+    deskPkHex,
+    deskScriptHex,
+    serverKey: client.serverKey,
+    emulatorKey: client.emulatorKey!,
+    backupPubkeyHex,
+    exitDelay: Number(netProfile.exit),
     voidAfter: Number(netProfile.voidAfter),
     fallbackDelay: Number(netProfile.fallbackDelay),
     finalExitDelay: Number(netProfile.finalExitDelay),
-    programId: OPTION_VAULT_PROGRAM_ID,
-    intentAddress: "",
-    vaultAddress: "",
-    status: "open",
-    createdAt: now,
-    clientPubkey: from,
+    deskVaultPrograms,
+    deskIntentPrograms,
+    inFlightIds: inFlightFills,
+    isDraining: () => draining,
+    limiterFor: (t: "nostr" | "http") => (t === "http" ? httpLimiter : nostrLimiter),
+    getOracle: () => ({ pubkey: oraclePubkey, keyMismatch: oracleKeyMismatch, spot: oracleSpot }),
+    refreshOracleStatus: () => refreshOracleStatus(),
+    fetchSpot: async () => {
+      const tick = await spotCents();
+      spot = tick;
+      return tick;
+    },
+    fetchSurface: () => fetchSurface(),
+    eligibleFloat: (minExpiryS: number) => eligibleFloatBalance(minExpiryS),
+    refreshFloat,
+    termsFor,
+    track,
+    onQuoted: (row: QuoteRow) => {
+      countQuote(hour);
+      if (process.env.DESK_LOG?.trim() === "debug") {
+        console.log("quote", row.rfqId, `side=${row.side}`, `kind=${row.kind}`, row.premium, row.collateral, row.intentAddress);
+      }
+    },
   };
-  const bound = bindContracts(termsFor(row));
-  if (bytesToHex(bound.userPkScript) !== message.profile.user_pk_script) {
-    await refuse(from, message.rfq_id, "user script");
+}
+
+async function onRequest(message: RfqRequest, from: string) {
+  const outcome = await processRfqRequest(rfqHandlerCtx(), message, from, "nostr");
+  if (!outcome.ok) {
+    await refuse(from, message.rfq_id, outcome.reason);
     return;
   }
-  if (bytesToHex(bound.solverPkScript) !== deskScriptHex) {
-    await refuse(from, message.rfq_id, "desk script");
-    return;
-  }
-  row.intentAddress = bound.intentAddress;
-  row.vaultAddress = bound.vaultAddress;
-  await offer(row, from, minExpiry);
+  await transport.publish(from, outcome.quote);
 }
 
 async function onStatus(rfqId: string, from: string) {
@@ -660,15 +513,107 @@ async function onStatus(rfqId: string, from: string) {
       rfq_id: rfqId,
       status: row.status,
       ...(row.fillTxid ? { txid: row.fillTxid } : {}),
+      ...(row.closeTxid ? { close_txid: row.closeTxid } : {}),
     }
     : { v: 1, type: "rfq_status", rfq_id: rfqId, status: "expired" };
   await transport.publish(from, message);
+}
+
+const closeCoordinator = new CloseCoordinator();
+
+function closeDeskCtx(): CloseDeskContext {
+  return {
+    now: () => Math.floor(Date.now() / 1000),
+    book,
+    deskSecret: secret,
+    deskPkHex,
+    serverKey: client.serverKey,
+    emulatorKey: client.emulatorKey!,
+    checkpoint: client.checkpoint,
+    emulator: client.emulator!,
+    closeSpreadBps,
+    volOverride,
+    isDraining: () => draining,
+    getOracle: () => ({ pubkey: oraclePubkey, keyMismatch: oracleKeyMismatch, spot: oracleSpot }),
+    refreshOracleStatus: (force) => refreshOracleStatus(force),
+    fetchSpot: async (fresh) => {
+      const tick = await spotCents(Date.now(), fresh ? { fresh: true } : undefined);
+      spot = tick;
+      return tick;
+    },
+    fetchSurface: () => fetchSurface(),
+    termsFor,
+    loadLiveVault: async (row) => {
+      const bound = bindContracts(termsFor(row));
+      return fetchLiveVaultPrev({
+        indexer,
+        vaultPkScriptHex: bytesToHex(bound.vaultPkScript),
+        minValue: BigInt(row.collateral),
+        preferredTxid: row.fillTxid,
+      });
+    },
+    findCloseSpend: async (row) => {
+      const bound = bindContracts(termsFor(row));
+      return fetchClosedVaultTxid({
+        indexer,
+        vaultPkScriptHex: bytesToHex(bound.vaultPkScript),
+      });
+    },
+    onClosed: async (row, closeTxid) => {
+      ownVaults.note(row.rfqId, closeTxid);
+      await ownVaults.save().catch(() => undefined);
+      const pos = filledPosition(row);
+      if (pos) {
+        const closedPos: OptionPosition = { ...pos, closed_txid: closeTxid };
+        const published = await transport.publishPosition(closedPos).then(() => true, () => false);
+        if (published) announced.add(`${row.rfqId}:${closeTxid}`);
+      }
+      await writeJsonFile(positionsExportFile, { positions: ownVaults.positions() }).catch(() => undefined);
+      await refreshFloat();
+      console.log("closed", row.rfqId, closeTxid);
+    },
+  };
+}
+
+async function onCloseRequest(message: CloseRequest, from: string) {
+  const outcome = await closeCoordinator.requestQuote(closeDeskCtx(), message, from, "nostr");
+  await transport.publish(from, outcome.ok ? outcome.quote : outcome.refusal);
+}
+
+async function onCloseSubmit(message: CloseSubmit, from: string) {
+  const outcome = await closeCoordinator.executeClose(closeDeskCtx(), message);
+  await transport.publish(from, outcome.ok ? outcome.settled : outcome.refusal);
+}
+
+function batchHandlerCtx(): BatchHandlerContext {
+  return {
+    ...rfqHandlerCtx(),
+    hrp: netProfile.hrp,
+    trackBatch,
+    onBatchQuoted: (batch, legs) => {
+      for (let i = 0; i < legs.length; i += 1) countQuote(hour);
+      if (process.env.DESK_LOG?.trim() === "debug") {
+        console.log("batch-quote", batch.batchId, `legs=${legs.length}`, `deposit=${batch.userDeposit}`, batch.batchIntentAddress);
+      }
+    },
+  };
+}
+
+async function onBatchRequest(message: BatchRfqRequest, from: string) {
+  const outcome = await processBatchRfqRequest(batchHandlerCtx(), message, from, "nostr");
+  await transport.publish(
+    from,
+    outcome.ok ? outcome.quote : { v: 1, type: "batch_rfq_refusal", batch_id: message.batch_id, reason: outcome.reason },
+  );
 }
 
 async function onMessage({ from, message }: Incoming) {
   try {
     if (message.type === "rfq_request") await onRequest(message, from);
     else if (message.type === "rfq_status_request") await onStatus(message.rfq_id, from);
+    else if (message.type === "close_request") await onCloseRequest(message, from);
+    else if (message.type === "close_submit") await onCloseSubmit(message, from);
+    else if (message.type === "batch_rfq_request") await onBatchRequest(message, from);
   } catch (err) {
     console.error("rfq", err);
   }
@@ -712,7 +657,7 @@ const transport = connectTransport({
   secretKey: secret,
   onMessage,
   onInvalid: ({ from, rfqId }) => {
-    if (!rfqLimiter.allow(from)) return;
+    if (!nostrLimiter.allow(from)) return;
     void refuse(from, rfqId, "invalid request").catch(() => undefined);
   },
 });
@@ -770,7 +715,7 @@ async function settleOwnVaults() {
 }
 
 function filledPosition(row: QuoteRow): OptionPosition | null {
-  if (row.status !== "filled" || !row.fillTxid) return null;
+  if ((row.status !== "filled" && row.status !== "closed") || !row.fillTxid) return null;
   return parsePosition({
     v: 1,
     type: "option_position",
@@ -796,6 +741,8 @@ function filledPosition(row: QuoteRow): OptionPosition | null {
     final_exit_delay: row.finalExitDelay,
     vault_address: row.vaultAddress,
     fill_txid: row.fillTxid,
+    ...(row.closeTxid ? { closed_txid: row.closeTxid } : {}),
+    ...(row.batchId ? { batch_id: row.batchId } : {}),
   });
 }
 
@@ -809,9 +756,11 @@ async function announceFilled() {
   try {
     for (const row of book.list()) {
       const position = filledPosition(row);
-      if (!position || announced.has(position.rfq_id)) continue;
+      if (!position) continue;
+      const announceKey = `${position.rfq_id}:${position.closed_txid ?? ""}`;
+      if (announced.has(announceKey)) continue;
       await transport.publishPosition(position);
-      announced.add(position.rfq_id);
+      announced.add(announceKey);
     }
     announceError = "";
   } catch (err) {
@@ -828,9 +777,11 @@ async function announceFilled() {
 type FloatCoin = { txid: string; vout: number; value: number; expiresAt?: Date };
 
 const quoteByScript = new Map<string, string>();
+const batchByScript = new Map<string, string>();
 const deskCoins = new Map<string, FloatCoin>();
 const shortLogged = new Set<string>();
 const queued = new Set<string>();
+const queuedBatches = new Set<string>();
 let filling = false;
 
 function recount() {
@@ -950,6 +901,103 @@ async function track(row: QuoteRow) {
   quoteByScript.set(script, row.rfqId);
 }
 
+function batchTracked(batchId: string): boolean {
+  for (const id of batchByScript.values()) if (id === batchId) return true;
+  return false;
+}
+
+async function forgetBatchScript(batchId: string) {
+  for (const [script, id] of batchByScript) {
+    if (id !== batchId) continue;
+    batchByScript.delete(script);
+    try {
+      await contractManager.deleteContract(script);
+    } catch (err) {
+      console.error("unwatch batch", batchId, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
+async function trackBatch(batch: BatchRow, legs: readonly QuoteRow[]) {
+  const boundBatch = bindBatchIntent({
+    userPk: hexToBytes(batch.userPubkey),
+    userPkScript: hexToBytes(batch.userPkScript),
+    userDeposit: BigInt(batch.userDeposit),
+    userPayout: BigInt(batch.userPayout),
+    legs: legs.map((row) => ({
+      vaultPkScript: bindContracts(termsFor(row)).vaultPkScript,
+      collateral: BigInt(row.collateral),
+    })),
+    deadline: BigInt(batch.deadline),
+    exit: BigInt(batch.exit),
+    serverKey: client.serverKey,
+    emulatorKey: client.emulatorKey!,
+    hrp: netProfile.hrp,
+  });
+  const intent = client.contract(batchIntentProgram(), boundBatch.intent);
+  const script = bytesToHex(intent.pkScript);
+  if (batchByScript.get(script) === batch.batchId) return;
+  await intent.register({ label: `batch:${batch.batchId}` });
+  batchByScript.set(script, batch.batchId);
+}
+
+function queueBatchFill(batchId: string) {
+  queuedBatches.add(batchId);
+  void pump();
+}
+
+async function checkBatchFill(legs: readonly QuoteRow[], now: number): Promise<OptionFillVerdict> {
+  await refreshOracleStatus(true);
+  if (oracleKeyMismatch) return "decline";
+  let tick;
+  try {
+    tick = await spotCents(Date.now(), { fresh: true });
+    spot = tick;
+  } catch {
+    return "retry";
+  }
+  const priced = optionSpot({ oracle: oracleSpot, exchangeCents: tick.cents, now });
+  if (!priced.ok) return priced.reason === "price basis" ? "decline" : "retry";
+  let points: Awaited<ReturnType<typeof fetchSurface>> = [];
+  if (volOverride == null) {
+    try {
+      points = await fetchSurface();
+    } catch {
+      return "retry";
+    }
+  }
+  const legInputs = [];
+  for (const row of legs) {
+    const vol = resolveVolForKind({
+      kind: row.kind,
+      side: row.side,
+      strikeCents: Number(row.strike),
+      limitCents: Number(row.limit),
+      expiry: row.expiry,
+      now,
+      points,
+      volOverride,
+    });
+    if (vol == null) return "retry";
+    legInputs.push({
+      kind: row.kind,
+      side: row.side,
+      strikeCents: Number(row.strike),
+      limitCents: Number(row.limit),
+      expiry: row.expiry,
+      collateral: BigInt(row.collateral),
+      premium: BigInt(row.premium),
+      vol,
+    });
+  }
+  return batchFillAllowed({
+    legs: legInputs,
+    oracleCents: priced.cents,
+    exchangeCents: tick.cents,
+    now,
+  }) ? "allow" : "decline";
+}
+
 function queueFill(rfqId: string) {
   queued.add(rfqId);
   void pump();
@@ -967,22 +1015,35 @@ async function checkOptionFill(row: QuoteRow, now: number): Promise<OptionFillVe
   }
   const priced = optionSpot({ oracle: oracleSpot, exchangeCents: tick.cents, now });
   if (!priced.ok) return priced.reason === "price basis" ? "decline" : "retry";
-  const evalSpot = adverseSpotCents(row.kind, row.side, priced.cents, tick.cents);
-  let vol = volOverride;
-  if (vol == null) {
+  let points: Awaited<ReturnType<typeof fetchSurface>> = [];
+  if (volOverride == null) {
     try {
-      vol = optionVol({
-        points: await fetchSurface(),
-        strikeUsd: Number(row.strike) / 100,
-        expiry: row.expiry,
-        call: row.kind === 0 || row.kind === 3,
-        now,
-      });
+      points = await fetchSurface();
     } catch {
       return "retry";
     }
-    if (vol == null) return "retry";
   }
+  const vol = resolveVolForKind({
+    kind: row.kind,
+    side: row.side,
+    strikeCents: Number(row.strike),
+    limitCents: Number(row.limit),
+    expiry: row.expiry,
+    now,
+    points,
+    volOverride,
+  });
+  if (vol == null) return "retry";
+  const { spotCents: evalSpot } = adverseOptionSpotAndFair({
+    kind: row.kind,
+    side: row.side,
+    oracleCents: priced.cents,
+    exchangeCents: tick.cents,
+    strikeCents: Number(row.strike),
+    limitCents: Number(row.limit),
+    years: Math.max(row.expiry - now, 1) / YEAR,
+    vol,
+  });
   return optionFillAllowed({
     kind: row.kind,
     side: row.side,
@@ -1010,6 +1071,7 @@ async function pump() {
       const unsettled = row.status === "open" || (row.status === "filled" && !row.fillTxid);
       if (!unsettled) continue;
       const now = Math.floor(Date.now() / 1000);
+      let reservedInFlight = false;
       try {
         const outcome = await fillQuote({
           client,
@@ -1019,7 +1081,17 @@ async function pump() {
           now,
           float: [...deskCoins.values()],
           ark,
-          checkFill: checkOptionFill,
+          checkFill: async (candidate, checkNow) => {
+            // B1 fill-time exposure cap enforcement under holdMutex (since unfunded quotes do not reserve caps).
+            const allowedCap = await holdMutex.run(() => {
+              if (!book.fitsCaps([candidate], caps, checkNow, inFlightFills)) return false;
+              inFlightFills.add(candidate.rfqId);
+              reservedInFlight = true;
+              return true;
+            });
+            if (!allowedCap) return "decline";
+            return checkOptionFill(candidate, checkNow);
+          },
         });
         if (outcome.result === "filled") {
           const fresh = row.status !== "filled";
@@ -1053,11 +1125,93 @@ async function pump() {
         }
       } catch (err) {
         console.error("fill", row.rfqId, err instanceof Error ? err.message : err);
+      } finally {
+        if (reservedInFlight) inFlightFills.delete(row.rfqId);
+      }
+    }
+    while (queuedBatches.size) {
+      const batchId = queuedBatches.values().next().value;
+      if (!batchId) break;
+      queuedBatches.delete(batchId);
+      const batch = book.getBatch(batchId);
+      if (!batch) continue;
+      const unsettled = batch.status === "open" || (batch.status === "filled" && !batch.fillTxid);
+      if (!unsettled) continue;
+      const legs = batch.legIds.map((id) => book.get(id)).filter((r): r is QuoteRow => Boolean(r));
+      if (legs.length !== batch.legIds.length) continue;
+      const now = Math.floor(Date.now() / 1000);
+      const reservedLegIds: string[] = [];
+      try {
+        const outcome = await fillBatchQuote({
+          client,
+          termsFor,
+          deskScript,
+          batch,
+          legs,
+          hrp: netProfile.hrp,
+          now,
+          float: [...deskCoins.values()],
+          ark,
+          checkFill: async (_candidateBatch, candidateLegs, checkNow) => {
+            const allowedCap = await holdMutex.run(() => {
+              if (!book.fitsCaps(candidateLegs, caps, checkNow, inFlightFills)) return false;
+              for (const l of candidateLegs) {
+                inFlightFills.add(l.rfqId);
+                reservedLegIds.push(l.rfqId);
+              }
+              return true;
+            });
+            if (!allowedCap) return "decline";
+            return checkBatchFill(candidateLegs, checkNow);
+          },
+        });
+        if (outcome.result === "filled") {
+          const needsCount = batch.status !== "filled" || !batch.fillTxid;
+          for (const coin of outcome.spent ?? []) deskCoins.delete(`${coin.txid}:${coin.vout}`);
+          recount();
+          book.markBatch(batch.batchId, "filled", outcome.txid);
+          await forgetBatchScript(batch.batchId);
+          let saved = true;
+          try {
+            await book.save();
+          } catch (err) {
+            saved = false;
+            console.error("batch book save", batch.batchId, err instanceof Error ? err.message : err);
+            const stuckBatch = book.getBatch(batch.batchId);
+            if (stuckBatch) delete stuckBatch.fillTxid;
+            for (const leg of legs) {
+              const stuckLeg = book.get(leg.rfqId);
+              if (stuckLeg) delete stuckLeg.fillTxid;
+            }
+          }
+          for (const leg of legs) {
+            if (needsCount && saved) countFill(hour, BigInt(leg.premium), BigInt(leg.collateral));
+            await recordOwnFilledVault(leg);
+            void delegateFilledVault(leg);
+          }
+          console.log("batch-filled", batch.batchId, outcome.txid);
+          void announceFilled();
+          await refreshFloat();
+        } else if (outcome.result === "expired" || outcome.result === "declined") {
+          book.markBatch(batch.batchId, "expired");
+          await forgetBatchScript(batch.batchId);
+          await book.save();
+          if (outcome.result === "declined") console.log("batch-declined", batch.batchId, outcome.reason ?? "");
+        } else if (outcome.result === "short") {
+          if (!shortLogged.has(batch.batchId)) {
+            shortLogged.add(batch.batchId);
+            console.error("batch float short", batch.batchId);
+          }
+        }
+      } catch (err) {
+        console.error("batch fill", batch.batchId, err instanceof Error ? err.message : err);
+      } finally {
+        for (const id of reservedLegIds) inFlightFills.delete(id);
       }
     }
   } finally {
     filling = false;
-    if (queued.size) void pump();
+    if (queued.size || queuedBatches.size) void pump();
   }
 }
 
@@ -1080,6 +1234,7 @@ async function housekeeping() {
     }
     let dropped = 0;
     for (const row of book.list()) {
+      if (row.batchId) continue;
       const unsettled = row.status === "open" || (row.status === "filled" && !row.fillTxid);
       if (!unsettled) continue;
       if (!hasOracle(row)) {
@@ -1098,16 +1253,37 @@ async function housekeeping() {
       }
       queueFill(row.rfqId);
     }
+    for (const batch of book.listBatches()) {
+      const unsettled = batch.status === "open" || (batch.status === "filled" && !batch.fillTxid);
+      if (!unsettled) continue;
+      const legs = batch.legIds.map((id) => book.get(id)).filter((r): r is QuoteRow => Boolean(r));
+      if (legs.length !== batch.legIds.length) continue;
+      if (!batchTracked(batch.batchId)) {
+        try {
+          await trackBatch(batch, legs);
+        } catch (err) {
+          console.error("register batch", batch.batchId, err instanceof Error ? err.message : err);
+          continue;
+        }
+      }
+      queueBatchFill(batch.batchId);
+    }
     const finished = book.prune(Math.floor(Date.now() / 1000));
     for (const row of finished) {
       await forgetScript(row.rfqId);
-      announced.delete(row.rfqId);
+      announced.delete(`${row.rfqId}:`);
+      if (row.closeTxid) announced.delete(`${row.rfqId}:${row.closeTxid}`);
       shortLogged.delete(row.rfqId);
     }
-    while (announced.size > 5_000) {
-      const oldest = announced.values().next().value;
-      if (oldest === undefined) break;
-      announced.delete(oldest);
+    // Never evict keys for rows still retained in `book`, avoiding infinite republish loops above 5,000 rows.
+    const maxAnnounced = Math.max(5_000, book.list().length * 2 + 1_000);
+    if (announced.size > maxAnnounced) {
+      const liveIds = new Set(book.list().map((r) => r.rfqId));
+      for (const key of announced) {
+        if (announced.size <= maxAnnounced) break;
+        const rfqId = key.slice(0, key.indexOf(":"));
+        if (!liveIds.has(rfqId)) announced.delete(key);
+      }
     }
     if (dropped || finished.length) {
       await book.save();
@@ -1207,7 +1383,11 @@ if (poolManager) await poolManager.open();
 
 function queueOpenFills() {
   for (const row of book.list()) {
+    if (row.batchId) continue;
     if (row.status === "open" || (row.status === "filled" && !row.fillTxid)) queueFill(row.rfqId);
+  }
+  for (const batch of book.listBatches()) {
+    if (batch.status === "open" || (batch.status === "filled" && !batch.fillTxid)) queueBatchFill(batch.batchId);
   }
 }
 
@@ -1220,6 +1400,8 @@ contractManager.onContractEvent((event) => {
   }
   const rfqId = quoteByScript.get(event.contractScript);
   if (rfqId) queueFill(rfqId);
+  const batchId = batchByScript.get(event.contractScript);
+  if (batchId) queueBatchFill(batchId);
 });
 await maintainWallet();
 await refreshFloat();
@@ -1340,10 +1522,10 @@ async function tiersBody(params: URLSearchParams): Promise<{ status: number; bod
 
 function quotesBody(params: URLSearchParams): { status: number; body: string } {
   const raw = params.get("status") ?? "live";
-  const filter = raw === "live" || raw === "open" || raw === "filled" || raw === "expired" || raw === "all"
+  const filter = raw === "live" || raw === "open" || raw === "filled" || raw === "expired" || raw === "closed" || raw === "all"
     ? raw as QuoteFilter
     : undefined;
-  if (!filter) return { status: 400, body: JSON.stringify({ error: "status must be live, open, filled, expired, or all" }) };
+  if (!filter) return { status: 400, body: JSON.stringify({ error: "status must be live, open, filled, expired, closed, or all" }) };
   const offset = queryCount(params.get("offset"), 0, 1_000_000);
   const limit = queryCount(params.get("limit"), QUOTE_PAGE, 100);
   const now = Math.floor(Date.now() / 1000);
@@ -1400,6 +1582,251 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 4096): Promise<Recor
   });
 }
 
+async function getLiveVaultCoin(row: QuoteRow, nowS: number): Promise<VaultCoinView | null> {
+  const bound = bindContracts(termsFor(row));
+  const scriptHex = bytesToHex(bound.vaultPkScript);
+  const page = await indexer.getVtxos({ scripts: [scriptHex], spendableOnly: true });
+  const coins = (page.vtxos ?? []).filter((c) => !c.isSpent && !c.spentBy && !c.isUnrolled);
+  const coin = (row.fillTxid ? coins.find((c) => c.txid === row.fillTxid) : undefined) ?? coins[0];
+  if (!coin) return null;
+  const expiresAt = coin.expiresAt instanceof Date
+    ? Math.floor(coin.expiresAt.getTime() / 1000)
+    : typeof coin.expiresAt === "number" && Number.isFinite(coin.expiresAt)
+      ? Math.floor(coin.expiresAt)
+      : null;
+  return {
+    txid: coin.txid,
+    vout: coin.vout,
+    value: String(coin.value),
+    expiresAt,
+    inRenewalWindow: expiresAt !== null && expiresAt - nowS <= renewalWindowS,
+  };
+}
+
+const handleDeskApi = createDeskApiHandler({
+  renewalWindowS,
+  getInfo: () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const oracleAgeS = oracleSpot ? Math.max(0, nowS - oracleSpot.time) : null;
+    return {
+      network: netProfile.id,
+      hrp: netProfile.hrp,
+      deskPubkey: pubkey,
+      oraclePubkey,
+      backupPubkey: backupPubkeyHex,
+      serverKey: bytesToHex(client.serverKey),
+      emulatorKey: bytesToHex(client.emulatorKey!),
+      executorUrl: executorUrl && executorUrl !== "none" ? executorUrl : null,
+      arkUrl,
+      relays,
+      allowedKinds,
+      allowedSides,
+      limits: {
+        collateralMin: netProfile.collateralMin.toString(),
+        collateralMax: collateralMax.toString(),
+        qMax: qMax.toString(),
+        minTenorS,
+        maxTenorS,
+      },
+      spreadBps,
+      closeSpreadBps,
+      maxBuilderFeeBps,
+      supportedPrograms: {
+        vault: deskVaultPrograms,
+        intent: deskIntentPrograms,
+      },
+      renewalWindowS,
+      draining,
+      oracleStale: oracleKeyMismatch || oracleAgeS === null || oracleAgeS > 90,
+      spotCents: spot ? spot.cents.toString() : oracleSpot ? oracleSpot.cents.toString() : null,
+    };
+  },
+  getChainInputs: async () => {
+    let spotRef = spot?.cents ?? oracleSpot?.cents;
+    if (!spotRef || spotRef <= 0n) {
+      try {
+        const tick = await spotCents();
+        spot = tick;
+        spotRef = tick.cents;
+      } catch {
+        return { ok: false, status: 503, error: "spot unavailable" };
+      }
+    }
+    let points: Awaited<ReturnType<typeof fetchSurface>> = [];
+    if (volOverride == null) {
+      try {
+        points = await fetchSurface();
+      } catch {
+        return { ok: false, status: 503, error: "deribit unavailable" };
+      }
+    }
+    return {
+      ok: true,
+      spotCents: Number(spotRef),
+      points,
+      spreadBps,
+      volOverride,
+      minTenorS,
+      maxTenorS,
+    };
+  },
+  fetchOraclePrices: async (query) => {
+    try {
+      const upstream = await fetch(`${oracleUrl}/api/prices?${query}`, { signal: AbortSignal.timeout(8_000) });
+      const text = await upstream.text();
+      return { status: upstream.ok ? 200 : 502, body: upstream.ok ? JSON.parse(text || "{}") : { error: "oracle" } };
+    } catch {
+      return { status: 502, body: { error: "oracle" } };
+    }
+  },
+  fetchOracleFixing: async (expiry) => {
+    try {
+      const upstream = await fetch(`${oracleUrl}/api/fixing?expiry=${expiry}`, { signal: AbortSignal.timeout(8_000) });
+      const text = await upstream.text();
+      return { status: upstream.status, body: text ? JSON.parse(text) : {} };
+    } catch {
+      return { status: 502, body: { error: "oracle" } };
+    }
+  },
+  rfqCtx: rfqHandlerCtx,
+  getVaultCoin: getLiveVaultCoin,
+  reboardPosition: async (row) => {
+    const out = await reboardOptionVault({
+      client,
+      terms: termsFor(row),
+      fillTxid: row.fillTxid,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (out.result === "missing") return { status: 404, body: { error: "vault coin not found" } };
+    return { status: 200, body: out };
+  },
+  settlePosition: async (row, nowS) => {
+    const fetched = await fetchOracleFixing(oracleUrl, row.expiry, row.oraclePubkey, AbortSignal.timeout(8_000));
+    if (!fetched.fixing) return { status: 409, body: { result: "unfixed", error: "fixing unavailable" } };
+    const out = await settleOptionQuote({
+      chain: indexer,
+      serverKey: client.serverKey,
+      emulatorKey: client.emulatorKey!,
+      emulator: client.emulator!,
+      checkpoint: client.checkpoint,
+      fillTxid: row.fillTxid,
+      terms: termsFor(row),
+      fixing: fetched.fixing,
+      now: nowS,
+    });
+    if (out.result === "settled") {
+      ownVaults.note(row.rfqId, out.txid);
+      await ownVaults.save().catch(() => undefined);
+      return {
+        status: 200,
+        body: {
+          result: "settled",
+          txid: out.txid,
+          ...(out.price !== undefined ? { price: out.price.toString() } : {}),
+          ...(out.holder !== undefined ? { holder: out.holder.toString() } : {}),
+          ...(out.writer !== undefined ? { writer: out.writer.toString() } : {}),
+        },
+      };
+    }
+    return { status: 409, body: out };
+  },
+  refundPosition: async (row, nowS) => {
+    const out = await refundOptionQuote({
+      chain: indexer,
+      serverKey: client.serverKey,
+      emulatorKey: client.emulatorKey!,
+      emulator: client.emulator!,
+      checkpoint: client.checkpoint,
+      fillTxid: row.fillTxid,
+      terms: termsFor(row),
+      now: nowS,
+    });
+    if (out.result === "refunded") {
+      return {
+        status: 200,
+        body: {
+          result: "refunded",
+          txid: out.txid,
+          holder: out.holder.toString(),
+          writer: out.writer.toString(),
+        },
+      };
+    }
+    return { status: 409, body: out };
+  },
+  onCloseRfq: async (raw, callerKey) => {
+    const parsed = parseWire(raw);
+    if (!parsed || parsed.type !== "close_request") {
+      return { status: 400, body: { error: "invalid close_request" } };
+    }
+    const outcome = await closeCoordinator.requestQuote(closeDeskCtx(), parsed, callerKey, "http");
+    return { status: outcome.ok ? 200 : outcome.httpStatus, body: outcome.ok ? outcome.quote : outcome.refusal };
+  },
+  onCloseExecute: async (closeId, raw) => {
+    const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>), v: 1, type: "close_submit", close_id: closeId }
+      : null;
+    const parsed = parseWire(bodyObj);
+    if (!parsed || parsed.type !== "close_submit" || parsed.close_id !== closeId) {
+      return { status: 400, body: { error: "invalid close_submit" } };
+    }
+    const outcome = await closeCoordinator.executeClose(closeDeskCtx(), parsed);
+    return { status: outcome.ok ? 200 : outcome.httpStatus, body: outcome.ok ? outcome.settled : outcome.refusal };
+  },
+  onBatchRfq: async (raw, callerKey) => {
+    const parsed = parseWire(raw);
+    if (!parsed || parsed.type !== "batch_rfq_request") {
+      return { status: 400, body: { error: "invalid batch_rfq_request" } };
+    }
+    const outcome = await processBatchRfqRequest(batchHandlerCtx(), parsed, callerKey, "http");
+    return {
+      status: outcome.ok ? 200 : outcome.httpStatus,
+      body: outcome.ok
+        ? outcome.quote
+        : { v: 1, type: "batch_rfq_refusal", batch_id: parsed.batch_id, reason: outcome.reason },
+    };
+  },
+  onBatchStatus: async (batchId) => {
+    const batch = book.getBatch(batchId);
+    if (!batch) return { status: 404, body: { error: "batch not found" } };
+    const legs = batch.legIds
+      .map((id) => book.get(id))
+      .filter((r): r is QuoteRow => Boolean(r))
+      .map((r) => ({
+        rfq_id: r.rfqId,
+        status: r.status,
+        side: r.side,
+        kind: r.kind,
+        collateral: r.collateral,
+        premium: r.premium,
+        strike: r.strike,
+        limit: r.limit,
+        expiry: r.expiry,
+        vault_address: r.vaultAddress,
+        vault_program_id: r.programId ?? OPTION_VAULT_V2_PROGRAM_ID,
+        fill_txid: r.fillTxid ?? null,
+        close_txid: r.closeTxid ?? null,
+      }));
+    return {
+      status: 200,
+      body: {
+        v: 1,
+        type: "batch_rfq_status",
+        batch_id: batch.batchId,
+        status: batch.status,
+        intent_program_id: batch.intentProgramId,
+        batch_intent_address: batch.batchIntentAddress,
+        user_deposit: batch.userDeposit,
+        user_payout: batch.userPayout,
+        deadline: batch.deadline,
+        valid_until: batch.validUntil,
+        fill_txid: batch.fillTxid ?? null,
+        legs,
+      },
+    };
+  },
+});
+
 const server = http.createServer((req, res) => {
   void (async () => {
     try {
@@ -1412,6 +1839,27 @@ const server = http.createServer((req, res) => {
         return;
       }
       const pathname = parsed.pathname;
+      if (pathname.startsWith("/v1/")) {
+        const forwardedClient = String(req.headers["x-sovereign-client"] ?? "").trim();
+        const callerKey = forwardedClient || `ip:${req.socket?.remoteAddress || "loopback"}`;
+        const apiRes = await handleDeskApi({
+          method: req.method ?? "GET",
+          pathname,
+          searchParams: parsed.searchParams,
+          callerKey,
+          isAdmin: deskAuthorized(req.headers.authorization),
+          readBody: (maxBytes) => readJsonBody(req, maxBytes),
+        });
+        if (apiRes && !res.headersSent) {
+          res.writeHead(apiRes.status, {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            ...(apiRes.headers ?? {}),
+          });
+          res.end(JSON.stringify(apiRes.body));
+        }
+        return;
+      }
       let status = 200;
       let body: string;
       if (req.method === "POST" && pathname === "/drain") {

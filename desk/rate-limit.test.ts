@@ -18,7 +18,7 @@ function makeRow(id: number, patch: Partial<QuoteRow> = {}): QuoteRow {
     limit: "0",
     expiry: 2_000,
     deadline: 1_500,
-    validUntil: 1_060,
+    validUntil: 1_500,
     exit: 2048,
     writerPubkey: "11".repeat(32),
     writerPkScript: "5120" + "22".repeat(32),
@@ -64,41 +64,85 @@ test("openQuoteCapRefusal caps live unpaid quotes per client and globally", () =
   assert.equal(openQuoteCapRefusal(rows, "carol", now, { perClient: 3, global: 4 }), "");
 });
 
-test("reserveQuote serializes concurrent bursts and reserves exact outlay (premium on side 0)", async () => {
+test("B1: unfunded HTTP quotes cannot jam desk float or block Nostr quotes; single-quote float & per-client caps still hold", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-mutex-"));
   try {
     const book = await Book.open(dir);
     const mutex = new AsyncMutex();
-    const caps = { perStrike: 5_000_000_000n, total: 5_000_000_000n };
-    let floatBalance = 3_500_000n; // enough for exactly 2 side-0 Covered Calls at 1.5M premium each
+    // Mainnet-scale caps: 0.5 BTC quote, 2 BTC total cap.
+    const caps = { perStrike: 100_000_000n, total: 200_000_000n };
+    let floatBalance = 50_000_000n; // enough for a single 0.5 BTC quote
 
-    const results = await Promise.all(
-      Array.from({ length: 10 }, (_, i) => reserveQuote({
+    // 25 distinct unfunded max-size HTTP requests all check single-quote float and do NOT exhaust hard caps or float.
+    const spam = await Promise.all(
+      Array.from({ length: 25 }, (_, i) => reserveQuote({
         mutex,
         book,
         row: makeRow(i + 1, {
-          clientPubkey: `client-${i}`,
+          clientPubkey: `http-caller-${i}`,
           writerPkScript: "5120" + (i + 1).toString(16).padStart(64, "0"),
-          side: 0,
-          collateral: "100000000",
+          side: 1,
+          holderPkScript: "5120" + (i + 1).toString(16).padStart(64, "0"),
+          collateral: "50000000",
           premium: "1500000",
+          transport: "http",
         }),
-        from: `client-${i}`,
+        from: `http-caller-${i}`,
         now: () => 1_200,
         caps,
         draining: () => false,
         eligibleFloat: () => floatBalance,
-        refreshFloat: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        },
+        refreshFloat: async () => {},
+        limits: { perTransport: 30, global: 60 },
       })),
     );
-    const accepted = results.filter((res) => res.ok);
-    const short = results.filter((res) => !res.ok && res.reason === "float short");
-    assert.equal(accepted.length, 2);
-    assert.equal(short.length, 8);
-    assert.equal(openOutlay(book.list(), 1_200), 3_000_000n);
-    assert.ok(openOutlay(book.list(), 1_200) <= floatBalance);
+    assert.equal(spam.filter((res) => res.ok).length, 25);
+    assert.equal(book.exposure(1_200).total, 0n);
+    assert.equal(openOutlay(book.list(), 1_200, "http"), 25n * 50_000_000n);
+
+    // An honest Nostr caller is completely unaffected even when HTTP soft pool is saturated.
+    const honestNostr = await reserveQuote({
+      mutex,
+      book,
+      row: makeRow(90, {
+        clientPubkey: "honest-nostr",
+        writerPkScript: "5120" + "90".repeat(32),
+        side: 0,
+        collateral: "50000000",
+        premium: "1500000",
+        transport: "nostr",
+      }),
+      from: "honest-nostr",
+      now: () => 1_200,
+      caps,
+      draining: () => false,
+      eligibleFloat: () => floatBalance,
+      refreshFloat: async () => {},
+      limits: { perTransport: 25, global: 60 },
+    });
+    assert.deepEqual(honestNostr, { ok: true });
+
+    // Single quote strictly exceeding live desk float is still refused immediately.
+    const tooBig = await reserveQuote({
+      mutex,
+      book,
+      row: makeRow(91, {
+        clientPubkey: "whale",
+        holderPkScript: "5120" + "91".repeat(32),
+        side: 1,
+        collateral: "60000000",
+        premium: "1500000",
+        transport: "http",
+      }),
+      from: "whale",
+      now: () => 1_200,
+      caps,
+      draining: () => false,
+      eligibleFloat: () => floatBalance,
+      refreshFloat: async () => {},
+      limits: { perTransport: 30, global: 60 },
+    });
+    assert.deepEqual(tooBig, { ok: false, reason: "float short" });
 
     floatBalance = 100_000_000n;
     const sameClient = await Promise.all(
@@ -109,8 +153,9 @@ test("reserveQuote serializes concurrent bursts and reserves exact outlay (premi
           clientPubkey: "alice",
           writerPkScript: "5120" + "aa".repeat(32),
           side: 0,
-          collateral: "100000000",
+          collateral: "50000000",
           premium: "1500000",
+          transport: "nostr",
         }),
         from: "alice",
         now: () => 1_200,
@@ -120,7 +165,7 @@ test("reserveQuote serializes concurrent bursts and reserves exact outlay (premi
         refreshFloat: async () => {
           await new Promise((resolve) => setTimeout(resolve, 5));
         },
-        limits: { perClient: 3, global: 50 },
+        limits: { perClient: 3, perTransport: 50, global: 100 },
       })),
     );
     assert.equal(sameClient.filter((res) => res.ok).length, 3);
@@ -163,6 +208,27 @@ test("reserveQuote serializes concurrent bursts and reserves exact outlay (premi
     ];
     assert.equal(openQuoteCapRefusal(sybilRows, "k4", 1_200, { userPkScript: sharedScript }), "too many open quotes");
     assert.equal(openQuoteCapRefusal(sybilRows, "k4", 1_200, { userPkScript: "5120" + "99".repeat(32) }), "");
+
+    // H-NEW-3: unauthenticated HTTP quotes naming a victim's payout script MUST NOT block victim's Nostr quotes.
+    const victimScript = "5120" + "de".repeat(32);
+    const httpSpamForVictim = [
+      { status: "open" as const, deadline: 1_500, validUntil: 1_260, clientPubkey: "ip:9.9.9.1", side: 0 as const, writerPkScript: victimScript, transport: "http" as const },
+      { status: "open" as const, deadline: 1_500, validUntil: 1_260, clientPubkey: "ip:9.9.9.2", side: 0 as const, writerPkScript: victimScript, transport: "http" as const },
+      { status: "open" as const, deadline: 1_500, validUntil: 1_260, clientPubkey: "ip:9.9.9.3", side: 0 as const, writerPkScript: victimScript, transport: "http" as const },
+    ];
+    assert.equal(openQuoteCapRefusal(httpSpamForVictim, "ip:9.9.9.4", 1_200, { transport: "http", userPkScript: victimScript }), "too many open quotes");
+    assert.equal(openQuoteCapRefusal(httpSpamForVictim, "victim-nostr-pk", 1_200, { transport: "nostr", userPkScript: victimScript }), "");
+
+    // H-E: soft-budget slots release as soon as `validUntil <= now`, even if funding `deadline > now`.
+    const batchRows = Array.from({ length: 100 }, (_, i) => ({
+      status: "open" as const,
+      deadline: 1_800,
+      validUntil: 1_260,
+      clientPubkey: `ip:10.0.0.${Math.floor(i / 4)}`,
+      transport: "http" as const,
+    }));
+    assert.equal(openQuoteCapRefusal(batchRows, "ip:1.1.1.1", 1_259, { transport: "http" }), "desk busy");
+    assert.equal(openQuoteCapRefusal(batchRows, "ip:1.1.1.1", 1_260, { transport: "http" }), "");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

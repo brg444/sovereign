@@ -1,4 +1,5 @@
 import type { OptionKind, OptionSide } from "../protocol/constants.ts";
+import { isCallLikeKind, isTwoSidedKind } from "../protocol/kinds.ts";
 import { VAULT_EXPIRY_LAG } from "../protocol/messages.ts";
 import { optionFairFraction } from "../protocol/pricing.ts";
 
@@ -61,12 +62,119 @@ export function optionSpot(opts: {
  *     side 1 (desk sells put) -> lower spot hurts desk
  */
 export function adverseSpotCents(kind: OptionKind, side: OptionSide, oracleCents: bigint, exchangeCents: bigint): bigint {
-  const isCall = kind === 0 || kind === 3;
+  const isCall = isCallLikeKind(kind);
   const deskLongOption = side === 0;
   // Desk loses when spot moves DOWN iff (isCall && deskLongOption) || (!isCall && !deskLongOption)
   const lowerHurtsDesk = isCall === deskLongOption;
   if (lowerHurtsDesk) return oracleCents <= exchangeCents ? oracleCents : exchangeCents;
   return oracleCents >= exchangeCents ? oracleCents : exchangeCents;
+}
+
+const INTERIOR_GRID_STEPS = 16;
+
+/**
+ * Evaluate the most adverse spot and Black-Scholes fair fraction over `[oracleCents, exchangeCents]`.
+ * - Monotonic kinds (0..4): an endpoint suffices.
+ * - Non-monotonic kinds:
+ *   - `kind 5` (USD-flat call spread): BTC value is unimodal — peaks near `limit` and falls as `Q·L/S_T` above `limit`,
+ *     so above `limit` the endpoint flips and near `limit` the maximum (`side 1`) can lie strictly in the interior.
+ *   - `kind 6` (straddle/strangle): quasi-convex two-sided payoff whose minimum (`side 0`) can lie in the interior.
+ * For both non-monotonic kinds we optimize over endpoints, a dense interior grid, and any in-interval `strike`/`limit`.
+ */
+export function adverseOptionSpotAndFair(opts: {
+  kind: OptionKind;
+  side: OptionSide;
+  oracleCents: bigint;
+  exchangeCents: bigint;
+  strikeCents: number;
+  limitCents: number;
+  years: number;
+  vol: number;
+}): { spotCents: bigint; fairFraction: number } {
+  const nonMonotonic = isTwoSidedKind(opts.kind) || opts.kind === 5;
+  if (!nonMonotonic) {
+    const spotCents = adverseSpotCents(opts.kind, opts.side, opts.oracleCents, opts.exchangeCents);
+    const fairFraction = optionFairFraction({
+      kind: opts.kind,
+      spotCents: Number(spotCents),
+      strikeCents: opts.strikeCents,
+      limitCents: opts.limitCents,
+      years: opts.years,
+      vol: opts.vol,
+    });
+    return { spotCents, fairFraction };
+  }
+  const lo = opts.oracleCents <= opts.exchangeCents ? opts.oracleCents : opts.exchangeCents;
+  const hi = opts.oracleCents >= opts.exchangeCents ? opts.oracleCents : opts.exchangeCents;
+  const evalAt = (s: number) => optionFairFraction({
+    kind: opts.kind,
+    spotCents: s,
+    strikeCents: opts.strikeCents,
+    limitCents: opts.limitCents,
+    years: opts.years,
+    vol: opts.vol,
+  });
+  const fLo = evalAt(Number(lo));
+  if (lo === hi) return { spotCents: lo, fairFraction: fLo };
+  const fHi = evalAt(Number(hi));
+  const wantMax = opts.side === 1;
+  // side 1: desk sells option -> highest fair value is worst; side 0: desk buys -> lowest fair value is worst.
+  let bestSpot = wantMax ? (fHi >= fLo ? hi : lo) : (fLo <= fHi ? lo : hi);
+  let bestFair = wantMax ? Math.max(fLo, fHi) : Math.min(fLo, fHi);
+  const loNum = Number(lo);
+  const hiNum = Number(hi);
+  const span = hiNum - loNum;
+  const candidates: number[] = [];
+  for (let i = 1; i < INTERIOR_GRID_STEPS; i += 1) {
+    candidates.push(Math.round(loNum + (span * i) / INTERIOR_GRID_STEPS));
+  }
+  if (opts.strikeCents > loNum && opts.strikeCents < hiNum) candidates.push(opts.strikeCents);
+  if (opts.limitCents > loNum && opts.limitCents < hiNum) candidates.push(opts.limitCents);
+  for (const s of candidates) {
+    const f = evalAt(s);
+    if (wantMax ? f > bestFair : f < bestFair) {
+      bestFair = f;
+      bestSpot = BigInt(s);
+    }
+  }
+  return { spotCents: bestSpot, fairFraction: bestFair };
+}
+
+/**
+ * Guard against stale cooperative close execution:
+ * - side 0 (client buys back short option from desk): desk sells -> allow iff `holderAmt >= liveFair`
+ * - side 1 (client sells back long option to desk):  desk buys  -> allow iff `holderAmt <= liveFair`
+ */
+export function optionCloseAllowed(opts: {
+  kind: OptionKind;
+  side: OptionSide;
+  oracleCents: bigint;
+  exchangeCents: bigint;
+  strikeCents: number;
+  limitCents: number;
+  expiry: number;
+  now: number;
+  vol: number;
+  collateral: bigint;
+  holderAmount: bigint;
+}): boolean {
+  if (opts.collateral <= 0n || opts.holderAmount < 0n || opts.holderAmount > opts.collateral || opts.expiry <= opts.now) {
+    return false;
+  }
+  const unwindSide: OptionSide = opts.side === 0 ? 1 : 0;
+  const { fairFraction } = adverseOptionSpotAndFair({
+    kind: opts.kind,
+    side: unwindSide,
+    oracleCents: opts.oracleCents,
+    exchangeCents: opts.exchangeCents,
+    strikeCents: opts.strikeCents,
+    limitCents: opts.limitCents,
+    years: Math.max(opts.expiry - opts.now, 1) / YEAR,
+    vol: opts.vol,
+  });
+  if (!Number.isFinite(fairFraction) || fairFraction < 0 || fairFraction > 1) return false;
+  const fairSats = fairFraction * Number(opts.collateral);
+  return opts.side === 0 ? Number(opts.holderAmount) >= fairSats : Number(opts.holderAmount) <= fairSats;
 }
 
 /**

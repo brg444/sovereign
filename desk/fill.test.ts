@@ -250,3 +250,29 @@ test("fillQuote enforces coin expiry, checkFill guard, and exact float outlay fo
   });
   assert.equal(shortFloat.result, "short");
 });
+
+test("M-A/B-NEW-2: side-1 overfunded intent with builder fee emits userChange at outputs[2] before builder", () => {
+  const builderScriptHex = "5120" + "55".repeat(32);
+  const outs = buildIntentFillOutputs({
+    side: 1,
+    collateral: 100_000_000n,
+    premium: 2_000_000n,
+    builderFee: 100_000n,
+    builderPkScript: hexToBytes(builderScriptHex),
+    locked: 2_100_331n, // overfunded by 331 sats (> DUST_SATS)
+    deskSum: 100_100_000n,
+    userPkScript: hexToBytes(userScriptHex),
+    solverPkScript: hexToBytes(deskScriptHex),
+    vaultPkScript: hexToBytes(vaultScript),
+  });
+  assert.equal(outs.length, 4);
+  assert.equal(bytesToHex(outs[0]!.script), deskScriptHex);
+  assert.equal(outs[0]!.amount, 2_100_000n);
+  assert.equal(bytesToHex(outs[1]!.script), vaultScript);
+  assert.equal(outs[1]!.amount, 100_000_000n);
+  // OptionIntentV1 requires overfunding change at tx.outputs[2].
+  assert.equal(bytesToHex(outs[2]!.script), userScriptHex);
+  assert.equal(outs[2]!.amount, 331n);
+  assert.equal(bytesToHex(outs[3]!.script), builderScriptHex);
+  assert.equal(outs[3]!.amount, 100_000n);
+});

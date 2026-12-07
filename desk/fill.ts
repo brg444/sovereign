@@ -2,7 +2,7 @@ import { arkade, DefaultVtxo, type ArkTxInput } from "@arkade-os/sdk";
 
 import { DUST_SATS, type OptionSide } from "../protocol/constants.ts";
 import { bindContracts, type Terms } from "../protocol/contracts.ts";
-import { bytesToHex } from "../protocol/hex.ts";
+import { bytesToHex, hexToBytes } from "../protocol/hex.ts";
 import { classifyIntent, psbtView } from "../protocol/intent-state.ts";
 import { intentProgram } from "../protocol/programs.ts";
 import { virtualTxsById } from "../protocol/virtual-txs.ts";
@@ -72,15 +72,18 @@ export type FillResult = "waiting" | "filled" | "expired" | "short" | "declined"
 export type OptionFillVerdict = "allow" | "decline" | "retry";
 
 /**
- * Build the exact output vector satisfying `OptionIntent.finalize()` for both option sides:
+ * Build the exact output vector satisfying `OptionIntent.finalize()` for both option sides,
+ * with optional single-desk builder fee (`OptionIntentV1` `premium ∓ builderFee`):
  * - side 0 (Earn / Covered Call writer):
- *     out0 -> userScript (premium + userChange [+ sub-dust deskChange])
+ *     out0 -> userScript ((premium - builderFee) + userChange [+ sub-dust deskChange])
  *     out1 -> vaultPkScript (collateral)
- *     out2 -> solverPkScript (deskChange, when > DUST)
+ *     out2 -> builderPkScript (builderFee, when > DUST)
+ *     outN -> solverPkScript (deskChange, when > DUST)
  * - side 1 (Protect / option buyer):
- *     out0 -> solverPkScript (premium + deskSurplus + sub-dust userChange)
+ *     out0 -> solverPkScript ((premium + builderFee) + deskSurplus + sub-dust userChange)
  *     out1 -> vaultPkScript (collateral)
- *     out2 -> userScript (userChange, when > DUST)
+ *     out2 -> builderPkScript (builderFee, when > DUST; funded by temporary +fee in `deskSum`)
+ *     outN -> userScript (userChange, when > DUST)
  */
 export function buildIntentFillOutputs(input: {
   side: OptionSide;
@@ -91,34 +94,51 @@ export function buildIntentFillOutputs(input: {
   userPkScript: Uint8Array;
   solverPkScript: Uint8Array;
   vaultPkScript: Uint8Array;
+  builderPkScript?: Uint8Array;
+  builderFee?: bigint;
 }): { script: Uint8Array; amount: bigint }[] {
   const { side, locked, deskSum, collateral, premium, userPkScript, solverPkScript, vaultPkScript } = input;
+  const builderFee = input.builderFee ?? 0n;
+  const hasBuilder = builderFee > 0n;
+  if (hasBuilder) {
+    if (!input.builderPkScript || input.builderPkScript.length !== 34) throw new Error("builder script required");
+    if (builderFee <= DUST_SATS) throw new Error("builder fee below dust");
+  }
   if (side === 0) {
     if (locked < collateral) throw new Error("intent short collateral");
     if (deskSum < premium) throw new Error("desk short premium");
+    const userPremium = premium - builderFee;
+    if (userPremium <= DUST_SATS) throw new Error("user premium after builder fee below dust");
     const userChange = locked - collateral;
     const deskChange = deskSum - premium;
+    const extraBuilder = hasBuilder ? [{ script: input.builderPkScript!, amount: builderFee }] : [];
     if (deskChange > DUST_SATS) {
       return [
-        { script: userPkScript, amount: premium + userChange },
+        { script: userPkScript, amount: userPremium + userChange },
         { script: vaultPkScript, amount: collateral },
+        ...extraBuilder,
         { script: solverPkScript, amount: deskChange },
       ];
     }
     return [
-      { script: userPkScript, amount: premium + userChange + deskChange },
+      { script: userPkScript, amount: userPremium + userChange + deskChange },
       { script: vaultPkScript, amount: collateral },
+      ...extraBuilder,
     ];
   }
-  if (locked < premium) throw new Error("intent short premium");
-  if (deskSum < collateral) throw new Error("desk short collateral");
-  const userChange = locked - premium;
+  const intentPremium = premium + builderFee;
+  const deskNeeds = collateral + builderFee;
+  if (locked < intentPremium) throw new Error("intent short premium");
+  if (deskSum < deskNeeds) throw new Error("desk short collateral");
+  const userChange = locked - intentPremium;
   const back = userChange > DUST_SATS ? userChange : 0n;
-  const deskAmount = premium + (userChange - back) + (deskSum - collateral);
+  const deskAmount = intentPremium + (userChange - back) + (deskSum - deskNeeds);
   return [
     { script: solverPkScript, amount: deskAmount },
     { script: vaultPkScript, amount: collateral },
+    // OptionIntentV1 pins overfunding change (> DUST) at tx.outputs[2] before any trailing builder fee output.
     ...(back > 0n ? [{ script: userPkScript, amount: back }] : []),
+    ...(hasBuilder ? [{ script: input.builderPkScript!, amount: builderFee }] : []),
   ];
 }
 
@@ -142,9 +162,12 @@ export async function fillQuote(opts: {
   const coins = await intent.getUtxos();
   const collateral = BigInt(opts.row.collateral);
   const premium = BigInt(opts.row.premium);
+  const builderFee = opts.row.builderFee ? BigInt(opts.row.builderFee) : 0n;
+  const builderPkScript = builderFee > 0n && opts.row.builderPkScript ? hexToBytes(opts.row.builderPkScript) : undefined;
   const side = opts.row.side;
-  const userLocks = side === 0 ? collateral : premium;
-  const deskNeeds = side === 0 ? premium : collateral;
+  const intentPremium = builderFee > 0n ? (side === 0 ? premium - builderFee : premium + builderFee) : premium;
+  const userLocks = side === 0 ? collateral : intentPremium;
+  const deskNeeds = side === 0 ? premium : collateral + builderFee;
   const minExpiry = minCoinExpiry(opts.row.expiry, opts.now);
 
   const funding = coins.filter((item) => BigInt(item.value) >= userLocks);
@@ -154,7 +177,7 @@ export async function fillQuote(opts: {
     const recovered = await recoverFilled(opts.client, bound.userPkScript, intentScript, {
       side,
       collateral,
-      premium,
+      premium: intentPremium,
       now: opts.now,
       deadline: opts.row.deadline,
       vaultScript: bytesToHex(bound.vaultPkScript),
@@ -187,6 +210,7 @@ export async function fillQuote(opts: {
     userPkScript: bound.userPkScript,
     solverPkScript: bound.solverPkScript,
     vaultPkScript: bound.vaultPkScript,
+    ...(builderFee > 0n && builderPkScript ? { builderPkScript, builderFee } : {}),
   });
   const spend = funded.to(outputs);
 
