@@ -10,14 +10,15 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc -p app/tsconfig.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p app/tsconfig.json --noEmit && tsc -p builder/tsconfig.json --noEmit",
     "app:dev": "node scripts/app-dev.mjs",
     "app:build": "node scripts/app-build.mjs",
+    "builder:build": "node scripts/builder-build.mjs",
     "client:build": "node scripts/client-build.mjs",
     "client:verify": "node scripts/client-typecheck-fixture.mjs",
     "server": "node scripts/server.mjs",
     "compile:contracts": "node scripts/compile-contracts.mjs",
-    "test": "node --experimental-strip-types --test protocol/payoff.test.ts protocol/pricing.test.ts protocol/fixing.test.ts protocol/programs.test.ts protocol/protocol.test.ts protocol/intent-state.test.ts protocol/deribit.test.ts protocol/dia.test.ts protocol/hashprice.test.ts protocol/pool.test.ts protocol/sqlite-storage.test.ts contracts/index.test.ts oracle/service.test.ts desk/book.test.ts desk/digest.test.ts desk/fill.test.ts desk/finalize.test.ts desk/guards.test.ts desk/maintain.test.ts desk/pools.test.ts desk/rate-limit.test.ts settle/option.test.ts client/client.test.ts app/src/app.test.ts",
+    "test": "node --experimental-strip-types --test protocol/kinds.test.ts protocol/payoff.test.ts protocol/pricing.test.ts protocol/greeks.test.ts protocol/chain.test.ts protocol/arkade-sighash.test.ts protocol/batch.test.ts protocol/fixing.test.ts protocol/programs.test.ts protocol/protocol.test.ts protocol/intent-state.test.ts protocol/deribit.test.ts protocol/dia.test.ts protocol/hashprice.test.ts protocol/pool.test.ts protocol/sqlite-storage.test.ts contracts/index.test.ts oracle/service.test.ts desk/api.test.ts desk/book.test.ts desk/close.test.ts desk/digest.test.ts desk/fill.test.ts desk/fill-batch.test.ts desk/finalize.test.ts desk/guards.test.ts desk/maintain.test.ts desk/pools.test.ts desk/rate-limit.test.ts settle/option.test.ts client/client.test.ts client/v2.test.ts app/src/app.test.ts builder/src/builder.test.ts",
     "test:vm": "cd contracts/go && go test -v ./...",
     "oracle": "node --experimental-strip-types oracle/main.ts",
     "desk": "node --experimental-strip-types --experimental-eventsource desk/main.ts",
