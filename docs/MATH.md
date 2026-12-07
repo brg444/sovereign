@@ -116,8 +116,26 @@ In all formulas below:
 3. **`kind 2` (Legacy Bounded Put Spread, linear in BTC, preserved for V1 positions):**
    - Pre-cost USD value for a holder of $N$ BTC is quadratic on $[L, K]$, bulging above $N K$ by $+\frac{N(K - L)^2}{4L}$ at $S^* = (K + L)/2$.
 
-4. **`kind 3` (Bounded Call Spread, `side 1`, $Q = \lceil N(L - K)/L \rceil$):**
+4. **`kind 3` (Bounded Call Spread, BTC-linear, $Q = \lceil N(L - K)/L \rceil$):**
    - Linear in BTC on $[K, L]$, sized so at $S_T = L$ the USD payout equals $Q L = N(L - K)$; above $L$ the holder receives the fixed $Q$ BTC.
+
+5. **`kind 5` (USD-Flat Vertical Call Spread, V3 only, $0 < K < L \le \text{PRICE\_MAX}$):**
+   - Derived notional $N = \lfloor Q L / (L - K) \rfloor$; capped settlement price $S_c = \min(S_T, L)$.
+   - Holder receives $p_h(S_T) = \min\!\big(Q,\; \lfloor N \max(S_c - K, 0) / S_T \rfloor\big)$ BTC.
+   - At $S_T = L$ the holder receives $Q$ BTC (USD $= Q L$). For $S_T > L$, the BTC payout shrinks as $Q L / S_T$ so the holder's USD payout stays **strictly flat at $Q L$** (zero residual BTC delta above the cap). Overflow bound: $N (S_c - K) \le Q L \le 10^{18} < 2^{63} - 1$.
+
+6. **`kind 6` (Inverse Straddle / Strangle, V3 only, $0 < K \le L \le \text{PRICE\_MAX}$, dormant by default):**
+   - $K$ is the put strike and $L$ is the call strike ($K = L$ is a straddle). The put wing ($S_T < K$) and call wing ($S_T > L$) are mutually exclusive, so a **single $1\times$ collateral vault** covers both:
+     $$p_h(S_T) = \begin{cases} \min(Q, Q(K - S_T)/S_T) & S_T < K, \\ 0 & K \le S_T \le L, \\ Q(S_T - L)/S_T & S_T > L. \end{cases}$$
+   - Enforces a 1-day minimum tenor (`86,400 s`) and minimizes over a 16-step interior grid across `[oracle, exchange]` when the desk buys (`side 0`), since fair value is quasi-convex in spot.
+
+7. **Atomic Multi-Leg Netting (`BatchOptionIntentV1`, 2–4 legs):**
+   - Let $C_u = \sum_{i:\,\text{side}_i=0} Q_i$, $C_d = \sum_{i:\,\text{side}_i=1} Q_i$, $P_u = \sum_{i:\,\text{side}_i=1} P_i$, $P_d = \sum_{i:\,\text{side}_i=0} P_i$, and optional builder fee $F = \lfloor (\sum_i P_i) \cdot b / 10{,}000 \rfloor$.
+   - Signed net premium from the user's perspective is $\Delta = P_u + F - P_d$.
+   - If $\Delta \ge 0$: `userDeposit` $= C_u + \Delta$, `userPayout` $= 0$.
+   - If $\Delta < 0$ and $-\Delta > \text{DUST}$: `userDeposit` $= C_u$, `userPayout` $= -\Delta$.
+   - If $0 < -\Delta \le \text{DUST}$ (zero-cost collar dust zone): net $-\Delta$ directly against `userDeposit` $= C_u - (-\Delta)$ (when $> \text{DUST}$) with `userPayout` $= 0$, conserving every satoshi while satisfying `userPayout == 0 || userPayout > DUST` on script.
+   - Since $0 < P_i < Q_i$ on every leg, desk net outlay $C_u + C_d + \text{userPayout} + F - \text{userDeposit}$ is strictly positive in every regime.
 
 ### 2.3 Quant Acceptance Test & Worked Payoff Table
 
@@ -161,8 +179,10 @@ $$\operatorname{Call}_{\text{BTC}}(X) = N(d_1(X)) - \frac{X}{S_0}N(d_2(X)), \qqu
 | **`2`** *(legacy)* | $\dfrac{P_{\mathbb{Q}_{\text{BTC}}}(K) - P_{\mathbb{Q}_{\text{BTC}}}(L)}{K - L}$ | `linearSpreadFairFraction(2, ...)` |
 | **`3`** | $\dfrac{C_{\mathbb{Q}_{\text{BTC}}}(K) - C_{\mathbb{Q}_{\text{BTC}}}(L)}{L - K}$ | `linearSpreadFairFraction(3, ...)` |
 | **`4`** | $\dfrac{L\,\operatorname{Put}_{\text{BTC}}(K) - K\,\operatorname{Put}_{\text{BTC}}(L)}{K - L}$ | `cappedInversePutFairFractionBtc` |
+| **`5`** *(V3)* | $\dfrac{L\,\big(\operatorname{Call}_{\text{BTC}}(K) - \operatorname{Call}_{\text{BTC}}(L)\big)}{L - K}$ | `usdFlatCallSpreadFairFractionBtc` |
+| **`6`** *(V3)* | $\operatorname{Call}_{\text{BTC}}(L) + \operatorname{Put}_{\text{BTC}}(K) - 2\,\operatorname{Put}_{\text{BTC}}(K/2)$ | `strangleFairFractionBtc` |
 
-All five formulas are verified against 4,000-step numerical quadrature to `< 1e-5` in [`protocol/pricing.test.ts`](../protocol/pricing.test.ts). At $L = K/2$, `cappedInversePutFairFractionBtc` reduces **identically** to `limitedPutFairFractionBtc` (`kind 1`).
+All seven formulas are verified against 4,000-step numerical quadrature to `< 1e-5` in [`protocol/pricing.test.ts`](../protocol/pricing.test.ts) and [`protocol/greeks.test.ts`](../protocol/greeks.test.ts). Exact closed-form Greeks (`delta`, `deltaCoin`, `gamma`, `thetaUsdPerDay`, `vegaUsdPerIvPt`, `probItm`) for all kinds `0..6` live in [`protocol/greeks.ts`](../protocol/greeks.ts). At $L = K/2$, `cappedInversePutFairFractionBtc` reduces **identically** to `limitedPutFairFractionBtc` (`kind 1`).
 
 ### 3.3 Deribit Implied-Volatility Surface (`protocol/deribit.ts`)
 

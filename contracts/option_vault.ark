@@ -1,13 +1,13 @@
 pragma arkade ^0.1.0;
 
 import "./dia_csfs.ark";
-import "./payoffs.ark";
+import "./payoffs_v3.ark";
 
-// Shell A: Bilateral OptionVault (RFQ rail).
+// Shell A: Bilateral OptionVault V3 (RFQ rail).
 // Standalone 1-input settlement via dual CSFS (DIA EIP-712 + canonical oraclePk fixing),
-// shared Payoffs module (Covered Call / Discount Certificate, Inverse Put, Put Spread, Call Spread),
-// permissionless batch reboarding for 30-90d tenors, cooperative 2-of-2 early close,
-// and 3-tier void/exit recovery (Arkade refund, L1 backup refund, L1 2-of-2 unilateral).
+// isolated PayoffsV3 module (kinds 0..4 + USD-flat vertical call spread kind 5 + inverse straddle/strangle kind 6),
+// permissionless batch reboarding for 30-180d tenors, cooperative 2-of-2 early close with optional
+// packet(33) expiry deadline (`H2`), and 3-tier void/exit recovery (Arkade refund, L1 backup refund, L1 2-of-2 unilateral).
 contract OptionVault(
   int kind,
   pubkey writerPk,
@@ -26,6 +26,7 @@ contract OptionVault(
   int finalExitDelay
 ) {
   const int DUST = 330;
+  const int CLOSE_DEADLINE_PACKET = 33;
 
   @allow(unsigned-spend-path, "authorized by pinned DIA EIP-712 signature and oraclePk canonical fixing signature")
   function settle(int price, int time, int nonce, int intentExpiry, int diaKey, signature sig, signature oracleSig) {
@@ -33,7 +34,7 @@ contract OptionVault(
     require(tx.numInputs == 1, "vault only");
 
     int st = DiaCsfs.verifyFixing(expiry, oraclePk, price, time, nonce, intentExpiry, diaKey, sig, oracleSig);
-    int ph = Payoffs.holderPayoff(kind, st, strike, limit, collateral);
+    int ph = PayoffsV3.holderPayoff(kind, st, strike, limit, collateral);
 
     int locked = tx.input.current.value;
     require(locked >= collateral, "underfunded");
@@ -68,7 +69,7 @@ contract OptionVault(
     require(checkTime(expiry + voidAfter), "too early to void");
     require(this.activeInputIndex == 0, "vault is input 0");
     require(premium > DUST, "premium");
-    require(premium <= Payoffs.Q_MAX, "premium cap");
+    require(premium <= PayoffsV3.Q_MAX, "premium cap");
     int locked = tx.input.current.value;
     require(locked >= premium, "underfunded");
     int writerBack = locked - premium;
@@ -96,6 +97,12 @@ contract OptionVault(
   }
 
   function close(signature writerSig, signature holderSig) {
+    if (tx.packet.has(CLOSE_DEADLINE_PACKET)) {
+      bytes dl = tx.packet(CLOSE_DEADLINE_PACKET);
+      require(size(dl) == 8, "close deadline size");
+      int closeDeadline = bytes2int(dl);
+      require(closeDeadline > 0 && !checkTime(closeDeadline), "close expired");
+    }
     require(checkSig(writerSig, writerPk), "writer");
     require(checkSig(holderSig, holderPk), "holder");
   }

@@ -1,0 +1,107 @@
+pragma arkade ^0.1.0;
+
+// Atomic 2-to-4 leg netted RFQ fill intent (`SovereignBatchOptionIntentV1`).
+// The user funds a single VTXO with `userDeposit` (sum of client-written collateral + net debit/builder fee).
+// The solver fills all `legCount` OptionVault outputs atomically in one transaction and pays `userPayout`
+// (plus any overfunding change) to `userScript` at `tx.outputs[legCount]`.
+// Solver change and optional builder fee outputs are unconstrained trailing outputs kept by the tx builder.
+contract BatchOptionIntent(
+  pubkey userPk,
+  ScriptPubKey userScript,
+  int userDeposit,
+  int userPayout,
+  int legCount,
+  ScriptPubKey opt0,
+  int col0,
+  ScriptPubKey opt1,
+  int col1,
+  ScriptPubKey opt2,
+  int col2,
+  ScriptPubKey opt3,
+  int col3,
+  int deadline,
+  int exit
+) {
+  const int DUST = 330;
+
+  @allow(unsigned-spend-path, "permissionless atomic multi-leg fill constrained to committed vaults and user payout before deadline")
+  @allow(repeated-inspection, "outputs[2..3] hold either a leg vault or user payout across mutually exclusive legCount branches")
+  function finalize() {
+    require(this.activeInputIndex == 0, "intent is input 0");
+    require(!checkTime(deadline), "expired");
+    require(legCount >= 2 && legCount <= 4, "leg count");
+    require(userDeposit > DUST, "deposit");
+    require(userPayout == 0 || userPayout > DUST, "payout dust");
+
+    int locked = tx.input.current.value;
+    require(locked >= userDeposit, "short deposit");
+    int change = locked - userDeposit;
+
+    require(col0 > DUST, "col0");
+    require(tx.outputs[0].value >= col0, "leg0 value");
+    require(tx.outputs[0].script == opt0, "leg0 script");
+
+    require(col1 > DUST, "col1");
+    require(tx.outputs[1].value >= col1, "leg1 value");
+    require(tx.outputs[1].script == opt1, "leg1 script");
+
+    if (legCount >= 3) {
+      require(col2 > DUST, "col2");
+      require(tx.outputs[2].value >= col2, "leg2 value");
+      require(tx.outputs[2].script == opt2, "leg2 script");
+    } else {
+      require(col2 == 0, "unused col2");
+    }
+
+    if (legCount == 4) {
+      require(col3 > DUST, "col3");
+      require(tx.outputs[3].value >= col3, "leg3 value");
+      require(tx.outputs[3].script == opt3, "leg3 script");
+    } else {
+      require(col3 == 0, "unused col3");
+    }
+
+    if (userPayout > 0 || change > DUST) {
+      int userTotal = userPayout + change;
+      if (legCount == 2) {
+        require(tx.outputs[2].value >= userTotal, "user payout");
+        require(tx.outputs[2].script == userScript, "user script");
+      }
+      if (legCount == 3) {
+        require(tx.outputs[3].value >= userTotal, "user payout");
+        require(tx.outputs[3].script == userScript, "user script");
+      }
+      if (legCount == 4) {
+        require(tx.outputs[4].value >= userTotal, "user payout");
+        require(tx.outputs[4].script == userScript, "user script");
+      }
+    }
+  }
+
+  private function refundToUser() {
+    require(tx.numInputs == 1, "one input");
+    require(checkTime(deadline), "open");
+    require(tx.outputs[0].value >= tx.input.current.value, "refund");
+    require(tx.outputs[0].script == userScript, "user");
+  }
+
+  @allow(unsigned-spend-path, "permissionless wall-clock refund after deadline pays userScript")
+  function cancel() {
+    refundToUser();
+  }
+
+  @allow(unsigned-spend-path, "permissionless CLTV refund for executord after deadline pays userScript")
+  function cancelAuto() {
+    refundToUser();
+  }
+
+  function cancelCltv(signature opSig) tapscript {
+    require(after(deadline));
+    require(checkSig(opSig, tweak(operator, cancelAuto)));
+  }
+
+  function unilateral(signature userSig) tapscript {
+    require(older(exit));
+    require(checkSig(userSig, userPk));
+  }
+}

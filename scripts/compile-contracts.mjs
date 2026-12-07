@@ -6,6 +6,7 @@ import { compileContract } from "../contracts/compile.mjs";
 
 const DEFAULT_CONTRACTS = [
   "option_intent.ark",
+  "batch_option_intent.ark",
   "option_vault.ark",
   "tokenized_pool.ark",
   "hashprice_position.ark",

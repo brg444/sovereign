@@ -309,10 +309,16 @@ func TestOptionVaultSettleAllKindsWithRealDIA(t *testing.T) {
 	const oneBtc int64 = 100_000_000
 	const callPrem int64 = 1_500_000
 
-	// 0a. OTM (strike $65,000 > $58,728.26): writer keeps 100%
+	// 0a. OTM (strike $65,000 > $58,728.26): writer keeps 100% (verify V3 + frozen V2 + frozen V1 parity)
 	ccOtm := compileArtifact(t, art, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d1.expiry), keys)
+	const wantTsVaultV3PkScript = "5120fcf038d91ede426d63c1c044df4eea7fa9807b3c1a6d01217371772a89118fd9"
+	if got := hex.EncodeToString(ccOtm.pkScript); got != wantTsVaultV3PkScript {
+		t.Fatalf("Go/TS OptionVault V3 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultV3PkScript)
+	}
+	artV2Parity := loadArtifact(t, "legacy/option_vault_v2.artifact.json")
+	ccOtmV2 := compileArtifact(t, artV2Parity, optionVaultArgs(0, writer.PubKey(), holder.PubKey(), oracle.PubKey(), backup.PubKey(), writerScript, holderScript, 6_500_000, 0, oneBtc, callPrem, d1.expiry), keys)
 	const wantTsVaultV2PkScript = "5120865f6d0b1a822266afb35a1d091f14d0235dbb2117e603330d2c1280930165e5"
-	if got := hex.EncodeToString(ccOtm.pkScript); got != wantTsVaultV2PkScript {
+	if got := hex.EncodeToString(ccOtmV2.pkScript); got != wantTsVaultV2PkScript {
 		t.Fatalf("Go/TS OptionVault V2 pkScript parity mismatch:\n  go=%s\n  ts=%s", got, wantTsVaultV2PkScript)
 	}
 	artV1Parity := loadArtifact(t, "legacy/option_vault_v1.artifact.json")

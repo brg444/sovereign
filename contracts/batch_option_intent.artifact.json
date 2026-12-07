@@ -1,0 +1,489 @@
+{
+  "formatVersion": 1,
+  "contractName": "BatchOptionIntent",
+  "constructorInputs": [
+    {
+      "name": "userPk",
+      "type": "pubkey"
+    },
+    {
+      "name": "userScript",
+      "type": "ScriptPubKey"
+    },
+    {
+      "name": "userDeposit",
+      "type": "int"
+    },
+    {
+      "name": "userPayout",
+      "type": "int"
+    },
+    {
+      "name": "legCount",
+      "type": "int"
+    },
+    {
+      "name": "opt0",
+      "type": "ScriptPubKey"
+    },
+    {
+      "name": "col0",
+      "type": "int"
+    },
+    {
+      "name": "opt1",
+      "type": "ScriptPubKey"
+    },
+    {
+      "name": "col1",
+      "type": "int"
+    },
+    {
+      "name": "opt2",
+      "type": "ScriptPubKey"
+    },
+    {
+      "name": "col2",
+      "type": "int"
+    },
+    {
+      "name": "opt3",
+      "type": "ScriptPubKey"
+    },
+    {
+      "name": "col3",
+      "type": "int"
+    },
+    {
+      "name": "deadline",
+      "type": "int"
+    },
+    {
+      "name": "exit",
+      "type": "int"
+    }
+  ],
+  "functions": [
+    {
+      "name": "finalize",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "<col3>",
+          "<col2>",
+          "<col1>",
+          "<col0>",
+          "<legCount>",
+          "<userPayout>",
+          "<userDeposit>",
+          "<userScript.version>",
+          "<userScript.program>",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "0",
+          "OP_NUMEQUALVERIFY",
+          "<deadline>",
+          "OP_CHECKTIME",
+          "OP_NOT",
+          "OP_VERIFY",
+          "OP_4",
+          "OP_PICK",
+          "2",
+          "OP_GREATERTHANOREQUAL",
+          "OP_IF",
+          "OP_4",
+          "OP_PICK",
+          "4",
+          "OP_LESSTHANOREQUAL",
+          "OP_ELSE",
+          "OP_0",
+          "OP_ENDIF",
+          "OP_VERIFY",
+          "OP_2",
+          "OP_PICK",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_VERIFY",
+          "OP_3",
+          "OP_PICK",
+          "0",
+          "OP_NUMEQUAL",
+          "OP_IF",
+          "OP_1",
+          "OP_ELSE",
+          "OP_3",
+          "OP_PICK",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_ENDIF",
+          "OP_VERIFY",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_DUP",
+          "OP_4",
+          "OP_PICK",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "OP_3",
+          "OP_ROLL",
+          "OP_SUB",
+          "OP_5",
+          "OP_PICK",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_VERIFY",
+          "0",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_6",
+          "OP_ROLL",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "0",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "<opt0.version>",
+          "<opt0.program>",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_5",
+          "OP_PICK",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_VERIFY",
+          "1",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_6",
+          "OP_ROLL",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "1",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "<opt1.version>",
+          "<opt1.program>",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_4",
+          "OP_PICK",
+          "3",
+          "OP_GREATERTHANOREQUAL",
+          "OP_IF",
+          "OP_5",
+          "OP_PICK",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_VERIFY",
+          "2",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_6",
+          "OP_PICK",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "2",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "<opt2.version>",
+          "<opt2.program>",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_ELSE",
+          "OP_5",
+          "OP_PICK",
+          "0",
+          "OP_NUMEQUALVERIFY",
+          "OP_ENDIF",
+          "OP_4",
+          "OP_PICK",
+          "4",
+          "OP_NUMEQUAL",
+          "OP_IF",
+          "OP_6",
+          "OP_PICK",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_VERIFY",
+          "3",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_7",
+          "OP_PICK",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "3",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "<opt3.version>",
+          "<opt3.program>",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_ELSE",
+          "OP_6",
+          "OP_PICK",
+          "0",
+          "OP_NUMEQUALVERIFY",
+          "OP_ENDIF",
+          "OP_3",
+          "OP_PICK",
+          "0",
+          "OP_GREATERTHAN",
+          "OP_IF",
+          "OP_1",
+          "OP_ELSE",
+          "OP_DUP",
+          "330",
+          "OP_GREATERTHAN",
+          "OP_ENDIF",
+          "OP_IF",
+          "OP_3",
+          "OP_PICK",
+          "OP_OVER",
+          "OP_ADD",
+          "OP_5",
+          "OP_PICK",
+          "2",
+          "OP_NUMEQUAL",
+          "OP_IF",
+          "2",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_OVER",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "2",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "OP_5",
+          "OP_PICK",
+          "OP_5",
+          "OP_PICK",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_ENDIF",
+          "OP_5",
+          "OP_PICK",
+          "3",
+          "OP_NUMEQUAL",
+          "OP_IF",
+          "3",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_OVER",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "3",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "OP_5",
+          "OP_PICK",
+          "OP_5",
+          "OP_PICK",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_ENDIF",
+          "OP_5",
+          "OP_PICK",
+          "4",
+          "OP_NUMEQUAL",
+          "OP_IF",
+          "4",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_OVER",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "4",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "OP_5",
+          "OP_PICK",
+          "OP_5",
+          "OP_PICK",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_ENDIF",
+          "OP_DROP",
+          "OP_ENDIF",
+          "OP_2DROP",
+          "OP_2DROP",
+          "OP_2DROP",
+          "OP_DROP",
+          "OP_1"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "finalize",
+          "witness": [
+            {
+              "name": "serverSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            },
+            {
+              "name": "emulatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<SERVER_KEY>",
+            "OP_CHECKSIGVERIFY",
+            "<EMULATOR_KEY:finalize>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_INSPECTNUMINPUTS",
+          "1",
+          "OP_NUMEQUALVERIFY",
+          "<deadline>",
+          "OP_CHECKTIME",
+          "OP_VERIFY",
+          "0",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "0",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "<userScript.version>",
+          "<userScript.program>",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_1"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "cancel",
+          "witness": [
+            {
+              "name": "serverSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            },
+            {
+              "name": "emulatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<SERVER_KEY>",
+            "OP_CHECKSIGVERIFY",
+            "<EMULATOR_KEY:cancel>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cancelAuto",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_INSPECTNUMINPUTS",
+          "1",
+          "OP_NUMEQUALVERIFY",
+          "<deadline>",
+          "OP_CHECKTIME",
+          "OP_VERIFY",
+          "0",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "0",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "<userScript.version>",
+          "<userScript.program>",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_1"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "cancelCltv",
+          "witness": [
+            {
+              "name": "serverSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            },
+            {
+              "name": "emulatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<deadline>",
+            "OP_CHECKLOCKTIMEVERIFY",
+            "OP_DROP",
+            "<SERVER_KEY>",
+            "OP_CHECKSIGVERIFY",
+            "<EMULATOR_KEY:cancelAuto>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateral",
+      "leaves": [
+        {
+          "name": "unilateral",
+          "witness": [
+            {
+              "name": "userSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "<exit>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<userPk>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "source": {
+    "entry": "batch_option_intent.ark",
+    "files": {
+      "batch_option_intent.ark": "pragma arkade ^0.1.0;\n\n// Atomic 2-to-4 leg netted RFQ fill intent (`SovereignBatchOptionIntentV1`).\n// The user funds a single VTXO with `userDeposit` (sum of client-written collateral + net debit/builder fee).\n// The solver fills all `legCount` OptionVault outputs atomically in one transaction and pays `userPayout`\n// (plus any overfunding change) to `userScript` at `tx.outputs[legCount]`.\n// Solver change and optional builder fee outputs are unconstrained trailing outputs kept by the tx builder.\ncontract BatchOptionIntent(\n  pubkey userPk,\n  ScriptPubKey userScript,\n  int userDeposit,\n  int userPayout,\n  int legCount,\n  ScriptPubKey opt0,\n  int col0,\n  ScriptPubKey opt1,\n  int col1,\n  ScriptPubKey opt2,\n  int col2,\n  ScriptPubKey opt3,\n  int col3,\n  int deadline,\n  int exit\n) {\n  const int DUST = 330;\n\n  @allow(unsigned-spend-path, \"permissionless atomic multi-leg fill constrained to committed vaults and user payout before deadline\")\n  @allow(repeated-inspection, \"outputs[2..3] hold either a leg vault or user payout across mutually exclusive legCount branches\")\n  function finalize() {\n    require(this.activeInputIndex == 0, \"intent is input 0\");\n    require(!checkTime(deadline), \"expired\");\n    require(legCount >= 2 && legCount <= 4, \"leg count\");\n    require(userDeposit > DUST, \"deposit\");\n    require(userPayout == 0 || userPayout > DUST, \"payout dust\");\n\n    int locked = tx.input.current.value;\n    require(locked >= userDeposit, \"short deposit\");\n    int change = locked - userDeposit;\n\n    require(col0 > DUST, \"col0\");\n    require(tx.outputs[0].value >= col0, \"leg0 value\");\n    require(tx.outputs[0].script == opt0, \"leg0 script\");\n\n    require(col1 > DUST, \"col1\");\n    require(tx.outputs[1].value >= col1, \"leg1 value\");\n    require(tx.outputs[1].script == opt1, \"leg1 script\");\n\n    if (legCount >= 3) {\n      require(col2 > DUST, \"col2\");\n      require(tx.outputs[2].value >= col2, \"leg2 value\");\n      require(tx.outputs[2].script == opt2, \"leg2 script\");\n    } else {\n      require(col2 == 0, \"unused col2\");\n    }\n\n    if (legCount == 4) {\n      require(col3 > DUST, \"col3\");\n      require(tx.outputs[3].value >= col3, \"leg3 value\");\n      require(tx.outputs[3].script == opt3, \"leg3 script\");\n    } else {\n      require(col3 == 0, \"unused col3\");\n    }\n\n    if (userPayout > 0 || change > DUST) {\n      int userTotal = userPayout + change;\n      if (legCount == 2) {\n        require(tx.outputs[2].value >= userTotal, \"user payout\");\n        require(tx.outputs[2].script == userScript, \"user script\");\n      }\n      if (legCount == 3) {\n        require(tx.outputs[3].value >= userTotal, \"user payout\");\n        require(tx.outputs[3].script == userScript, \"user script\");\n      }\n      if (legCount == 4) {\n        require(tx.outputs[4].value >= userTotal, \"user payout\");\n        require(tx.outputs[4].script == userScript, \"user script\");\n      }\n    }\n  }\n\n  private function refundToUser() {\n    require(tx.numInputs == 1, \"one input\");\n    require(checkTime(deadline), \"open\");\n    require(tx.outputs[0].value >= tx.input.current.value, \"refund\");\n    require(tx.outputs[0].script == userScript, \"user\");\n  }\n\n  @allow(unsigned-spend-path, \"permissionless wall-clock refund after deadline pays userScript\")\n  function cancel() {\n    refundToUser();\n  }\n\n  @allow(unsigned-spend-path, \"permissionless CLTV refund for executord after deadline pays userScript\")\n  function cancelAuto() {\n    refundToUser();\n  }\n\n  function cancelCltv(signature opSig) tapscript {\n    require(after(deadline));\n    require(checkSig(opSig, tweak(operator, cancelAuto)));\n  }\n\n  function unilateral(signature userSig) tapscript {\n    require(older(exit));\n    require(checkSig(userSig, userPk));\n  }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.1.0",
+    "options": {
+      "optimize": true
+    }
+  },
+  "fingerprint": "sha256:d71b04652d30cf368afa9c3630565adec06d32b912e9dec9c4a77d233a146c40"
+}

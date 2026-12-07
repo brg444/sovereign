@@ -214,6 +214,7 @@ test("committed contract artifacts match compiled .ark sources", async () => {
   const entries = readdirSync(dir).sort();
   const artifactFiles = entries.filter((name) => name.endsWith(".artifact.json"));
   assert.deepEqual(artifactFiles, [
+    "batch_option_intent.artifact.json",
     "hashprice_position.artifact.json",
     "option_intent.artifact.json",
     "option_vault.artifact.json",
