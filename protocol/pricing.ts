@@ -76,6 +76,46 @@ export function cappedInversePutFairFractionBtc(
 }
 
 /**
+ * Exact Black-Scholes fair value fraction (of `collateral` Q BTC) for a USD-flat vertical
+ * call spread (`contracts/payoffs_v3.ark` kind 5, `0 < K < L`):
+ *   notional N = Q * L / (L - K)
+ *   BTC payout = N * max(min(S_T, L) - K, 0) / S_T  (peaks at Q when S_T = L)
+ *   USD payout = N * (max(S_T - K, 0) - max(S_T - L, 0))  (exact flat Q * L cap for S_T >= L)
+ *   V_BTC / Q  = L * (Call_BTC(K) - Call_BTC(L)) / (L - K)
+ */
+export function usdFlatCallSpreadFairFractionBtc(
+  spot: number,
+  strike: number,
+  limit: number,
+  years: number,
+  vol: number,
+): number {
+  if (!(spot > 0) || !(strike > 0) || !(limit > strike)) return 0;
+  const cK = callFairFractionBtc(spot, strike, years, vol);
+  const cL = callFairFractionBtc(spot, limit, years, vol);
+  return Math.max(0, Math.min(1, (limit * (cK - cL)) / (limit - strike)));
+}
+
+/**
+ * Exact Black-Scholes fair value fraction (of `collateral` Q BTC) for a single-vault
+ * bounded inverse straddle/strangle (`contracts/payoffs_v3.ark` kind 6, `0 < K_p <= K_c`):
+ *   disjoint tails share 1x collateral Q:
+ *   V_BTC / Q = Call_BTC(K_c) + LimitedPut_BTC(K_p)
+ */
+export function strangleFairFractionBtc(
+  spot: number,
+  putStrike: number,
+  callStrike: number,
+  years: number,
+  vol: number,
+): number {
+  if (!(spot > 0) || !(putStrike > 0) || !(callStrike >= putStrike)) return 0;
+  const putLeg = limitedPutFairFractionBtc(spot, putStrike, years, vol);
+  const callLeg = callFairFractionBtc(spot, callStrike, years, vol);
+  return Math.max(0, Math.min(1, putLeg + callLeg));
+}
+
+/**
  * BTC-measure expectations (`r = 0`, where numeraire change `dQ_BTC/dQ_USD = S_T/S_0`
  * gives `S_T = S_0 * exp(+0.5 * s^2 + s * W)` with `s = vol * sqrt(years)`):
  *   E^{Q_BTC}[max(K - S_T, 0)] = K * N(-d1) - S_0 * exp(s^2) * N(-(d1 + s))
@@ -140,6 +180,8 @@ export function optionFairFraction(input: {
   if (kind === 0) return callFairFractionBtc(spotCents, strikeCents, years, vol);
   if (kind === 1) return limitedPutFairFractionBtc(spotCents, strikeCents, years, vol);
   if (kind === 4) return cappedInversePutFairFractionBtc(spotCents, strikeCents, limitCents, years, vol);
+  if (kind === 5) return usdFlatCallSpreadFairFractionBtc(spotCents, strikeCents, limitCents, years, vol);
+  if (kind === 6) return strangleFairFractionBtc(spotCents, strikeCents, limitCents, years, vol);
   return linearSpreadFairFraction(kind, spotCents, strikeCents, limitCents, years, vol);
 }
 

@@ -16,6 +16,7 @@ import {
 } from "./constants.ts";
 import { bytesToHex, hexToBytes, xOnly } from "./hex.ts";
 import { exitSequence, intentProgram, optionVaultProgram } from "./option-programs.ts";
+import { kindAllowedInProgram } from "./kinds.ts";
 import { validatePayoffParams } from "./payoff.ts";
 
 export type Terms = {
@@ -27,7 +28,10 @@ export type Terms = {
   /** 0 for kinds 0 & 1; Protection Limit for kinds 2 & 4; Cap for kind 3. */
   limit: bigint;
   collateral: bigint;
+  /** Underlying OptionVault premium in sats. */
   premium: bigint;
+  /** Optional OptionIntentV1 premium (`premium - fee` on side 0, `premium + fee` on side 1) for single-desk builder fees. */
+  intentPremium?: bigint;
   expiry: bigint;
   deadline: bigint;
   exit: bigint;
@@ -177,6 +181,10 @@ export function bindContracts(terms: Terms): Bound {
   if (terms.premium <= DUST_SATS || terms.premium > Q_MAX) {
     throw new Error(`premium out of range: ${terms.premium}`);
   }
+  const intentPremium = terms.intentPremium ?? terms.premium;
+  if (intentPremium <= DUST_SATS || intentPremium > Q_MAX) {
+    throw new Error(`intentPremium out of range: ${intentPremium}`);
+  }
   if (!terms.oraclePk) {
     throw new Error("oraclePk is required for OptionVault");
   }
@@ -212,8 +220,9 @@ export function bindContracts(terms: Terms): Bound {
     server: serverKey,
   };
   const programId = terms.programId ?? OPTION_VAULT_PROGRAM_ID;
-  if (programId === OPTION_VAULT_V1_PROGRAM_ID && terms.kind === 4) {
-    throw new Error("kind 4 requires SovereignOptionVaultV2");
+  if (!kindAllowedInProgram(terms.kind, programId)) {
+    const required = terms.kind >= 5 ? "SovereignOptionVaultV3" : "SovereignOptionVaultV2";
+    throw new Error(`kind ${terms.kind} requires ${required} (not supported by ${programId})`);
   }
   const vaultScript = new arkade.ArkadeProgramScript(optionVaultProgram(programId), vaultArgs, keys);
 
@@ -228,7 +237,7 @@ export function bindContracts(terms: Terms): Bound {
     ...scriptArg("optionScript", vaultScript.tweakedPublicKey),
     side: BigInt(terms.side),
     collateral: terms.collateral,
-    premium: terms.premium,
+    premium: intentPremium,
     deadline: terms.deadline,
     exit: exitSequence(terms.exit),
     server: serverKey,

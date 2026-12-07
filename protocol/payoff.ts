@@ -1,7 +1,8 @@
 import { DUST_SATS, PRICE_MAX, Q_MAX, type OptionKind } from "./constants.ts";
+import { isOptionKind, validKindStrikeLimit } from "./kinds.ts";
 
 /**
- * Exact BigInt mirror of `contracts/payoffs.ark`.
+ * Exact BigInt mirror of `contracts/payoffs.ark` (kinds 0..4) and `contracts/payoffs_v3.ark` (kinds 0..6).
  * All division truncates toward zero.
  */
 export function validatePayoffParams(input: {
@@ -11,7 +12,7 @@ export function validatePayoffParams(input: {
   collateral: bigint;
 }): void {
   const { kind, strike, limit, collateral } = input;
-  if (kind !== 0 && kind !== 1 && kind !== 2 && kind !== 3 && kind !== 4) {
+  if (!isOptionKind(kind)) {
     throw new Error(`unsupported kind ${kind}`);
   }
   if (strike <= 0n || strike > PRICE_MAX) {
@@ -20,14 +21,11 @@ export function validatePayoffParams(input: {
   if (collateral <= DUST_SATS || collateral > Q_MAX) {
     throw new Error(`collateral out of range: ${collateral}`);
   }
-  if ((kind === 0 || kind === 1) && limit !== 0n) {
-    throw new Error(`limit must be 0 for kind ${kind}`);
-  }
-  if ((kind === 2 || kind === 4) && (limit <= 0n || limit >= strike)) {
-    throw new Error(`put limit must sit in (0, strike): ${limit}`);
-  }
-  if (kind === 3 && (limit <= strike || limit > PRICE_MAX)) {
-    throw new Error(`call spread cap must sit in (strike, PRICE_MAX]: ${limit}`);
+  if (!validKindStrikeLimit(kind, strike, limit)) {
+    if (kind === 0 || kind === 1) throw new Error(`limit must be 0 for kind ${kind}`);
+    if (kind === 2 || kind === 4) throw new Error(`put limit must sit in (0, strike): ${limit}`);
+    if (kind === 3 || kind === 5) throw new Error(`call spread cap must sit in (strike, PRICE_MAX]: ${limit}`);
+    throw new Error(`strangle call strike must sit in [strike, PRICE_MAX]: ${limit}`);
   }
 }
 
@@ -62,6 +60,20 @@ export function holderPayoff(input: {
     else if (st < strike) {
       const notional = (collateral * limit) / (strike - limit);
       ph = (notional * (strike - st)) / st;
+      if (ph > collateral) ph = collateral;
+    }
+  } else if (kind === 5) {
+    if (st > strike) {
+      const capped = st > limit ? limit : st;
+      const notional = (collateral * limit) / (limit - strike);
+      ph = (notional * (capped - strike)) / st;
+      if (ph > collateral) ph = collateral;
+    }
+  } else if (kind === 6) {
+    if (st > limit) {
+      ph = (collateral * (st - limit)) / st;
+    } else if (st < strike) {
+      ph = (collateral * (strike - st)) / st;
       if (ph > collateral) ph = collateral;
     }
   }

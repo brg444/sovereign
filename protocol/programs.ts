@@ -9,6 +9,8 @@ import {
 } from "./constants.ts";
 
 export {
+  BATCH_OPTION_INTENT_ARTIFACT,
+  batchIntentProgram,
   exitSequence,
   intentProgram,
   OPTION_INTENT_ARTIFACT,

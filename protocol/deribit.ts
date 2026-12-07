@@ -1,4 +1,5 @@
 import type { OptionKind, OptionSide } from "./constants.ts";
+import { isCallLikeKind } from "./kinds.ts";
 import { quoteOptionPremium } from "./pricing.ts";
 
 /**
@@ -142,14 +143,23 @@ export function deribitOptionQuote(input: {
   vol?: number | null;
   spreadBps?: number;
 }): { fairSats: bigint; premiumSats: bigint; fairFraction: number; vol: number } | null {
-  const isCall = input.kind === 0 || input.kind === 3;
-  const vol = input.vol ?? optionVol({
-    points: input.points,
-    strikeUsd: input.strikeCents / 100,
-    expiry: input.expiry,
-    call: isCall,
-    now: input.now,
-  });
+  let vol = input.vol ?? null;
+  if (vol == null) {
+    if (input.kind === 6) {
+      const pVol = optionVol({ points: input.points, strikeUsd: input.strikeCents / 100, expiry: input.expiry, call: false, now: input.now });
+      const cVol = optionVol({ points: input.points, strikeUsd: input.limitCents / 100, expiry: input.expiry, call: true, now: input.now });
+      if (pVol != null && cVol != null) vol = input.side === 0 ? Math.min(pVol, cVol) : Math.max(pVol, cVol);
+      else vol = pVol ?? cVol;
+    } else {
+      vol = optionVol({
+        points: input.points,
+        strikeUsd: input.strikeCents / 100,
+        expiry: input.expiry,
+        call: isCallLikeKind(input.kind),
+        now: input.now,
+      });
+    }
+  }
   if (vol == null) return null;
   const quoted = quoteOptionPremium({
     kind: input.kind,

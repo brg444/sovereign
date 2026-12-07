@@ -5,11 +5,23 @@ export const POSITION_TAG = "sovereign-option";
 export const POOL_TAG = "sovereign-pool";
 export const HASHPRICE_POOL_TAG = "sovereign-hashprice-position";
 export const OPTION_VAULT_V1_PROGRAM_ID = "SovereignOptionVaultV1";
-export const OPTION_VAULT_PROGRAM_ID = "SovereignOptionVaultV2";
+export const OPTION_VAULT_V2_PROGRAM_ID = "SovereignOptionVaultV2";
+export const OPTION_VAULT_V3_PROGRAM_ID = "SovereignOptionVaultV3";
+export const OPTION_VAULT_PROGRAM_ID = OPTION_VAULT_V2_PROGRAM_ID;
 export const SUPPORTED_OPTION_VAULT_PROGRAM_IDS = [
   OPTION_VAULT_V1_PROGRAM_ID,
-  OPTION_VAULT_PROGRAM_ID,
+  OPTION_VAULT_V2_PROGRAM_ID,
+  OPTION_VAULT_V3_PROGRAM_ID,
 ] as const;
+export const OPTION_INTENT_V1_PROGRAM_ID = "SovereignOptionIntentV1";
+export const BATCH_OPTION_INTENT_V1_PROGRAM_ID = "SovereignBatchOptionIntentV1";
+export const SUPPORTED_OPTION_INTENT_PROGRAM_IDS = [
+  OPTION_INTENT_V1_PROGRAM_ID,
+] as const;
+export const CLOSE_DEADLINE_PACKET_TYPE = 33;
+export const CLOSE_QUOTE_TTL_S = 30;
+export const CLOSE_CUTOFF_S = 900; // 15 minutes before expiry (well outside 90s oracle staleness window)
+export const DEFAULT_MAX_BUILDER_FEE_BPS = 500; // 5% of option premium default desk cap
 export const TOKENIZED_POOL_V1_PROGRAM_ID = "SovereignTokenizedPoolV1";
 export const TOKENIZED_POOL_PROGRAM_ID = "SovereignTokenizedPoolV2";
 export const SUPPORTED_TOKENIZED_POOL_PROGRAM_IDS = [
@@ -33,14 +45,16 @@ export const PRICE_MAX = 1_000_000_000n; // $10,000,000 in USD cents
 export const DEFAULT_RELAYS = ["wss://nostr.arkade.sh"];
 
 /**
- * Sovereign option payoff kinds (mirrors contracts/payoffs.ark):
+ * Sovereign option payoff kinds (mirrors contracts/payoffs.ark & contracts/payoffs_v3.ark):
  *   0: BTC/USD Covered Call / Bitcoin Discount Certificate (limit = 0)
  *   1: BTC/USD Inverse Limited Put (limit = 0; implicit floor at strike / 2)
  *   2: Bounded Put Spread (legacy linear-in-BTC; 0 < limit < strike)
- *   3: Bounded Call Spread (strike < limit <= PRICE_MAX; limit = Cap)
- *   4: Capped Inverse Put (0 < limit < strike; linear in USD between strike and limit)
+ *   3: Bounded Call Spread (linear-in-BTC; strike < limit <= PRICE_MAX)
+ *   4: Capped Inverse Put (0 < limit < strike; flat USD floor on [limit, strike])
+ *   5: USD-Flat Vertical Call Spread (V3; strike < limit <= PRICE_MAX; flat USD cap above limit)
+ *   6: Bounded Inverse Straddle / Strangle (V3; 0 < strike <= limit <= PRICE_MAX; 1x collateral)
  */
-export type OptionKind = 0 | 1 | 2 | 3 | 4;
+export type OptionKind = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 /**
  * RFQ intent direction (mirrors contracts/option_intent.ark):

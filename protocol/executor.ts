@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { arkade } from "@arkade-os/sdk";
 
 import { bytesToHex, xOnly } from "./hex.ts";
+import type { BoundBatchIntent } from "./batch.ts";
 import type { Bound, BoundHashpricePosition, BoundPool } from "./contracts.ts";
 
 export type Delegation = {
@@ -69,6 +70,71 @@ export function cancelIntentTemplate(artifactId: string) {
             side: "<side>",
             collateral: "<collateral>",
             premium: "<premium>",
+            deadline: "<deadline>",
+            exit: "<exit>",
+          },
+        },
+        spend: { function: "cancelAuto", leaf: "cancelCltv" },
+      },
+    ],
+    outputs: [
+      {
+        name: "refund",
+        index: 0,
+        value: { from: "intent" },
+        locking: "5120<user_program>",
+      },
+    ],
+    packets: { output_index: 1 },
+  };
+}
+
+/** Auto-cancel template for slim `SovereignBatchOptionIntentV1` (`cancelAuto` / `cancelCltv`, 20 flattened args). */
+export function cancelBatchIntentTemplate(artifactId: string) {
+  return {
+    format: "template/v1",
+    type: "virtual",
+    variables: {
+      user_pk: "pubkey",
+      user_program: "bytes32",
+      user_deposit: "int",
+      user_payout: "int",
+      leg_count: "int",
+      opt0_program: "bytes32",
+      col0: "int",
+      opt1_program: "bytes32",
+      col1: "int",
+      opt2_program: "bytes32",
+      col2: "int",
+      opt3_program: "bytes32",
+      col3: "int",
+      deadline: "int",
+      exit: "int",
+    },
+    inputs: [
+      {
+        name: "intent",
+        contract: {
+          definition: { artifact: artifactId },
+          arguments: {
+            userPk: "<user_pk>",
+            "userScript.program": "<user_program>",
+            "userScript.version": "01",
+            userDeposit: "<user_deposit>",
+            userPayout: "<user_payout>",
+            legCount: "<leg_count>",
+            "opt0.program": "<opt0_program>",
+            "opt0.version": "01",
+            col0: "<col0>",
+            "opt1.program": "<opt1_program>",
+            "opt1.version": "01",
+            col1: "<col1>",
+            "opt2.program": "<opt2_program>",
+            "opt2.version": "01",
+            col2: "<col2>",
+            "opt3.program": "<opt3_program>",
+            "opt3.version": "01",
+            col3: "<col3>",
             deadline: "<deadline>",
             exit: "<exit>",
           },
@@ -250,6 +316,29 @@ export function cancelIntentDelegation(templateId: string, bound: Bound): Delega
   };
 }
 
+export function cancelBatchIntentDelegation(templateId: string, bound: BoundBatchIntent): Delegation {
+  return {
+    templateId,
+    variables: {
+      user_pk: compressedEvenKeyHex(bound.intent.userPk as Uint8Array),
+      user_program: bytesToHex(bound.intent["userScript.program"] as Uint8Array),
+      user_deposit: scriptNumHex(bound.intent.userDeposit as bigint),
+      user_payout: scriptNumHex(bound.intent.userPayout as bigint),
+      leg_count: scriptNumHex(bound.intent.legCount as bigint),
+      opt0_program: bytesToHex(bound.intent["opt0.program"] as Uint8Array),
+      col0: scriptNumHex(bound.intent.col0 as bigint),
+      opt1_program: bytesToHex(bound.intent["opt1.program"] as Uint8Array),
+      col1: scriptNumHex(bound.intent.col1 as bigint),
+      opt2_program: bytesToHex(bound.intent["opt2.program"] as Uint8Array),
+      col2: scriptNumHex(bound.intent.col2 as bigint),
+      opt3_program: bytesToHex(bound.intent["opt3.program"] as Uint8Array),
+      col3: scriptNumHex(bound.intent.col3 as bigint),
+      deadline: scriptNumHex(bound.intent.deadline as bigint),
+      exit: scriptNumHex(bound.intent.exit as bigint),
+    },
+  };
+}
+
 export function reboardVaultDelegation(templateId: string, bound: Bound): Delegation {
   return {
     templateId,
@@ -398,6 +487,13 @@ export function reboardHashpriceDelegation(templateId: string, bound: BoundHashp
   };
 }
 
+export function reboardVaultTemplateName(programId: string): string {
+  if (programId === "SovereignOptionVaultV1") return "reboard_vault";
+  if (programId === "SovereignOptionVaultV2") return "reboard_vault_v2";
+  if (programId === "SovereignOptionVaultV3") return "reboard_vault_v3";
+  return `reboard_${programId.toLowerCase()}`;
+}
+
 export function artifactHash(artifact: arkade.ContractArtifact): string {
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(artifact))));
 }
@@ -446,7 +542,8 @@ export class Executor {
     artifact: arkade.ContractArtifact,
     buildTemplate: (artifactId: string) => Record<string, unknown>,
   ): Promise<string | null> {
-    const cached = this.templates.get(name);
+    const cacheKey = `${name}:${artifactHash(artifact)}`;
+    const cached = this.templates.get(cacheKey);
     if (cached) return cached;
     try {
       const aRes = await fetch(`${this.url}/v1/artifact`, {
@@ -475,7 +572,7 @@ export class Executor {
       const tBody = (await tRes.json()) as { template?: { id?: string }; id?: string };
       const templateId = tBody.template?.id ?? tBody.id;
       if (!templateId) return null;
-      this.templates.set(name, templateId);
+      this.templates.set(cacheKey, templateId);
       return templateId;
     } catch (err) {
       console.warn(`[executor] ensureTemplate ${name} failed:`, err instanceof Error ? err.message : String(err));

@@ -18,7 +18,7 @@ import {
 } from "@arkade-os/sdk";
 import { base64 } from "@scure/base";
 
-import { DUST_SATS } from "./constants.ts";
+import { CLOSE_DEADLINE_PACKET_TYPE, DUST_SATS } from "./constants.ts";
 import { centsOf, diaKeyIndex } from "./dia.ts";
 import { bin2num, num2bin } from "./fixing.ts";
 import { bytesToHex } from "./hex.ts";
@@ -401,6 +401,82 @@ export function buildOptionRefund(input: {
 }): Built {
   const outputs = refundOutputs(BigInt(input.vault.coin.value), input.premium, input.holderScript, input.writerScript);
   return build([{ script: input.vault.script, fn: "refund", coin: input.vault.coin }], outputs, [], input.checkpoint);
+}
+
+/**
+ * Canonical cooperative early-close outputs for `OptionVault.close(writerSig, holderSig)`.
+ * Strictly refuses non-zero dust outputs (`0 < amt <= DUST_SATS`) rather than silently folding sats (`M5`).
+ * Canonical order: holder first (when > 0), writer second (when > 0).
+ */
+export function closeOutputs(
+  locked: bigint,
+  holderAmt: bigint,
+  holderScript: Uint8Array,
+  writerScript: Uint8Array,
+): { script: Uint8Array; amount: bigint }[] {
+  if (locked <= DUST_SATS) throw new Error("vault value must exceed dust");
+  if (holderAmt < 0n || holderAmt > locked) throw new Error("holder close amount out of range");
+  const writerAmt = locked - holderAmt;
+  if (holderAmt > 0n && holderAmt <= DUST_SATS) throw new Error("dust holder close payout");
+  if (writerAmt > 0n && writerAmt <= DUST_SATS) throw new Error("dust writer close payout");
+  const outs: { script: Uint8Array; amount: bigint }[] = [];
+  if (holderAmt > 0n) outs.push({ script: holderScript, amount: holderAmt });
+  if (writerAmt > 0n) outs.push({ script: writerScript, amount: writerAmt });
+  if (outs.length === 0) throw new Error("empty close outputs");
+  return outs;
+}
+
+/**
+ * Build a cooperative early-close transaction (`OptionVault.close(writerSig, holderSig)`).
+ * For `SovereignOptionVaultV3`, pass `closeDeadline` to attach `UnknownPacket(33, le64(closeDeadline))`,
+ * which stays hashed into `ArkadeTapSighash` and enforces on-script expiry (`H2`).
+ */
+export function buildOptionClose(input: {
+  vault: { script: ProgramScript; coin: Coin };
+  outputs: { script: Uint8Array; amount: bigint }[];
+  writerSig: Uint8Array;
+  holderSig: Uint8Array;
+  closeDeadline?: bigint | number;
+  checkpoint: CSVMultisigTapscript.Type;
+}): Built {
+  if (input.writerSig.length !== 64) throw new Error("writer signature must be 64 bytes");
+  if (input.holderSig.length !== 64) throw new Error("holder signature must be 64 bytes");
+  const packets: ExtensionPacket[] = [];
+  if (input.closeDeadline !== undefined) {
+    const dl = typeof input.closeDeadline === "bigint" ? input.closeDeadline : BigInt(input.closeDeadline);
+    if (dl <= 0n) throw new Error("closeDeadline must be positive");
+    packets.push(new UnknownPacket(CLOSE_DEADLINE_PACKET_TYPE, num2bin(dl, 8)));
+  }
+  return build(
+    [{
+      script: input.vault.script,
+      fn: "close",
+      callArgs: {
+        writerSig: input.writerSig,
+        holderSig: input.holderSig,
+      },
+      coin: input.vault.coin,
+    }],
+    input.outputs,
+    packets,
+    input.checkpoint,
+  );
+}
+
+/**
+ * Return true when `tx` is a cooperative `OptionVault.close(writerSig, holderSig)` spend:
+ * `vin === 0` emulator packet carries exactly two 64-byte Schnorr signatures (`[holderSig, writerSig]`).
+ */
+export function isOptionCloseTx(tx: Transaction): boolean {
+  try {
+    const entry = Extension.fromTx(tx).getEmulatorPacket()?.entries.find((item) => item.vin === 0);
+    if (!entry?.witness?.length) return false;
+    const stack = decodeWitness(entry.witness);
+    if (!stack || stack.length !== 2) return false;
+    return stack[0]!.length === 64 && stack[1]!.length === 64;
+  } catch {
+    return false;
+  }
 }
 
 /** Sign the identity's inputs (if any) and submit to the emulator. */

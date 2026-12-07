@@ -1,21 +1,38 @@
 import {
   COLLATERAL_MAX,
   COLLATERAL_MIN,
+  DEFAULT_MAX_BUILDER_FEE_BPS,
   DUST_SATS,
   EXPIRY_GRID_S,
+  OPTION_INTENT_V1_PROGRAM_ID,
   OPTION_MAX_TENOR_S,
   OPTION_MIN_TENOR_S,
   OPTION_VAULT_V1_PROGRAM_ID,
+  OPTION_VAULT_V2_PROGRAM_ID,
   PAIR,
   PRICE_MAX,
   Q_MAX,
   type OptionKind,
   type OptionSide,
 } from "./constants.ts";
+import { isOptionKind, isOptionSide, kindAllowedInProgram, minTenorForKind, validKindStrikeLimit } from "./kinds.ts";
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const HEX128 = /^[0-9a-f]{128}$/;
 const AMOUNT = /^[1-9][0-9]{0,15}$/;
 const SCRIPT = /^5120[0-9a-f]{64}$/;
+
+export type BuilderFeeRequest = {
+  /** Fee in basis points of option vault premium (1..1000 protocol ceiling; desk enforces DESK_MAX_BUILDER_FEE_BPS). */
+  fee_bps: number;
+  /** Canonical P2TR script (`5120<32B>`) receiving the builder fee output at fill time. */
+  pk_script: string;
+};
+
+export type BuilderFeeQuote = BuilderFeeRequest & {
+  /** Exact builder fee in satoshis emitted to `pk_script` on fill. */
+  fee_sats: string;
+};
 
 /**
  * Bilateral option RFQ request:
@@ -72,6 +89,12 @@ export type RfqRequest = {
   /** Collateral notional in sats. */
   amount: string;
   profile: OptionRequestProfile;
+  /** Negotiated OptionVault programs accepted by caller (absent defaults to `[SovereignOptionVaultV2]`). */
+  supported_vault_programs?: string[];
+  /** Negotiated OptionIntent programs accepted by caller (absent defaults to `[SovereignOptionIntentV1]`). */
+  supported_intent_programs?: string[];
+  /** Optional permissionless single-desk builder fee paid on fill (`OptionIntentV1` `premium ∓ fee`). */
+  builder?: BuilderFeeRequest;
 };
 
 export type RfqQuote = {
@@ -79,12 +102,17 @@ export type RfqQuote = {
   type: "rfq_quote";
   rfq_id: string;
   pair: typeof PAIR;
-  /** Sats locked by the client in OptionIntent (collateral on side 0; premium on side 1). */
+  /** Sats locked by the client in OptionIntent (collateral on side 0; premium [+ builderFee] on side 1). */
   from_amount: string;
-  /** Sats delivered by the solver (premium on side 0; collateral on side 1). */
+  /** Sats delivered by the solver (premium [- builderFee] on side 0; collateral on side 1). */
   to_amount: string;
+  /** Underlying OptionVault premium in sats (present whenever `builder` is set, otherwise equal to side premium). */
+  vault_premium?: string;
   solver_pubkey: string;
   valid_until: number;
+  vault_program_id?: string;
+  intent_program_id?: string;
+  builder?: BuilderFeeQuote;
   profile: OptionQuoteProfile;
 };
 
@@ -105,8 +133,140 @@ export type RfqStatus = {
   v: 1;
   type: "rfq_status";
   rfq_id: string;
-  status: "open" | "filled" | "expired";
+  status: "open" | "filled" | "expired" | "closed";
   txid?: string;
+  close_txid?: string;
+};
+
+export type CloseRequest = {
+  v: 1;
+  type: "close_request";
+  close_id: string;
+  rfq_id: string;
+  user_pubkey: string;
+  /** Required on HTTP REST `POST /api/v1/close-rfq` (`|now - timestamp| <= 60`). */
+  timestamp?: number;
+  /** 64-byte BIP-340 Schnorr signature from `user_pubkey` over `closeRequestAuthDigest`. */
+  auth_sig?: string;
+  min_user_payout?: string;
+};
+
+export type CloseQuote = {
+  v: 1;
+  type: "close_quote";
+  close_id: string;
+  rfq_id: string;
+  valid_until: number;
+  vault_txid: string;
+  vault_vout: number;
+  locked: string;
+  holder_amount: string;
+  writer_amount: string;
+  user_payout: string;
+  fair_holder_amount: string;
+  spot_cents: number;
+  vol: number;
+  solver_pubkey: string;
+  /** Set for V3 vaults: 8-byte LE deadline committed in extension packet 33. */
+  close_deadline?: number;
+};
+
+export type CloseRefusal = {
+  v: 1;
+  type: "close_refusal";
+  close_id: string;
+  rfq_id: string;
+  reason: string;
+};
+
+export type CloseSubmit = {
+  v: 1;
+  type: "close_submit";
+  close_id: string;
+  rfq_id: string;
+  /** 64-byte BIP-340 Schnorr signature (128-hex) over `ArkadeTapSighash`. */
+  user_sig: string;
+};
+
+export type CloseSettled = {
+  v: 1;
+  type: "close_settled";
+  close_id: string;
+  rfq_id: string;
+  close_txid: string;
+  holder_amount: string;
+  writer_amount: string;
+};
+
+export type BatchLegRequest = {
+  rfq_id: string;
+  side: OptionSide;
+  kind: OptionKind;
+  strike: number;
+  limit: number;
+  expiry: number;
+  /** Collateral notional in sats for this leg. */
+  amount: string;
+};
+
+export type BatchRfqRequest = {
+  v: 1;
+  type: "batch_rfq_request";
+  batch_id: string;
+  pair: typeof PAIR;
+  user_pubkey: string;
+  user_pk_script: string;
+  legs: BatchLegRequest[];
+  supported_vault_programs?: string[];
+  builder?: BuilderFeeRequest;
+};
+
+export type BatchLegQuote = {
+  rfq_id: string;
+  side: OptionSide;
+  kind: OptionKind;
+  strike: number;
+  limit: number;
+  expiry: number;
+  collateral: string;
+  premium: string;
+  vault_program_id: string;
+  writer_pubkey: string;
+  writer_pk_script: string;
+  holder_pubkey: string;
+  holder_pk_script: string;
+  oracle_pubkey: string;
+  backup_pubkey: string;
+  void_after: number;
+  fallback_delay: number;
+  final_exit_delay: number;
+  vault_address: string;
+};
+
+export type BatchRfqQuote = {
+  v: 1;
+  type: "batch_rfq_quote";
+  batch_id: string;
+  pair: typeof PAIR;
+  solver_pubkey: string;
+  valid_until: number;
+  deadline: number;
+  exit: number;
+  intent_program_id: string;
+  batch_intent_address: string;
+  /** Total satoshis the user sends to `batch_intent_address`. */
+  user_deposit: string;
+  /** Net satoshis returned to `user_pk_script` on atomic fill (`0` or `> DUST`). */
+  user_payout: string;
+  legs: BatchLegQuote[];
+  builder?: BuilderFeeQuote;
+};
+
+export type BatchRfqRefusal = {
+  v: 1;
+  type: "batch_rfq_refusal";
+  batch_id: string;
+  reason: string;
 };
 
 /** A filled OptionVault, published in the clear via NIP-78 so any settler can settle or refund it. */
@@ -135,9 +295,24 @@ export type OptionPosition = {
   final_exit_delay: number;
   vault_address: string;
   fill_txid: string;
+  closed_txid?: string;
+  batch_id?: string;
 };
 
-export type Wire = RfqRequest | RfqQuote | RfqRefusal | RfqStatusRequest | RfqStatus;
+export type Wire =
+  | RfqRequest
+  | RfqQuote
+  | RfqRefusal
+  | RfqStatusRequest
+  | RfqStatus
+  | CloseRequest
+  | CloseQuote
+  | CloseRefusal
+  | CloseSubmit
+  | CloseSettled
+  | BatchRfqRequest
+  | BatchRfqQuote
+  | BatchRfqRefusal;
 
 function record(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
@@ -168,19 +343,37 @@ function address(value: unknown): value is string {
   return typeof value === "string" && value.length >= 10 && value.length <= 120 && /^[a-z0-9]+$/.test(value);
 }
 
-function isOptionKind(value: unknown): value is OptionKind {
-  return value === 0 || value === 1 || value === 2 || value === 3 || value === 4;
+function hex128(value: unknown): value is string {
+  return typeof value === "string" && HEX128.test(value);
 }
 
-function isOptionSide(value: unknown): value is OptionSide {
-  return value === 0 || value === 1;
+function programList(value: unknown): string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !PROGRAM_ID.test(item)) return null;
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
 }
 
-function validKindStrikeLimit(kind: OptionKind, strike: bigint, limit: bigint): boolean {
-  if (strike <= 0n || strike > PRICE_MAX) return false;
-  if (kind === 0 || kind === 1) return limit === 0n;
-  if (kind === 2 || kind === 4) return limit > 0n && limit < strike;
-  return limit > strike && limit <= PRICE_MAX;
+function parseBuilderRequest(value: unknown): BuilderFeeRequest | undefined | null {
+  if (value === undefined) return undefined;
+  const rec = record(value);
+  if (!rec) return null;
+  if (!int(rec.fee_bps, 1_000) || rec.fee_bps < 1) return null;
+  if (!script(rec.pk_script)) return null;
+  return { fee_bps: rec.fee_bps, pk_script: rec.pk_script };
+}
+
+function parseBuilderQuote(value: unknown): BuilderFeeQuote | undefined | null {
+  if (value === undefined) return undefined;
+  const rec = record(value);
+  if (!rec) return null;
+  if (!int(rec.fee_bps, 1_000) || rec.fee_bps < 1) return null;
+  if (!script(rec.pk_script) || !amount(rec.fee_sats)) return null;
+  return { fee_bps: rec.fee_bps, pk_script: rec.pk_script, fee_sats: rec.fee_sats };
 }
 
 export function parseWire(value: unknown): Wire | null {
@@ -191,6 +384,14 @@ export function parseWire(value: unknown): Wire | null {
   if (body.type === "rfq_refusal") return parseRefusal(body);
   if (body.type === "rfq_status_request") return parseStatusRequest(body);
   if (body.type === "rfq_status") return parseStatus(body);
+  if (body.type === "close_request") return parseCloseRequest(body);
+  if (body.type === "close_quote") return parseCloseQuote(body);
+  if (body.type === "close_refusal") return parseCloseRefusal(body);
+  if (body.type === "close_submit") return parseCloseSubmit(body);
+  if (body.type === "close_settled") return parseCloseSettled(body);
+  if (body.type === "batch_rfq_request") return parseBatchRequest(body);
+  if (body.type === "batch_rfq_quote") return parseBatchQuote(body);
+  if (body.type === "batch_rfq_refusal") return parseBatchRefusal(body);
   return null;
 }
 
@@ -206,6 +407,12 @@ function parseRequest(body: Record<string, unknown>): RfqRequest | null {
   if (!validKindStrikeLimit(profile.kind, BigInt(profile.strike), BigInt(profile.limit))) return null;
   if (!int(profile.expiry, 4_000_000_000) || profile.expiry <= 1800) return null;
   if (!hex64(profile.user_pubkey) || !script(profile.user_pk_script)) return null;
+  const supportedVault = programList(body.supported_vault_programs);
+  if (supportedVault === null) return null;
+  const supportedIntent = programList(body.supported_intent_programs);
+  if (supportedIntent === null) return null;
+  const builder = parseBuilderRequest(body.builder);
+  if (builder === null) return null;
   return {
     v: 1,
     type: "rfq_request",
@@ -213,6 +420,9 @@ function parseRequest(body: Record<string, unknown>): RfqRequest | null {
     pair: PAIR,
     amount_side: expectedAmountSide,
     amount: body.amount,
+    ...(supportedVault ? { supported_vault_programs: supportedVault } : {}),
+    ...(supportedIntent ? { supported_intent_programs: supportedIntent } : {}),
+    ...(builder ? { builder } : {}),
     profile: {
       side: profile.side,
       kind: profile.kind,
@@ -254,6 +464,26 @@ function parseQuote(body: Record<string, unknown>): RfqQuote | null {
   if (!int(profile.void_after, 30 * 86_400) || profile.void_after <= 0) return null;
   if (!bip68Delay(profile.fallback_delay, profile.exit)) return null;
   if (!bip68Delay(profile.final_exit_delay, profile.fallback_delay + 512)) return null;
+  const vaultProgramId = body.vault_program_id === undefined
+    ? undefined
+    : typeof body.vault_program_id === "string" && PROGRAM_ID.test(body.vault_program_id)
+      ? body.vault_program_id
+      : null;
+  if (vaultProgramId === null) return null;
+  const intentProgramId = body.intent_program_id === undefined
+    ? undefined
+    : typeof body.intent_program_id === "string" && PROGRAM_ID.test(body.intent_program_id)
+      ? body.intent_program_id
+      : null;
+  if (intentProgramId === null) return null;
+  const vaultPremium = body.vault_premium === undefined
+    ? undefined
+    : amount(body.vault_premium)
+      ? body.vault_premium
+      : null;
+  if (vaultPremium === null) return null;
+  const builder = parseBuilderQuote(body.builder);
+  if (builder === null) return null;
   return {
     v: 1,
     type: "rfq_quote",
@@ -261,8 +491,12 @@ function parseQuote(body: Record<string, unknown>): RfqQuote | null {
     pair: PAIR,
     from_amount: body.from_amount,
     to_amount: body.to_amount,
+    ...(vaultPremium ? { vault_premium: vaultPremium } : {}),
     solver_pubkey: body.solver_pubkey,
     valid_until: body.valid_until,
+    ...(vaultProgramId ? { vault_program_id: vaultProgramId } : {}),
+    ...(intentProgramId ? { intent_program_id: intentProgramId } : {}),
+    ...(builder ? { builder } : {}),
     profile: {
       side: profile.side,
       kind: profile.kind,
@@ -312,7 +546,7 @@ export function parsePosition(value: unknown): OptionPosition | null {
   if (!hex64(body.rfq_id) || !isOptionSide(body.side) || !isOptionKind(body.kind)) return null;
   const program_id = readProgramId(body.program_id);
   if (!program_id) return null;
-  if (program_id === OPTION_VAULT_V1_PROGRAM_ID && body.kind === 4) return null;
+  if (!kindAllowedInProgram(body.kind, program_id)) return null;
   if (!amount(body.collateral) || !amount(body.premium) || !amount(body.strike) || !nonNegAmount(body.limit)) return null;
   if (BigInt(body.collateral) <= DUST_SATS || BigInt(body.collateral) > Q_MAX) return null;
   if (BigInt(body.premium) <= DUST_SATS || BigInt(body.premium) >= BigInt(body.collateral)) return null;
@@ -332,6 +566,8 @@ export function parsePosition(value: unknown): OptionPosition | null {
   if (!int(body.void_after, 30 * 86_400) || body.void_after <= 0) return null;
   if (!bip68Delay(body.fallback_delay, body.exit)) return null;
   if (!bip68Delay(body.final_exit_delay, body.fallback_delay + 512)) return null;
+  if (body.closed_txid !== undefined && !hex64(body.closed_txid)) return null;
+  if (body.batch_id !== undefined && !hex64(body.batch_id)) return null;
   return {
     v: 1,
     type: "option_position",
@@ -357,20 +593,242 @@ export function parsePosition(value: unknown): OptionPosition | null {
     final_exit_delay: body.final_exit_delay,
     vault_address: body.vault_address,
     fill_txid: body.fill_txid.toLowerCase(),
+    ...(typeof body.closed_txid === "string" ? { closed_txid: body.closed_txid.toLowerCase() } : {}),
+    ...(typeof body.batch_id === "string" ? { batch_id: body.batch_id.toLowerCase() } : {}),
   };
 }
 
 function parseStatus(body: Record<string, unknown>): RfqStatus | null {
   if (!hex64(body.rfq_id)) return null;
-  if (body.status !== "open" && body.status !== "filled" && body.status !== "expired") return null;
+  if (body.status !== "open" && body.status !== "filled" && body.status !== "expired" && body.status !== "closed") return null;
   if (body.txid !== undefined && !hex64(body.txid)) return null;
+  if (body.close_txid !== undefined && !hex64(body.close_txid)) return null;
   return {
     v: 1,
     type: "rfq_status",
     rfq_id: body.rfq_id,
     status: body.status,
     ...(body.txid ? { txid: body.txid } : {}),
+    ...(body.close_txid ? { close_txid: body.close_txid } : {}),
   };
+}
+
+function parseCloseRequest(body: Record<string, unknown>): CloseRequest | null {
+  if (!hex64(body.close_id) || !hex64(body.rfq_id) || !hex64(body.user_pubkey)) return null;
+  if (body.timestamp !== undefined && !int(body.timestamp, 4_000_000_000)) return null;
+  if (body.auth_sig !== undefined && !hex128(body.auth_sig)) return null;
+  if (body.min_user_payout !== undefined && !nonNegAmount(body.min_user_payout)) return null;
+  return {
+    v: 1,
+    type: "close_request",
+    close_id: body.close_id,
+    rfq_id: body.rfq_id,
+    user_pubkey: body.user_pubkey,
+    ...(body.timestamp !== undefined ? { timestamp: body.timestamp } : {}),
+    ...(body.auth_sig !== undefined ? { auth_sig: body.auth_sig } : {}),
+    ...(body.min_user_payout !== undefined ? { min_user_payout: body.min_user_payout } : {}),
+  };
+}
+
+function parseCloseQuote(body: Record<string, unknown>): CloseQuote | null {
+  if (!hex64(body.close_id) || !hex64(body.rfq_id) || !hex64(body.vault_txid) || !hex64(body.solver_pubkey)) return null;
+  if (!int(body.valid_until, 4_000_000_000) || !int(body.vault_vout, 10_000)) return null;
+  if (!amount(body.locked) || !nonNegAmount(body.holder_amount) || !nonNegAmount(body.writer_amount)) return null;
+  if (!amount(body.user_payout) || !nonNegAmount(body.fair_holder_amount)) return null;
+  if (!int(body.spot_cents, Number(PRICE_MAX)) || body.spot_cents <= 0) return null;
+  if (typeof body.vol !== "number" || !Number.isFinite(body.vol) || body.vol <= 0 || body.vol >= 5) return null;
+  if (body.close_deadline !== undefined && !int(body.close_deadline, 4_000_000_000)) return null;
+  return {
+    v: 1,
+    type: "close_quote",
+    close_id: body.close_id,
+    rfq_id: body.rfq_id,
+    valid_until: body.valid_until,
+    vault_txid: body.vault_txid,
+    vault_vout: body.vault_vout,
+    locked: body.locked,
+    holder_amount: body.holder_amount,
+    writer_amount: body.writer_amount,
+    user_payout: body.user_payout,
+    fair_holder_amount: body.fair_holder_amount,
+    spot_cents: body.spot_cents,
+    vol: body.vol,
+    solver_pubkey: body.solver_pubkey,
+    ...(body.close_deadline !== undefined ? { close_deadline: body.close_deadline } : {}),
+  };
+}
+
+function parseCloseRefusal(body: Record<string, unknown>): CloseRefusal | null {
+  if (!hex64(body.close_id) || !hex64(body.rfq_id)) return null;
+  if (typeof body.reason !== "string" || body.reason.length === 0 || body.reason.length > 160) return null;
+  return { v: 1, type: "close_refusal", close_id: body.close_id, rfq_id: body.rfq_id, reason: body.reason };
+}
+
+function parseCloseSubmit(body: Record<string, unknown>): CloseSubmit | null {
+  if (!hex64(body.close_id) || !hex64(body.rfq_id) || !hex128(body.user_sig)) return null;
+  return { v: 1, type: "close_submit", close_id: body.close_id, rfq_id: body.rfq_id, user_sig: body.user_sig };
+}
+
+function parseCloseSettled(body: Record<string, unknown>): CloseSettled | null {
+  if (!hex64(body.close_id) || !hex64(body.rfq_id) || !hex64(body.close_txid)) return null;
+  if (!nonNegAmount(body.holder_amount) || !nonNegAmount(body.writer_amount)) return null;
+  return {
+    v: 1,
+    type: "close_settled",
+    close_id: body.close_id,
+    rfq_id: body.rfq_id,
+    close_txid: body.close_txid,
+    holder_amount: body.holder_amount,
+    writer_amount: body.writer_amount,
+  };
+}
+
+function parseBatchRequest(body: Record<string, unknown>): BatchRfqRequest | null {
+  if (!hex64(body.batch_id) || body.pair !== PAIR) return null;
+  if (!hex64(body.user_pubkey) || !script(body.user_pk_script)) return null;
+  if (!Array.isArray(body.legs) || body.legs.length < 2 || body.legs.length > 4) return null;
+  const supportedVault = programList(body.supported_vault_programs);
+  if (supportedVault === null) return null;
+  const builder = parseBuilderRequest(body.builder);
+  if (builder === null) return null;
+  const seenIds = new Set<string>();
+  const legs: BatchLegRequest[] = [];
+  for (const item of body.legs) {
+    const leg = record(item);
+    if (!leg) return null;
+    if (!hex64(leg.rfq_id) || seenIds.has(leg.rfq_id)) return null;
+    seenIds.add(leg.rfq_id);
+    if (!isOptionSide(leg.side) || !isOptionKind(leg.kind)) return null;
+    if (!int(leg.strike, Number(PRICE_MAX)) || leg.strike <= 0) return null;
+    if (!int(leg.limit, Number(PRICE_MAX))) return null;
+    if (!validKindStrikeLimit(leg.kind, BigInt(leg.strike), BigInt(leg.limit))) return null;
+    if (!int(leg.expiry, 4_000_000_000) || leg.expiry <= 1800) return null;
+    if (!amount(leg.amount)) return null;
+    legs.push({
+      rfq_id: leg.rfq_id,
+      side: leg.side,
+      kind: leg.kind,
+      strike: leg.strike,
+      limit: leg.limit,
+      expiry: leg.expiry,
+      amount: leg.amount,
+    });
+  }
+  return {
+    v: 1,
+    type: "batch_rfq_request",
+    batch_id: body.batch_id,
+    pair: PAIR,
+    user_pubkey: body.user_pubkey,
+    user_pk_script: body.user_pk_script,
+    legs,
+    ...(supportedVault ? { supported_vault_programs: supportedVault } : {}),
+    ...(builder ? { builder } : {}),
+  };
+}
+
+function parseBatchQuote(body: Record<string, unknown>): BatchRfqQuote | null {
+  if (!hex64(body.batch_id) || body.pair !== PAIR || !hex64(body.solver_pubkey)) return null;
+  if (!int(body.valid_until, 4_000_000_000) || !int(body.deadline, 4_000_000_000)) return null;
+  if (!bip68Delay(body.exit, 512)) return null;
+  if (typeof body.intent_program_id !== "string" || !PROGRAM_ID.test(body.intent_program_id)) return null;
+  if (!address(body.batch_intent_address) || !amount(body.user_deposit) || !nonNegAmount(body.user_payout)) return null;
+  if (!Array.isArray(body.legs) || body.legs.length < 2 || body.legs.length > 4) return null;
+  const builder = parseBuilderQuote(body.builder);
+  if (builder === null) return null;
+  const legs: BatchLegQuote[] = [];
+  const seenIds = new Set<string>();
+  for (const item of body.legs) {
+    const leg = record(item);
+    if (!leg) return null;
+    if (!hex64(leg.rfq_id) || seenIds.has(leg.rfq_id)) return null;
+    seenIds.add(leg.rfq_id);
+    if (!isOptionSide(leg.side) || !isOptionKind(leg.kind)) return null;
+    if (!int(leg.strike, Number(PRICE_MAX)) || leg.strike <= 0) return null;
+    if (!int(leg.limit, Number(PRICE_MAX))) return null;
+    if (!validKindStrikeLimit(leg.kind, BigInt(leg.strike), BigInt(leg.limit))) return null;
+    if (!int(leg.expiry, 4_000_000_000) || leg.expiry <= 1800) return null;
+    if (!amount(leg.collateral) || !amount(leg.premium)) return null;
+    if (typeof leg.vault_program_id !== "string" || !PROGRAM_ID.test(leg.vault_program_id)) return null;
+    if (!kindAllowedInProgram(leg.kind, leg.vault_program_id)) return null;
+    if (!hex64(leg.writer_pubkey) || !script(leg.writer_pk_script)) return null;
+    if (!hex64(leg.holder_pubkey) || !script(leg.holder_pk_script)) return null;
+    if (!hex64(leg.oracle_pubkey) || !hex64(leg.backup_pubkey)) return null;
+    if (leg.backup_pubkey === leg.writer_pubkey || leg.backup_pubkey === leg.holder_pubkey) return null;
+    if (!int(leg.void_after, 30 * 86_400) || leg.void_after <= 0) return null;
+    if (!bip68Delay(leg.fallback_delay, body.exit)) return null;
+    if (!bip68Delay(leg.final_exit_delay, leg.fallback_delay + 512)) return null;
+    if (!address(leg.vault_address)) return null;
+    legs.push({
+      rfq_id: leg.rfq_id,
+      side: leg.side,
+      kind: leg.kind,
+      strike: leg.strike,
+      limit: leg.limit,
+      expiry: leg.expiry,
+      collateral: leg.collateral,
+      premium: leg.premium,
+      vault_program_id: leg.vault_program_id,
+      writer_pubkey: leg.writer_pubkey,
+      writer_pk_script: leg.writer_pk_script,
+      holder_pubkey: leg.holder_pubkey,
+      holder_pk_script: leg.holder_pk_script,
+      oracle_pubkey: leg.oracle_pubkey,
+      backup_pubkey: leg.backup_pubkey,
+      void_after: leg.void_after,
+      fallback_delay: leg.fallback_delay,
+      final_exit_delay: leg.final_exit_delay,
+      vault_address: leg.vault_address,
+    });
+  }
+  return {
+    v: 1,
+    type: "batch_rfq_quote",
+    batch_id: body.batch_id,
+    pair: PAIR,
+    solver_pubkey: body.solver_pubkey,
+    valid_until: body.valid_until,
+    deadline: body.deadline,
+    exit: body.exit,
+    intent_program_id: body.intent_program_id,
+    batch_intent_address: body.batch_intent_address,
+    user_deposit: body.user_deposit,
+    user_payout: body.user_payout,
+    legs,
+    ...(builder ? { builder } : {}),
+  };
+}
+
+function parseBatchRefusal(body: Record<string, unknown>): BatchRfqRefusal | null {
+  if (!hex64(body.batch_id)) return null;
+  if (typeof body.reason !== "string" || body.reason.length === 0 || body.reason.length > 160) return null;
+  return { v: 1, type: "batch_rfq_refusal", batch_id: body.batch_id, reason: body.reason };
+}
+
+/** Resolve negotiated vault/intent program ids (absent lists default to V2 + IntentV1 for client-v0.1.1 compatibility). */
+export function negotiatePrograms(input: {
+  kind: OptionKind;
+  requestedVaultPrograms?: readonly string[];
+  requestedIntentPrograms?: readonly string[];
+  deskVaultPrograms: readonly string[];
+  deskIntentPrograms?: readonly string[];
+}): { vaultProgramId: string; intentProgramId: string } | null {
+  const clientVaults = input.requestedVaultPrograms?.length
+    ? input.requestedVaultPrograms
+    : [OPTION_VAULT_V2_PROGRAM_ID];
+  const clientIntents = input.requestedIntentPrograms?.length
+    ? input.requestedIntentPrograms
+    : [OPTION_INTENT_V1_PROGRAM_ID];
+  const deskIntents = input.deskIntentPrograms ?? [OPTION_INTENT_V1_PROGRAM_ID];
+  const intentProgramId = clientIntents.find((id) => deskIntents.includes(id));
+  if (!intentProgramId) return null;
+  // Keep quoting V2 for kinds 0..4 unless caller omits V2 or explicitly prefers V3 first.
+  const compatible = clientVaults.filter(
+    (id) => input.deskVaultPrograms.includes(id) && kindAllowedInProgram(input.kind, id),
+  );
+  if (!compatible.length) return null;
+  const vaultProgramId = compatible[0]!;
+  return { vaultProgramId, intentProgramId };
 }
 
 /** `OptionVault` and `TokenizedPool` accept DIA samples with timestamp in `[expiry, expiry + 60]`. */
@@ -385,6 +843,7 @@ export type QuoteLimits = {
   gridS?: number;
   allowedKinds?: readonly OptionKind[];
   allowedSides?: readonly OptionSide[];
+  maxBuilderFeeBps?: number;
 };
 
 /** Why a parsed request is not quotable. Empty string means the desk may price it. */
@@ -400,11 +859,15 @@ export function requestRefusal(message: RfqRequest, now: number, limits?: QuoteL
   if (limits?.allowedKinds && !limits.allowedKinds.includes(p.kind)) return "kind";
   if (!validKindStrikeLimit(p.kind, BigInt(p.strike), BigInt(p.limit))) return "limit";
   const gridS = limits?.gridS ?? EXPIRY_GRID_S;
-  const minTenorS = limits?.minTenorS ?? OPTION_MIN_TENOR_S;
+  const minTenorS = minTenorForKind(p.kind, limits?.minTenorS ?? OPTION_MIN_TENOR_S);
   const maxTenorS = limits?.maxTenorS ?? OPTION_MAX_TENOR_S;
   if (p.expiry % gridS !== 0) return "expiry";
   if (p.expiry < now + minTenorS) return "expiry";
   if (p.expiry > now + maxTenorS) return "expiry";
+  const maxFeeBps = limits?.maxBuilderFeeBps ?? DEFAULT_MAX_BUILDER_FEE_BPS;
+  if (message.builder && (message.builder.fee_bps < 1 || message.builder.fee_bps > maxFeeBps)) {
+    return "builder fee";
+  }
   return "";
 }
 
