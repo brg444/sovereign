@@ -23,12 +23,29 @@ import {
   OPTION_VAULT_V1_PROGRAM_ID,
   type OptionSide,
 } from "../protocol/constants.ts";
-import { cancelIntentDelegation, cancelIntentTemplate, Executor, reboardVaultDelegation, reboardVaultTemplate } from "../protocol/executor.ts";
+import { bindBatchIntent, type BoundBatchIntent } from "../protocol/batch.ts";
+import {
+  cancelBatchIntentDelegation,
+  cancelBatchIntentTemplate,
+  cancelIntentDelegation,
+  cancelIntentTemplate,
+  Executor,
+  reboardVaultDelegation,
+  reboardVaultTemplate,
+  reboardVaultTemplateName,
+} from "../protocol/executor.ts";
 import { FIX_EXPIRY_LAG } from "../protocol/fixing.ts";
 import { bytesToHex, hexToBytes, xOnly } from "../protocol/hex.ts";
 import { networkByName, networkProfile, type NetworkProfile } from "../protocol/network.ts";
 import { assertServerExit, bindContracts, directPayoutKey, parseXOnlyPubkey, payoutVtxo, type Terms } from "../protocol/option-contracts.ts";
-import { intentProgram, OPTION_INTENT_ARTIFACT, optionVaultArtifactFor, optionVaultProgram } from "../protocol/option-programs.ts";
+import {
+  BATCH_OPTION_INTENT_ARTIFACT,
+  batchIntentProgram,
+  intentProgram,
+  OPTION_INTENT_ARTIFACT,
+  optionVaultArtifactFor,
+  optionVaultProgram,
+} from "../protocol/option-programs.ts";
 import { fetchOracleFixing } from "../settle/option-oracle.ts";
 import { reboardOptionVault, refundOptionQuote, settleOptionQuote, type RefundOutcome } from "../settle/option-vault.ts";
 import type {
@@ -72,6 +89,8 @@ export function resolveClientConfig(input: SovereignClientConfig): ResolvedSover
     emulatorUrl: input.emulatorUrl?.trim() || profile.emulatorUrl,
     executorUrl: input.executorUrl !== undefined ? input.executorUrl.trim() : profile.executorUrl,
     oracleFixingUrl: input.oracleFixingUrl?.trim() || "",
+    apiUrl: (input.apiUrl?.trim() || "").replace(/\/+$/, ""),
+    transport: input.transport ?? "nostr",
     storageMode: input.storageMode ?? "indexeddb",
   };
 }
@@ -230,6 +249,7 @@ export function termsFrom(
     limit: req.limit,
     collateral: req.collateral,
     premium: req.premium,
+    ...(req.intentPremium !== undefined ? { intentPremium: req.intentPremium } : {}),
     expiry: req.expiry,
     deadline: req.deadline,
     exit,
@@ -262,6 +282,7 @@ export function storedTerms(
     limit: BigInt(p.limit),
     collateral: BigInt(p.collateral),
     premium: BigInt(p.premium),
+    ...(p.intentPremium ? { intentPremium: BigInt(p.intentPremium) } : {}),
     expiry: BigInt(p.expiry),
     deadline: BigInt(p.deadline),
     exit: BigInt(p.exit),
@@ -322,6 +343,16 @@ export type SovereignSession = {
   refundVault(p: StoredTerms & { fillTxid?: string; vaultTxid?: string }, now?: number): Promise<RefundOutcome>;
   reboardVault(p: StoredTerms & { fillTxid?: string; vaultTxid?: string }, signal?: AbortSignal): Promise<{ result: "reboarded"; commitmentTxid: string; intentId: string } | { result: "missing" }>;
   registerExecutorDelegations(p: StoredTerms, timeoutMs?: number): Promise<PositionDelegations>;
+  registerBatchCancelDelegation(bound: BoundBatchIntent, timeoutMs?: number): Promise<boolean>;
+  cancelBatchIntent(input: {
+    userPubkey: string;
+    userPkScript: string;
+    userDeposit: bigint;
+    userPayout: bigint;
+    legs: ReadonlyArray<{ vaultPkScript: string; collateral: bigint }>;
+    deadline: number;
+    exit: number;
+  }): Promise<string>;
   dispose(): void;
 };
 
@@ -553,7 +584,7 @@ export function createSession(config: ResolvedSovereignConfig): SovereignSession
           const cancelId = await executor.ensureTemplate("cancel_intent", OPTION_INTENT_ARTIFACT, cancelIntentTemplate);
           const cancel = cancelId ? await executor.delegate(cancelIntentDelegation(cancelId, bound)) : false;
           const programId = terms.programId ?? OPTION_VAULT_V1_PROGRAM_ID;
-          const reboardName = programId === OPTION_VAULT_V1_PROGRAM_ID ? "reboard_vault" : "reboard_vault_v2";
+          const reboardName = reboardVaultTemplateName(programId);
           const reboardId = await executor.ensureTemplate(reboardName, optionVaultArtifactFor(programId), (id) => reboardVaultTemplate(id));
           const reboard = reboardId ? await executor.delegate(reboardVaultDelegation(reboardId, bound)) : false;
           return { cancel, reboard };
@@ -573,6 +604,67 @@ export function createSession(config: ResolvedSovereignConfig): SovereignSession
       } finally {
         if (timer) clearTimeout(timer);
       }
+    },
+
+    async registerBatchCancelDelegation(bound: BoundBatchIntent, timeoutMs?: number): Promise<boolean> {
+      const work = (async (): Promise<boolean> => {
+        try {
+          const { client } = await session();
+          const executor = await connectExecutor(client.serverKey, client.emulatorKey!);
+          if (!executor) return false;
+          const id = await executor.ensureTemplate(
+            "cancel_batch_intent_v1",
+            BATCH_OPTION_INTENT_ARTIFACT,
+            cancelBatchIntentTemplate,
+          );
+          if (!id) return false;
+          return executor.delegate(cancelBatchIntentDelegation(id, bound));
+        } catch {
+          return false;
+        }
+      })();
+      if (!timeoutMs || timeoutMs <= 0) return work;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          work,
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+
+    async cancelBatchIntent(input): Promise<string> {
+      const state = await session();
+      const bound = bindBatchIntent({
+        userPk: hexToBytes(input.userPubkey),
+        userPkScript: hexToBytes(input.userPkScript),
+        userDeposit: input.userDeposit,
+        userPayout: input.userPayout,
+        legs: input.legs.map((l) => ({
+          vaultPkScript: hexToBytes(l.vaultPkScript),
+          collateral: l.collateral,
+        })),
+        deadline: BigInt(input.deadline),
+        exit: BigInt(input.exit),
+        serverKey: state.client.serverKey,
+        emulatorKey: state.client.emulatorKey!,
+        hrp: config.profile.hrp,
+      });
+      const intent = state.client.contract(batchIntentProgram(), bound.intent);
+      const coins = (await indexer.getVtxos({ scripts: [bytesToHex(bound.intentPkScript)], spendableOnly: true })).vtxos
+        .filter((c) => !c.isSpent && !c.spentBy);
+      const coin = coins[0];
+      if (!coin) throw new Error("No coin on this address");
+      const sent = await intent.functions
+        .cancel()
+        .from(coin)
+        .to([{ script: bound.userPkScript, amount: BigInt(coin.value) }])
+        .send();
+      return sent.txid;
     },
 
     dispose() {

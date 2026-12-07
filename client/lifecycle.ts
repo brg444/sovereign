@@ -49,6 +49,7 @@ export function applyUpdate(
   const vaultTxid = u.vaultTxid || p.vaultTxid;
   const fundingTxid = u.fundingTxid || p.fundingTxid;
   const settleTxid = u.settleTxid || p.settleTxid;
+  const closeTxid = (u.closed && u.settleTxid) ? u.settleTxid : (p.closeTxid ?? "");
   const received = u.received || p.received;
   const fixCents = u.fixCents || p.fixCents;
 
@@ -60,6 +61,7 @@ export function applyUpdate(
     refundTxid !== p.refundTxid ||
     vaultTxid !== p.vaultTxid ||
     settleTxid !== p.settleTxid ||
+    closeTxid !== (p.closeTxid ?? "") ||
     received !== p.received ||
     fixCents !== p.fixCents ||
     u.unrolled !== p.unrolled;
@@ -74,6 +76,7 @@ export function applyUpdate(
         refundTxid,
         vaultTxid,
         settleTxid,
+        ...(closeTxid ? { closeTxid } : {}),
         received,
         fixCents,
         unrolled: u.unrolled,
@@ -108,6 +111,7 @@ export function watchRowFor(p: Position, register?: () => Promise<string>): Watc
     fillTxid: p.fillTxid || undefined,
     collateral: BigInt(p.collateral),
     premium: BigInt(p.premium),
+    ...(p.intentPremium ? { intentPremium: BigInt(p.intentPremium) } : {}),
     deadline: p.deadline,
     register: p.intentAddress ? register : undefined,
   };
@@ -132,11 +136,24 @@ export function recoverAnnouncement(
     }
     const nextFill = existing.fillTxid || announcement.fill_txid;
     const nextVault = existing.vaultTxid || announcement.fill_txid;
-    if (nextFill === existing.fillTxid && nextVault === existing.vaultTxid) {
+    const nextClose = existing.closeTxid || announcement.closed_txid || "";
+    const nextBatch = existing.batchId || announcement.batch_id || "";
+    if (
+      nextFill === existing.fillTxid &&
+      nextVault === existing.vaultTxid &&
+      nextClose === (existing.closeTxid ?? "") &&
+      nextBatch === (existing.batchId ?? "")
+    ) {
       return { positions: [...positions], added: false, updated: false };
     }
     const copy = [...positions];
-    copy[idx] = { ...existing, fillTxid: nextFill, vaultTxid: nextVault };
+    copy[idx] = {
+      ...existing,
+      fillTxid: nextFill,
+      vaultTxid: nextVault,
+      ...(nextClose ? { closeTxid: nextClose, settleTxid: existing.settleTxid || nextClose } : {}),
+      ...(nextBatch ? { batchId: nextBatch } : {}),
+    };
     return { positions: copy, added: false, updated: true };
   }
   const next = [...positions, fromAnnouncement(announcement, user)].sort((a, b) => b.expiry - a.expiry);

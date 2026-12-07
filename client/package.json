@@ -1,6 +1,6 @@
 {
   "name": "@arkade-os/sovereign-client",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Option-only browser client SDK for Sovereign on Arkade",
   "type": "module",
   "files": [

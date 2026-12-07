@@ -1064,6 +1064,8 @@ function positionLine(p: Position): string {
       return `Settled at ${p.fixCents ? price(Number(p.fixCents)) : "the fixing"}. ${btc(BigInt(p.received || "0"))} was paid to your wallet.`;
     case "refunded":
       return `No fixing arrived, so the contract refunded both sides. ${btc(BigInt(p.received || "0"))} came back to your wallet.`;
+    case "closed":
+      return `Closed early with the desk. ${btc(BigInt(p.received || "0"))} was paid to your wallet.`;
     case "checking":
       return "Checking this position.";
   }
@@ -1099,6 +1101,8 @@ function positionHero(p: Position): string {
         return ["ok", ICON_OK, "Settled and paid to your wallet"];
       case "refunded":
         return ["plain", ICON_INFO, "Refunded to both sides"];
+      case "closed":
+        return ["ok", ICON_OK, "Closed early and paid to your wallet"];
       case "missed":
         return ["plain", ICON_INFO, "The desk did not fill in time"];
       case "lapsed":
@@ -1113,7 +1117,7 @@ function positionHero(p: Position): string {
 
 /** The life of a position, from the agreed price to the payout, with a time or a transaction for each step reached. */
 function timelineHtml(p: Position): string {
-  const reached: Record<Status, number> = { sending: 1, deposited: 2, missed: 1, lapsed: 1, returned: 1, active: 3, fixing: 4, settled: 5, refunded: 5, checking: 3 };
+  const reached: Record<Status, number> = { sending: 1, deposited: 2, missed: 1, lapsed: 1, returned: 1, active: 3, fixing: 4, settled: 5, refunded: 5, closed: 5, checking: 3 };
   const stopped = p.status === "missed" || p.status === "lapsed" || p.status === "returned";
   const at = reached[p.status];
   const fix = p.fixCents ? price(Number(p.fixCents)) : "";

@@ -114,6 +114,7 @@ export const PILL: Record<Status, [string, string]> = {
   fixing: ["Awaiting fixing", "plain"],
   settled: ["Settled", "plain"],
   refunded: ["Refunded", "plain"],
+  closed: ["Closed early", "plain"],
   checking: ["Checking", "plain"],
 };
 

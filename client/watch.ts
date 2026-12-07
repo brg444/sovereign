@@ -2,7 +2,7 @@ import { ArkAddress, RestIndexerProvider, Transaction, type ContractEvent } from
 import { base64 } from "@scure/base";
 
 import { DUST_SATS } from "../protocol/constants.ts";
-import { optionSettlePriceCents } from "../protocol/cospend.ts";
+import { isOptionCloseTx, optionSettlePriceCents } from "../protocol/cospend.ts";
 import { bytesToHex } from "../protocol/hex.ts";
 import { classifyIntent, psbtView, type IntentPhase, type TxOutput } from "../protocol/intent-state.ts";
 import { virtualTxsById } from "../protocol/virtual-txs.ts";
@@ -85,7 +85,7 @@ export async function readVault(
   userPkScript: string,
   collateral: bigint,
   opts: ReadVaultOptions & { chain: VaultChain },
-): Promise<Pick<ChainUpdate, "vault" | "unrolled" | "settleTxid" | "received" | "fixCents" | "vaultTxid"> & { fillTxid: string }> {
+): Promise<Pick<ChainUpdate, "vault" | "closed" | "unrolled" | "settleTxid" | "received" | "fixCents" | "vaultTxid"> & { fillTxid: string }> {
   const chain = opts.chain;
   const script = pkScriptOf(vaultAddress);
   const [live, spent] = await Promise.all([
@@ -128,10 +128,23 @@ export async function readVault(
     if (kept.cents !== null) {
       return {
         vault: "spent",
+        closed: false,
         unrolled: false,
         settleTxid: id,
         received: kept.received.toString(),
         fixCents: kept.cents.toString(),
+        vaultTxid: coinTxid,
+        fillTxid: coinTxid,
+      };
+    }
+    if (kept.isClose) {
+      return {
+        vault: "spent",
+        closed: true,
+        unrolled: false,
+        settleTxid: id,
+        received: kept.received.toString(),
+        fixCents: "",
         vaultTxid: coinTxid,
         fillTxid: coinTxid,
       };
@@ -159,12 +172,12 @@ export async function readVault(
   return { vault: "none", unrolled: false, settleTxid: "", received: "", fixCents: "", vaultTxid: "", fillTxid: "" };
 }
 
-/** Sats a settlement or refund paid the client, the fixing in its witness, and whether it renews or refunds the vault. */
+/** Sats a settlement, cooperative close, or refund paid the client, the fixing in its witness, and its classification. */
 export async function readSettlement(
   txid: string,
   userPkScript: string,
   opts: ReadSettlementOptions & { chain: VaultChain },
-): Promise<{ received: bigint; cents: bigint | null; renews: boolean; isRefund: boolean } | null> {
+): Promise<{ received: bigint; cents: bigint | null; renews: boolean; isRefund: boolean; isClose: boolean } | null> {
   try {
     const page = await opts.chain.getVirtualTxs([txid]);
     const raw = virtualTxsById(page.txs ?? []).get(txid.toLowerCase());
@@ -174,20 +187,24 @@ export async function readSettlement(
     const vaultScript = opts.vaultScript?.toLowerCase() ?? "";
     const renews = Boolean(vaultScript) && outputs.some((out) => out.script.toLowerCase() === vaultScript);
     let cents: bigint | null = null;
+    let isClose = false;
     try {
-      cents = optionSettlePriceCents(Transaction.fromPSBT(base64.decode(raw)));
+      const tx = Transaction.fromPSBT(base64.decode(raw));
+      cents = optionSettlePriceCents(tx);
+      if (cents === null && !renews) isClose = isOptionCloseTx(tx);
     } catch {
       cents = null;
+      isClose = false;
     }
     const holderScript = opts.holderPkScript?.toLowerCase() ?? "";
     const writerScript = opts.writerPkScript?.toLowerCase() ?? "";
     const premium = opts.premium ?? 0n;
     const collateral = opts.collateral ?? 0n;
-    const isRefund = holderScript && writerScript && premium > 0n
+    const isRefund = !isClose && (holderScript && writerScript && premium > 0n
       ? sumOutputsTo(outputs, holderScript) >= premium
         && (collateral - premium <= DUST_SATS || sumOutputsTo(outputs, writerScript) >= collateral - premium)
-      : received > 0n;
-    return { received, cents, renews, isRefund };
+      : received > 0n);
+    return { received, cents, renews, isRefund, isClose };
   } catch {
     return null;
   }
@@ -202,12 +219,12 @@ export type Watcher = {
     userPkScript: string,
     collateral: bigint,
     opts?: ReadVaultOptions,
-  ): Promise<Pick<ChainUpdate, "vault" | "unrolled" | "settleTxid" | "received" | "fixCents" | "vaultTxid"> & { fillTxid: string }>;
+  ): Promise<Pick<ChainUpdate, "vault" | "closed" | "unrolled" | "settleTxid" | "received" | "fixCents" | "vaultTxid"> & { fillTxid: string }>;
   readSettlement(
     txid: string,
     userPkScript: string,
     opts?: ReadSettlementOptions,
-  ): Promise<{ received: bigint; cents: bigint | null; renews: boolean; isRefund: boolean } | null>;
+  ): Promise<{ received: bigint; cents: bigint | null; renews: boolean; isRefund: boolean; isClose: boolean } | null>;
   watchRows(rows: WatchRow[], onUpdate: (row: WatchRow, update: ChainUpdate) => void, signal: AbortSignal): Promise<void>;
   refreshRows(rows: WatchRow[], onUpdate: (row: WatchRow, update: ChainUpdate) => void): Promise<void>;
   dispose(): void;
@@ -272,7 +289,7 @@ export function createWatcher(opts: {
         coins,
         spends: await spendsOf(ids),
         collateral: row.collateral,
-        premium: row.premium,
+        premium: row.intentPremium ?? row.premium,
         writerScript: row.userPkScript,
         now,
         deadline: row.deadline,
@@ -335,6 +352,7 @@ export function createWatcher(opts: {
       refundTxid: "",
       vaultTxid: vault.vaultTxid,
       vault: vault.vault,
+      ...(vault.closed ? { closed: true } : {}),
       unrolled: vault.unrolled,
       settleTxid: vault.settleTxid,
       received: vault.received,

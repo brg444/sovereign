@@ -68,7 +68,9 @@ export function fromAnnouncement(a: OptionPosition, user: { address: string; pub
     fillTxid: a.fill_txid,
     refundTxid: "",
     vaultTxid: a.fill_txid,
-    settleTxid: "",
+    settleTxid: a.closed_txid ?? "",
+    ...(a.closed_txid ? { closeTxid: a.closed_txid } : {}),
+    ...(a.batch_id ? { batchId: a.batch_id } : {}),
     walletTxid: "",
     received: "",
     fixCents: "",
@@ -77,7 +79,7 @@ export function fromAnnouncement(a: OptionPosition, user: { address: string; pub
   };
 }
 
-export const TERMINAL: Status[] = ["returned", "settled", "refunded"];
+export const TERMINAL: Status[] = ["returned", "settled", "refunded", "closed"];
 
 export const RANK: Record<Status, number> = {
   checking: 0,
@@ -90,6 +92,7 @@ export const RANK: Record<Status, number> = {
   fixing: 5,
   settled: 6,
   refunded: 6,
+  closed: 6,
 };
 
 /** A lapsed price is still watched this long, in case a slow deposit lands after all. */
@@ -105,7 +108,7 @@ function awaitingDeposit(p: Pick<Position, "deadline" | "walletTxid" | "sendAtte
 /** Map a chain read onto the client's position status. */
 export function nextStatus(
   p: Pick<Position, "deadline" | "expiry" | "walletTxid" | "sendAttemptedAt">,
-  u: Pick<ChainUpdate, "phase" | "refundable" | "fundingTxid" | "vault" | "fixCents">,
+  u: Pick<ChainUpdate, "phase" | "refundable" | "fundingTxid" | "vault" | "fixCents" | "closed">,
   t: number,
 ): Status {
   switch (u.phase) {
@@ -119,7 +122,10 @@ export function nextStatus(
     case "refunded":
       return "returned";
     case "filled":
-      if (u.vault === "spent") return u.fixCents ? "settled" : "refunded";
+      if (u.vault === "spent") {
+        if (u.closed) return "closed";
+        return u.fixCents ? "settled" : "refunded";
+      }
       if (u.vault === "none") return "checking";
       return t < p.expiry ? "active" : "fixing";
   }
