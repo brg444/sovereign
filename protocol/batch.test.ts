@@ -37,7 +37,7 @@ function priv(b: number): Uint8Array {
   return s;
 }
 
-test("computeBatchCashflow handles net debit, net credit, zero-cost collar dust snap (M2), and builder fees", () => {
+test("computeBatchCashflow handles net debit, net credit, zero-cost collar dust snap, and builder fees", () => {
   // 1. Net debit (long call + long put strangle via 2 vaults).
   const debit = computeBatchCashflow([
     { side: 1, collateral: 100_000_000n, premium: 3_000_000n },
@@ -71,7 +71,7 @@ test("computeBatchCashflow handles net debit, net credit, zero-cost collar dust 
     );
   }
 
-  // 3. M2 Zero-cost collar with sub-dust credit (150 sats <= 330): MUST NOT be refused!
+  // 3. Zero-cost collar with sub-dust credit (150 sats <= 330) nets cleanly without refusal.
   const collar = computeBatchCashflow([
     { side: 0, collateral: 100_000_000n, premium: 2_000_150n },
     { side: 1, collateral: 100_000_000n, premium: 2_000_000n },
@@ -105,7 +105,7 @@ test("computeBatchCashflow handles net debit, net credit, zero-cost collar dust 
   ]).ok, false);
 });
 
-test("bindBatchIntent, buildBatchFillOutputs (overfunded branching M2), classifyBatchIntent, and delegation", () => {
+test("bindBatchIntent, buildBatchFillOutputs (overfunded branching), classifyBatchIntent, and delegation", () => {
   const serverKey = schnorr.getPublicKey(priv(1));
   const emulatorKey = hexToBytes("02" + bytesToHex(schnorr.getPublicKey(priv(2))));
   const userPk = schnorr.getPublicKey(priv(3));
@@ -200,7 +200,7 @@ test("bindBatchIntent, buildBatchFillOutputs (overfunded branching M2), classify
   assert.ok(artifactHash(BATCH_OPTION_INTENT_ARTIFACT).length === 64);
 });
 
-test("M3 verifyBatchLegPremiums rejects skewed per-leg premiums inside netted collar", () => {
+test("verifyBatchLegPremiums rejects skewed per-leg premiums inside netted collar", () => {
   const now = 1_800_000_000;
   const expiry = now + 30 * 86_400;
   // Fair ~7% each at 65% vol 30d ATM ($100k); desk skews both +400% leaving net 0.
@@ -224,7 +224,7 @@ test("M3 verifyBatchLegPremiums rejects skewed per-leg premiums inside netted co
   });
   assert.equal(fair.ok, true);
 
-  // H-C: missing reference spot/vol rejected by default; default 15% tolerance rejects 25% skew; deep-OTM capped.
+  // Missing reference spot/vol rejected by default; default 15% tolerance rejects 25% skew; deep-OTM capped.
   const noRefs = verifyBatchLegPremiums({
     legs: [
       { kind: 0, side: 0, strikeCents: 10_000_000, limitCents: 0, expiry, collateral: 100_000_000n, premium: 99_999_999n },
@@ -265,7 +265,7 @@ test("M3 verifyBatchLegPremiums rejects skewed per-leg premiums inside netted co
   assert.equal(hostileSpread.ok, false);
 });
 
-test("H-C spread+basis awareness: accepts real desk quotes at 10% spread, 50% vol, full 0.5% basis gap", async () => {
+test("verifyBatchLegPremiums spread+basis awareness: accepts real desk quotes at 10% spread, 50% vol, full 0.5% basis gap", async () => {
   const { quoteOptionPremium } = await import("./pricing.ts");
   const now = 1_800_000_000;
   const spotCents = 10_000_000; // $100,000
@@ -299,7 +299,7 @@ test("H-C spread+basis awareness: accepts real desk quotes at 10% spread, 50% vo
       });
       assert.equal(res.ok, true, `${c.label} side ${side} rejected: ${!res.ok ? res.reason : ""}`);
 
-      // Shifting +20% above the upper edge of the side-aware expected band is rejected (prevents M3 refund skew).
+      // Shifting +20% above the upper edge of the side-aware expected band is rejected (prevents refund skew).
       const qEdge = quoteOptionPremium({
         kind: c.kind, side, collateral: col, spotCents: side === 0 ? spotCents : adverseSpot,
         strikeCents: c.strikeCents, limitCents: 0, years, vol, spreadBps,
@@ -317,7 +317,7 @@ test("H-C spread+basis awareness: accepts real desk quotes at 10% spread, 50% vo
   }
 });
 
-test("B2: V1, frozen V2, and V3 vault artifacts have distinct hashes, template names, addresses, and cache entries", async () => {
+test("V1, frozen V2, and V3 vault artifacts have distinct hashes, template names, addresses, and cache entries", async () => {
   const a1 = optionVaultArtifactFor(OPTION_VAULT_V1_PROGRAM_ID);
   const a2 = optionVaultArtifactFor(OPTION_VAULT_V2_PROGRAM_ID);
   const a3 = optionVaultArtifactFor(OPTION_VAULT_V3_PROGRAM_ID);

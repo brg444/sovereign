@@ -26,7 +26,6 @@ export type ExecuteCloseOutcome =
   | { ok: true; settled: CloseSettled }
   | { ok: false; reason: string; revoked: boolean; revocationTxid?: string };
 
-/** Build and verify a `CloseTxSignContext` locally from pinned terms and a desk `CloseQuote` (`H2`/`H3`). */
 export function prepareCloseTransaction(input: {
   closeQuote: CloseQuote;
   position: StoredTerms & { rfqId: string };
@@ -35,9 +34,8 @@ export function prepareCloseTransaction(input: {
   emulatorKey: Uint8Array;
   checkpoint: CSVMultisigTapscript.Type;
   hrp: string;
-  /** Mandatory minimum user payout floor in sats so hostile/rewritten close quotes cannot be signed (`H-B`). */
+  /** Minimum user payout floor in sats; rejects close quotes below this amount pre-sign. */
   minUserPayout: bigint;
-  /** Optional wall-clock override (unix seconds) for deadline bound checks; defaults to `Date.now() / 1000`. */
   now?: number;
 }): CloseTxSignContext {
   const { closeQuote: q, position: p, liveVault } = input;
@@ -124,19 +122,12 @@ export function prepareCloseTransaction(input: {
   };
 }
 
-/** Build the authenticated `CloseRequest` digest helper (`M4`). */
 export function buildCloseAuthDigest(input: { closeId: string; rfqId: string; timestamp: number }): Uint8Array {
   return closeRequestAuthDigest(input);
 }
 
-/**
- * Execute a cooperative early-close RFQ using a **transaction-signer** (`signCloseTx`) rather than
- * a blind raw-digest oracle (`H2`).
- *
- * For V1/V2 vaults lacking packet(33) on-script expiry, if `submitClose` times out without returning
- * `close_settled`, invokes `revokeViaReboard()` (when supplied) to move the vault outpoint via
- * permissionless `OptionVault.reboard()` and revoke the pending `user_sig` (`H2`).
- */
+// On V1/V2 vaults lacking packet(33) close expiry, timeout/network failure revokes the pending
+// user_sig by moving the vault outpoint via permissionless OptionVault.reboard().
 export async function executeCooperativeClose(input: {
   closeQuote: CloseQuote;
   position: StoredTerms & { rfqId: string };
@@ -145,15 +136,14 @@ export async function executeCooperativeClose(input: {
   emulatorKey: Uint8Array;
   checkpoint: CSVMultisigTapscript.Type;
   hrp: string;
-  /** Mandatory minimum user payout floor in sats (`H-B`). */
+  /** Minimum user payout floor in sats. */
   minUserPayout: bigint;
-  /** Optional wall-clock override (unix seconds) for deadline bound checks; defaults to `Date.now() / 1000`. */
   now?: number;
   signCloseTx: CloseTxSigner;
   submitClose: (payload: CloseSubmit) => Promise<CloseSettled | CloseRefusal>;
-  /** Recommended on V1/V2 vaults: permissionless `reboard()` fallback if desk fails to answer (`H2`). */
+  /** Permissionless `reboard()` fallback for V1/V2 vaults if the desk does not answer. */
   revokeViaReboard?: () => Promise<{ result: "reboarded"; commitmentTxid: string } | { result: "missing" }>;
-  /** Milliseconds to wait for `close_settled` before considering timeout & revoking (default 30_000, > 25 s proxy timeout). */
+  /** Wait before timeout & revocation (default 30_000ms, above 25s proxy timeout). */
   timeoutMs?: number;
 }): Promise<ExecuteCloseOutcome> {
   const ctx = prepareCloseTransaction(input);
@@ -167,6 +157,19 @@ export async function executeCooperativeClose(input: {
     close_id: input.closeQuote.close_id,
     rfq_id: input.closeQuote.rfq_id,
     user_sig: bytesToHex(sig),
+  };
+
+  const failOrRevoke = async (reason: string): Promise<ExecuteCloseOutcome> => {
+    if (needsReboardRevocation && input.revokeViaReboard) {
+      const rev = await input.revokeViaReboard().catch(() => ({ result: "missing" as const }));
+      return {
+        ok: false,
+        reason,
+        revoked: rev.result === "reboarded",
+        ...(rev.result === "reboarded" ? { revocationTxid: rev.commitmentTxid } : {}),
+      };
+    }
+    return { ok: false, reason, revoked: false };
   };
 
   const timeoutMs = input.timeoutMs ?? 30_000;
@@ -184,37 +187,13 @@ export async function executeCooperativeClose(input: {
       }),
     ]);
   } catch (err) {
-    // Network error / desk silence after user_sig was sent: revoke via reboard on non-V3 vaults (`H-B`).
     const msg = err instanceof Error ? err.message : String(err);
-    if (needsReboardRevocation && input.revokeViaReboard) {
-      const rev = await input.revokeViaReboard().catch(() => ({ result: "missing" as const }));
-      return {
-        ok: false,
-        reason: msg || "network",
-        revoked: rev.result === "reboarded",
-        ...(rev.result === "reboarded" ? { revocationTxid: rev.commitmentTxid } : {}),
-      };
-    }
-    return { ok: false, reason: msg || "network", revoked: false };
+    return failOrRevoke(msg || "network");
   } finally {
     if (timer) clearTimeout(timer);
   }
 
-  if (timedOut || !response) {
-    if (needsReboardRevocation && input.revokeViaReboard) {
-      const rev = await input.revokeViaReboard().catch(() => ({ result: "missing" as const }));
-      return {
-        ok: false,
-        reason: "no_answer",
-        revoked: rev.result === "reboarded",
-        ...(rev.result === "reboarded" ? { revocationTxid: rev.commitmentTxid } : {}),
-      };
-    }
-    return { ok: false, reason: "no_answer", revoked: false };
-  }
-
-  if (response.type === "close_settled") {
-    return { ok: true, settled: response };
-  }
+  if (timedOut || !response) return failOrRevoke("no_answer");
+  if (response.type === "close_settled") return { ok: true, settled: response };
   return { ok: false, reason: response.reason, revoked: false };
 }

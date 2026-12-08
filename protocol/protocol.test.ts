@@ -390,7 +390,7 @@ test("RFQ messages, OptionPosition, and NIP-44 / NIP-78 Nostr sealing round-trip
   assert.deepEqual(readPosition(ev), pos);
 });
 
-test("L2: inspectSealed extracts rfq_id from malformed rfq_request frames so the desk can refuse immediately", async () => {
+test("inspectSealed extracts rfq_id from malformed rfq_request frames so the desk can refuse immediately", async () => {
   const { encrypt, getConversationKey } = await import("nostr-tools/nip44");
   const { getPublicKey } = await import("nostr-tools/pure");
   const { inspectSealed } = await import("./nostr.ts");
@@ -448,7 +448,7 @@ test("Executor.connect accepts operatorPubkey and legacy serverPubkey, and rejec
   }
 });
 
-test("E6: pool executor renewal templates forward assets and pair unsettled/settled packet rules", async () => {
+test("pool executor renewal templates forward assets and pair unsettled/settled packet rules", async () => {
   const {
     reboardHashpriceSettledTemplate,
     reboardHashpriceTemplate,

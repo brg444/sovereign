@@ -299,7 +299,7 @@ test("GET /v1/chain caches 5s and rejects collateral/spread query parameters", a
   }
 });
 
-test("POST /v1/rfq quotes, applies builder fee, replays for same caller, rejects reuse, and keeps Nostr unblocked (B1)", async () => {
+test("POST /v1/rfq quotes, applies builder fee, replays for same caller, rejects reuse, and keeps Nostr unblocked", async () => {
   const h = await makeHarness();
   try {
     const expiry = Math.ceil((h.getNowS() + 14 * 86_400) / 3600) * 3600;
@@ -335,7 +335,7 @@ test("POST /v1/rfq quotes, applies builder fee, replays for same caller, rejects
     assert.equal(st?.status, 200);
     assert.equal((st?.body as { status: string }).status, "open");
 
-    // B1: 15 unfunded max-size HTTP quotes across distinct callers do NOT exhaust caps or block Nostr.
+    // 15 unfunded max-size HTTP quotes across distinct callers do not exhaust caps or block Nostr.
     for (let i = 0; i < 15; i += 1) {
       const hex = i.toString(16).padStart(2, "0");
       const rid = `${hex}${"b2".repeat(31)}`;
@@ -361,7 +361,7 @@ test("POST /v1/rfq quotes, applies builder fee, replays for same caller, rejects
   }
 });
 
-test("GET /v1/positions requires filter unless admin, and reboard enforces renewal window (M4) + cooldowns", async () => {
+test("GET /v1/positions requires filter unless admin, and reboard enforces renewal window + cooldowns", async () => {
   const h = await makeHarness();
   try {
     const expiry = Math.ceil((h.getNowS() + 14 * 86_400) / 3600) * 3600;

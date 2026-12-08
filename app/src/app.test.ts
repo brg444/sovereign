@@ -93,6 +93,7 @@ test("Protect and Earn Downside risk are opposite sides of the same capped inver
   assert.equal(p20.kind, 4);
   assert.equal(p30.kind, 4);
   assert.equal(p50.kind, 1);
+  assert.equal(p50.limit, 0);
   assert.equal(p20.strike, 5_350_000);
   assert.equal(p20.floor, 4_300_000);
   assert.equal(p30.floor, 3_750_000);
@@ -147,15 +148,6 @@ test("Protect and Earn Downside risk are opposite sides of the same capped inver
     } as Position),
     oneBtc,
   );
-});
-
-test("Protect at half the strike is the limited put: the exact dollar fall per Bitcoin", () => {
-  const t = protectTerms({ notional: 10_000_000n, days: 30, strikePct: 0, limitPct: 50, spotCents: 6_000_000, now: NOW });
-  assert.equal(t.kind, 1);
-  assert.equal(t.limit, 0);
-  assert.equal(t.collateral, t.notional);
-  const v = valueAt(t, 0n, 4_000_000);
-  assert.ok(Math.abs(v.with - 6_000) < 0.01, `held at ${v.with}`);
 });
 
 test("Earn and Protect charts value the upfront BTC premium once at open spot across all settlement prices", () => {
@@ -979,7 +971,7 @@ test("hashprice is staged like Earn and Protect: two positions, two questions, a
   }
 });
 
-test("M3/M4/L3: bought calls label as Upside call, pasted addresses warn on dealView, and shortAddress shows 8 suffix chars", async () => {
+test("bought calls label as Upside call, pasted addresses warn on dealView, and shortAddress shows 8 suffix chars", async () => {
   const { positionTitle } = await import("./routes.ts");
   const { shortAddress } = await import("./format.ts");
   const { isBoughtCall } = await import("./terms.ts");
@@ -1005,12 +997,12 @@ test("M3/M4/L3: bought calls label as Upside call, pasted addresses warn on deal
   assert.equal(clientBitcoinAt(terms, 613n, 4_800_000), -613n);
   assert.equal(valueAt(terms, 613n, 5_085_981).without, 0);
 
-  // L3: 8 trailing chars distinguish addresses sharing a 57-char prefix.
+  // 8 trailing chars distinguish addresses sharing a 57-char prefix.
   const prefix = "tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf8";
   assert.equal(shortAddress(`${prefix}1234rjkv`), "tark1qqc…1234rjkv");
   assert.notEqual(shortAddress(`${prefix}1234rjkv`), shortAddress(`${prefix}5678rjkv`));
 
-  // M3: pasted address notice appears on both deal and firm screens.
+  // Pasted address notice appears on both deal and firm screens.
   const earn = earnTerms({ collateral: 10_000_000n, days: 30, capPct: 15, spotCents: 6_000_000, now: NOW });
   const baseDeal: Deal = {
     product: "earn",

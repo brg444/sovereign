@@ -21,7 +21,7 @@ test("availablePresets hides kind 6 straddle/strangle unless desk advertises kin
   assert.equal(withK6.some((p) => p.id === "strangle_v3"), true);
 });
 
-test("H4: payoff curve for kind 5 call spread caps strictly flat in USD above limit", () => {
+test("payoff curve for kind 5 call spread caps strictly flat in USD above limit", () => {
   const nowS = 1_800_000_000;
   const expiry = nowS + 30 * 86_400;
   const curve = computePayoffCurve({

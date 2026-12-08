@@ -112,7 +112,7 @@ test("golden vectors match for V1, frozen V2, V3 (kind 5 & 6), builder fees, and
   assert.equal(CLOSE_SIGHASH_GOLDEN_DIGESTS.v3WithPacket33.length, 64);
 });
 
-test("H1 legacy client-v0.1.1 compatibility: omitted supported_vault_programs keeps quoting V2 on kinds 0..4", () => {
+test("legacy client-v0.1.1 compatibility: omitted supported_vault_programs keeps quoting V2 on kinds 0..4", () => {
   const deskVaults = [OPTION_VAULT_V2_PROGRAM_ID, OPTION_VAULT_V3_PROGRAM_ID];
   for (const kind of [0, 1, 2, 3, 4] as const) {
     const neg = negotiatePrograms({ kind, deskVaultPrograms: deskVaults });
@@ -271,7 +271,7 @@ test("verifyAndBindQuote validates V3 + builder fees and rejects unsolicited bui
   assert.equal(tampered.quotes.length, 0);
 });
 
-test("H2 executeCooperativeClose uses transaction-signer and revokes V2 vaults via reboard on timeout", async () => {
+test("executeCooperativeClose uses transaction-signer and revokes V2 vaults via reboard on timeout", async () => {
   const serverKey = schnorr.getPublicKey(priv(1));
   const emulatorKey = hexToBytes("02" + bytesToHex(schnorr.getPublicKey(priv(2))));
   const deskPk = schnorr.getPublicKey(priv(3));
@@ -382,7 +382,7 @@ test("H2 executeCooperativeClose uses transaction-signer and revokes V2 vaults v
   if (!v3Timeout.ok) assert.equal(v3Timeout.revoked, false);
   assert.equal(revokedCalls, 1);
 
-  // H-B: hostile far-future V3 close_deadline, bogus V2 close_deadline, and low payout floor are all rejected pre-sign.
+  // Hostile far-future V3 close_deadline, bogus V2 close_deadline, and low payout floor are all rejected pre-sign.
   let hostileSigned = false;
   const failSigner = async (ctx: Parameters<typeof executeCooperativeClose>[0]["signCloseTx"] extends (c: infer C) => unknown ? C : never) => {
     hostileSigned = true;
@@ -419,7 +419,7 @@ test("H2 executeCooperativeClose uses transaction-signer and revokes V2 vaults v
   assert.equal(hostileSigned, false);
 });
 
-test("verifyAndBindBatchQuote verifies zero-cost collar and rejects M3 skewed leg premiums", () => {
+test("verifyAndBindBatchQuote verifies zero-cost collar and rejects skewed leg premiums", () => {
   const serverKey = schnorr.getPublicKey(priv(1));
   const emulatorKey = hexToBytes("02" + bytesToHex(schnorr.getPublicKey(priv(2))));
   const deskPk = schnorr.getPublicKey(priv(3));
@@ -465,7 +465,7 @@ test("verifyAndBindBatchQuote verifies zero-cost collar and rejects M3 skewed le
       programId: OPTION_VAULT_V2_PROGRAM_ID, serverKey, emulatorKey, hrp: config.profile.hrp,
     });
 
-  // Zero-cost collar with 150-sat sub-dust credit (`M2`).
+  // Zero-cost collar with 150-sat sub-dust credit.
   const b0 = mkLeg(0, 0, 10_000_000, 7_200_150n);
   const b1 = mkLeg(1, 1, 10_000_000, 7_200_000n);
   const cash = computeBatchCashflow([
@@ -532,7 +532,7 @@ test("verifyAndBindBatchQuote verifies zero-cost collar and rejects M3 skewed le
   assert.equal(ok.firm.dustSnapped, true);
   assert.equal(ok.firm.userPayout, "0");
 
-  // M3: skewed leg premiums (40M each) rejected when reference vol is supplied!
+  // Skewed leg premiums (40M each) rejected when reference vol is supplied.
   const s0 = mkLeg(0, 0, 10_000_000, 40_000_000n);
   const s1 = mkLeg(1, 1, 10_000_000, 40_000_000n);
   const sbb = bindBatchIntent({
@@ -560,7 +560,7 @@ test("verifyAndBindBatchQuote verifies zero-cost collar and rejects M3 skewed le
   });
   assert.equal(skewed, null);
 
-  // H-C: missing referenceVols or zero referenceSpotCents rejected.
+  // Missing referenceVols or zero referenceSpotCents rejected.
   const noVols = verifyAndBindBatchQuote({
     quote, expectedDeskPubkey: deskPkHex, deskName: "Desk",
     requestedLegs: reqLegs, requestedLegIds: ids, user, config, now,
@@ -575,7 +575,7 @@ test("verifyAndBindBatchQuote verifies zero-cost collar and rejects M3 skewed le
   assert.equal(zeroSpot, null);
 });
 
-test("H-NEW-2: watchRowFor carries intentPremium so side-0 builder-fee fills classify as filled", async () => {
+test("watchRowFor carries intentPremium so side-0 builder-fee fills classify as filled", async () => {
   const { watchRowFor } = await import("./index.ts");
   const { classifyIntent } = await import("../protocol/intent-state.ts");
   const userScript = "5120" + "aa".repeat(32);

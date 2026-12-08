@@ -380,7 +380,7 @@ export function createDeskApiHandler(deps: DeskApiDeps) {
       const tMs = nowMs();
       const nowS = Math.floor(tMs / 1000);
       if (action === "reboard") {
-        // M4: block public reboard griefing outside the renewal window (NIP-78 rfqIds are public).
+        // Block public reboard griefing outside the renewal window (NIP-78 rfqIds are public).
         if (deps.getVaultCoin) {
           const coin = await deps.getVaultCoin(row, nowS).catch(() => null);
           if (!coin) return { status: 404, body: { error: "vault coin not found" } };

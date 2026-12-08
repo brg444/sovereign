@@ -77,7 +77,7 @@ function makeFixture() {
   return { bound, script, checkpoint, coin, writerSk, holderSk, writerPk, holderPk };
 }
 
-test("calcArkadeCloseSighash is witness-independent, binds packet 33 & outputs, and enforces checkpointTx (H3)", () => {
+test("calcArkadeCloseSighash is witness-independent, binds packet 33 & outputs, and enforces checkpointTx", () => {
   const f = makeFixture();
   const outputs = closeOutputs(100_000_000n, 3_000_000n, f.bound.holderPkScript, f.bound.writerPkScript);
 
@@ -167,7 +167,7 @@ test("calcArkadeCloseSighash is witness-independent, binds packet 33 & outputs, 
     bytesToHex(hZero),
   );
 
-  // H3: passing a wrong checkpoint (e.g. bare vault output amount/script) throws.
+  // Passing a wrong checkpoint (e.g. bare vault output amount/script) throws.
   const badCp = new Transaction({ version: 3 });
   badCp.addOutput({ script: f.bound.vaultPkScript, amount: 100_000_000n });
   assert.throws(() => calcArkadeCloseSighash({ arkTx: builtZero.arkTx, checkpointTx: badCp }));
@@ -177,12 +177,12 @@ test("calcArkadeCloseSighash is witness-independent, binds packet 33 & outputs, 
   const rtCp = Transaction.fromPSBT(base64.decode(base64.encode(builtSigned.checkpoints[0]!.toPSBT())));
   assert.equal(bytesToHex(calcArkadeCloseSighash({ arkTx: rtArk, checkpointTx: rtCp })), bytesToHex(hZero));
 
-  // H3: pinned cross-language Go parity digests verified in `contracts/go/v3_batch_test.go`.
+  // Pinned cross-language Go parity digests verified in `contracts/go/v3_batch_test.go`.
   assert.equal(bytesToHex(hZero), "ae6b26ebe8a4a2ea0aff5fcef64d3464ec3e1a7e8ca6d69e0a30baaf17dd8324");
   assert.equal(hDl1, "6217eb95dc6b277fc29ba12d40c5e3aa2b361b2caa5df3634543ca887a359ed6");
 });
 
-test("isOptionCloseTx distinguishes close from refund and closeOutputs refuses dust (M5)", () => {
+test("isOptionCloseTx distinguishes close from refund and closeOutputs refuses dust", () => {
   const f = makeFixture();
   const outputs = closeOutputs(100_000_000n, 3_000_000n, f.bound.holderPkScript, f.bound.writerPkScript);
   const builtClose = buildOptionClose({

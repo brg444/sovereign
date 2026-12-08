@@ -5,9 +5,7 @@ import {
 } from "../../protocol/hashprice.ts";
 import { isBoughtCall, valueAt, type OptionTerms } from "./terms.ts";
 
-// One plot for both products: Bitcoin's price on the date along the x axis, the
-// dollar value of the client's position up the y axis. Grey is simply holding the
-// Bitcoin, pine is what the contract shapes, copper marks only an oracle fixing.
+// Payoff plot: x = BTC price at expiry, y = USD position value (grey = holding, pine = contracted, copper = fix).
 
 const SAMPLES = 96;
 
@@ -153,12 +151,8 @@ function btcTick(btcVal: number): string {
 }
 
 /**
- * Bitcoin-denominated payoff chart for Marco's 4-leg `HashpricePosition` bundles:
- * - X-axis: realized hashprice over the block range (`₿/PH` earned over `[startBlock, endBlock]`).
- * - Y-axis: Bitcoin (`₿`) outcome.
- * - Protect revenue (`short` bundle, Buy): compares flat protected mining BTC vs unhedged mining BTC.
- * - Buy exposure (`long` bundle, Buy): compares net BTC result after cost vs not trading (`₿0`).
- * - Sell: compares holding the bundle to the end block vs taking today's BTC bid.
+ * BTC-denominated payoff chart for 4-leg `HashpricePosition` bundles
+ * (x = realized hashprice in BTC/PH over `[startBlock, endBlock]`, y = BTC outcome).
  */
 export function poolValueChart(input: PoolChartInput): string {
   const { side, action, strikeSats, collateralSats, estimatedHashprice, quantity, unitPriceSats, width, height } = input;

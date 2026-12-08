@@ -1,20 +1,24 @@
 import { QUOTE_TTL_S } from "../../protocol/constants.ts";
 import { btc, btcPlain, btcShort, dayLocal, esc, pct, price, termPct, timeLocal, usd, usdOf } from "./format.ts";
-import { NAV_ICON, type Flow, type Product } from "./routes.ts";
+import { NAV_ICON, type Flow } from "./routes.ts";
 import {
   ACT,
   CHANCES,
   CHEV_L,
   CHEV_R,
   WAIT,
+  aChance,
   acknowledgment,
   chanceText,
+  daysOf,
+  dollars,
   firmParts,
   flowTerms,
   outcomes,
   takesOn,
   term,
   termRows,
+  writes,
   type Ctx,
   type Deal,
   type Picks,
@@ -35,19 +39,9 @@ import {
   type OptionTerms,
 } from "./terms.ts";
 
-/**
- * Simple mode: a single-sentence composer with inline clickable terms,
- * anchored popovers (bottom sheets on phones), an immediate live quote readout,
- * and a slide-over checkout drawer. Reuses Sovereign's wording, pricing, and
- * compliance disclosures verbatim alongside the Expanded full term sheet.
- *
- * Pure HTML builders: main.ts owns state, positioning, charts, and events.
- */
-
 export type ViewMode = "simple" | "expanded";
 export type SimpleChip = "amount" | "date" | "near" | "far";
 
-const DAY = 86_400;
 const CARET = `<svg class="sm-caret" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 4.25L6 7.75l3.5-3.5"/></svg>`;
 const CLOSE_X = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
 const ICON_CAP = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">${NAV_ICON["#/"]}</svg>`;
@@ -57,29 +51,13 @@ type Quoted = { terms: OptionTerms; premium: bigint | null };
 
 function quote(flow: Flow, p: Picks, ctx: Ctx): Quoted | null {
   if (ctx.spot === null) return null;
+  // Simple Sell Downside pins the lower limit to half the strike (kind 1).
   const normalized = flow === "carry" ? { ...p, far: 50 } : p;
   const terms = flowTerms(flow, normalized, ctx.spot, ctx.now);
   const ind = ctx.points ? indicativePremium(terms, ctx.spot, ctx.points, ctx.now) : null;
   return { terms, premium: ind?.premium ?? null };
 }
 
-function dollars(sats: bigint | number, cents: number): string {
-  return usd(usdOf(sats, cents));
-}
-
-function daysOf(expiry: number, now: number): number {
-  return Math.max(1, Math.round((expiry - now) / DAY));
-}
-
-function aChance(text: string): string {
-  return /^(8|11|18)/.test(text) || text.startsWith("under") ? `an ${text}` : `a ${text}`;
-}
-
-function writes(product: Product): boolean {
-  return product === "earn" || product === "underwrite";
-}
-
-/** Shared Simple / Expanded segmented switch placed beside today's price on Earn and Protect. */
 export function viewModeToggleHtml(current: ViewMode): string {
   return `<span class="seg mode-view" role="radiogroup" aria-label="View mode">
   <button type="button" role="radio" aria-checked="${current === "simple"}" data-act="viewMode" data-v="simple">Simple</button>

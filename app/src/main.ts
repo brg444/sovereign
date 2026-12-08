@@ -46,7 +46,6 @@ import {
   hpHref,
   navHtml,
   parseRoute,
-  pill,
   positionsListHtml,
   termsOf,
   type EarnMode,

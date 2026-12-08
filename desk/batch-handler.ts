@@ -91,12 +91,7 @@ export function buildBatchQuoteMessage(batch: BatchRow, legs: readonly QuoteRow[
   };
 }
 
-/**
- * Net-portfolio stale-fill guard across all 2–4 legs of a batch (`M1`).
- * Evaluates desk's net mark-to-market edge (`sum_{side 0}(fair_i - prem_i) + sum_{side 1}(prem_i - fair_i)`)
- * across a 16-step grid over `[min(oracle, exchange), max(oracle, exchange)]` plus all leg strikes/limits.
- * Allows fill iff the desk has non-negative edge at EVERY candidate spot in the basis interval.
- */
+// Require non-negative net desk edge at every grid point + leg strike/limit across [oracle, exchange].
 export function batchFillAllowed(opts: {
   legs: ReadonlyArray<{
     kind: QuoteRow["kind"];
@@ -188,7 +183,6 @@ export async function processBatchRfqRequest(
   if (ctx.isDraining()) return fail("draining");
   if (message.legs.length < 2 || message.legs.length > 4) return fail("leg count");
 
-  // Weight rate limiter by leg count (`B1`).
   if (!ctx.limiterFor(transport).allow(callerKey, Date.now(), message.legs.length)) {
     return fail("rate limit");
   }
@@ -229,7 +223,6 @@ export async function processBatchRfqRequest(
     if (!okScript) return fail("builder script");
   }
 
-  // Validate every leg via single-leg `requestRefusal` + `negotiatePrograms` (`H1`).
   const legPrograms: string[] = [];
   for (const leg of message.legs) {
     const synthetic: import("../protocol/messages.ts").RfqRequest = {
@@ -286,7 +279,6 @@ export async function processBatchRfqRequest(
     }
   }
 
-  // Quote each leg independently using conservative adverse spot (`M1`).
   const validUntil = now + QUOTE_TTL_S;
   const minExpiry = Math.min(...message.legs.map((l) => l.expiry));
   const maxExpiry = Math.max(...message.legs.map((l) => l.expiry));

@@ -179,42 +179,23 @@ export function unwrapTapLeafScript(
 }
 
 export type ArkadeSighashInput = {
-  /** Built off-chain Ark transaction (PSBT / Transaction) from `buildOptionClose` / `build()`. */
   arkTx: Transaction;
-  /** Checkpoint transaction for `inputIndex`; its output 0 MUST match `arkTx`'s input `witnessUtxo` (`H3`). */
+  /** Checkpoint transaction for `inputIndex`; output 0 must match `arkTx`'s input `witnessUtxo`. */
   checkpointTx: Transaction;
-  /** Input index being signed (default `0`). */
   inputIndex?: number;
-  /**
-   * Active bare Bitcoin spending tapscript (without trailing version byte, e.g. 68 bytes
-   * `<serverKey> OP_CHECKSIGVERIFY <emulatorCloseKey> OP_CHECKSIG`).
-   * If omitted, unwrapped automatically from `arkTx.getInput(inputIndex).tapLeafScript[0]`.
-   */
   closeTapLeaf?: Uint8Array;
-  /** Optional tapleaf version byte (default `0xc0`, or unwrapped from `tapLeafScript`). */
   leafVersion?: number;
-  /** Optional `OP_CODESEPARATOR` position (default `0xffffffff` blank). */
   codeSepPos?: number;
 };
 
-/**
- * Compute the exact 32-byte `ArkadeTapSighash` (`SigHashDefault = 0x00`) that the Arkade VM's
- * `OP_CHECKSIG` validates during `OptionVault.close(writerSig, holderSig)`.
- *
- * Matches `CalcArkadeScriptSignatureHash` in `github.com/arkade-os/emulator/pkg/arkade@v0.2.0/sigvalidate.go`:
- * - On live `build()` transactions, `prevOutFetcherForArkTx` pulls amount + scriptPubKey from
- *   the `arkTx` input's `witnessUtxo`, which is the **checkpoint output** (`checkpointTx.getOutput(0)`),
- *   NOT the bare vault output (`H3`).
- * - Masks every `EmulatorPacket` entry's witness to `witness_len = 0` inside `sha_outputs`.
- * - Preserves all other extension packets (e.g. V3 `UnknownPacket(33)` `closeDeadline`).
- * - Applies BIP-340 tagged hash under `"ArkadeTapSighash"`.
- */
+// Matches CalcArkadeScriptSignatureHash in emulator/pkg/arkade@v0.2.0: prevout comes from
+// checkpointTx output 0 (not the bare vault output), EmulatorPacket witnesses are masked to 0,
+// and all other extension packets (including V3 packet 33 closeDeadline) stay hashed.
 export function calcArkadeCloseSighash(input: ArkadeSighashInput): Uint8Array {
   const idx = input.inputIndex ?? 0;
   const tx = input.arkTx;
   if (idx < 0 || idx >= tx.inputsLength) throw new Error(`inputIndex ${idx} out of range`);
 
-  // Cross-check H3 invariant: arkTx input prevout MUST match checkpointTx output 0.
   const targetInput = tx.getInput(idx);
   const targetUtxo = targetInput?.witnessUtxo;
   if (!targetUtxo?.script || targetUtxo.amount === undefined) {
@@ -313,10 +294,6 @@ export function calcArkadeCloseSighash(input: ArkadeSighashInput): Uint8Array {
   return taggedHash(ARKADE_SIGHASH_TAG_HASH, sigMsg);
 }
 
-/**
- * Domain-separated 32-byte digest signed via BIP-340 Schnorr by the position holder/writer
- * (`user_pubkey`) to authenticate `POST /api/v1/close-rfq` (`M4`).
- */
 export function closeRequestAuthDigest(input: {
   closeId: string;
   rfqId: string;

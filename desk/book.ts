@@ -276,11 +276,7 @@ export class Book {
     return removed;
   }
 
-  /**
-   * Track committed notional collateral exposure across active **filled** vaults
-   * (excluding `"closed"` and past-expiry vaults) plus any explicitly supplied funded/in-flight fill ids.
-   * Unfunded `"open"` quotes intentionally do NOT consume exposure caps (B1 anti-DoS).
-   */
+  // Only committed filled vaults and in-flight fills consume caps; unfunded open quotes do not.
   exposure(now: number, inFlightIds?: ReadonlySet<string>): { total: bigint; byStrike: Map<string, bigint> } {
     const byStrike = new Map<string, bigint>();
     let total = 0n;

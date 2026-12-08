@@ -250,11 +250,6 @@ export type RfqHandlerContext = {
   onQuoted?: (row: QuoteRow) => void;
 };
 
-/**
- * Transport-agnostic single-leg RFQ handler shared by Nostr NIP-44 and REST `POST /api/v1/rfq`.
- * Enforces separate per-transport rate limiters, version negotiation, builder fee bounds,
- * and B1 unfunded soft budgets without letting unpaid quotes consume hard exposure caps.
- */
 export async function processRfqRequest(
   ctx: RfqHandlerContext,
   message: RfqRequest,

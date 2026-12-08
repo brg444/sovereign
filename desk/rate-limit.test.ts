@@ -64,7 +64,7 @@ test("openQuoteCapRefusal caps live unpaid quotes per client and globally", () =
   assert.equal(openQuoteCapRefusal(rows, "carol", now, { perClient: 3, global: 4 }), "");
 });
 
-test("B1: unfunded HTTP quotes cannot jam desk float or block Nostr quotes; single-quote float & per-client caps still hold", async () => {
+test("unfunded HTTP quotes cannot jam desk float or block Nostr quotes; single-quote float & per-client caps still hold", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-mutex-"));
   try {
     const book = await Book.open(dir);
@@ -171,7 +171,7 @@ test("B1: unfunded HTTP quotes cannot jam desk float or block Nostr quotes; sing
     assert.equal(sameClient.filter((res) => res.ok).length, 3);
     assert.equal(sameClient.filter((res) => !res.ok && res.reason === "too many open quotes").length, 3);
 
-    // L1: third-party reuse of a live or expired rfq_id returns uniform "rfq_id used" (never "exposure").
+    // Third-party reuse of a live or expired rfq_id returns uniform "rfq_id used" (never "exposure").
     const reusedLive = await reserveQuote({
       mutex,
       book,
@@ -199,7 +199,7 @@ test("B1: unfunded HTTP quotes cannot jam desk float or block Nostr quotes; sing
     });
     assert.deepEqual(reusedExpired, { ok: false, reason: "rfq_id used" });
 
-    // M2: rotating fresh Nostr keys targeting the same payout script cannot bypass per-client open cap.
+    // Rotating fresh Nostr keys targeting the same payout script cannot bypass per-client open cap.
     const sharedScript = "5120" + "88".repeat(32);
     const sybilRows = [
       { status: "open" as const, deadline: 1_500, clientPubkey: "k1", side: 1 as const, holderPkScript: sharedScript },
@@ -209,7 +209,7 @@ test("B1: unfunded HTTP quotes cannot jam desk float or block Nostr quotes; sing
     assert.equal(openQuoteCapRefusal(sybilRows, "k4", 1_200, { userPkScript: sharedScript }), "too many open quotes");
     assert.equal(openQuoteCapRefusal(sybilRows, "k4", 1_200, { userPkScript: "5120" + "99".repeat(32) }), "");
 
-    // H-NEW-3: unauthenticated HTTP quotes naming a victim's payout script MUST NOT block victim's Nostr quotes.
+    // Unauthenticated HTTP quotes naming a victim's payout script must not block victim's Nostr quotes.
     const victimScript = "5120" + "de".repeat(32);
     const httpSpamForVictim = [
       { status: "open" as const, deadline: 1_500, validUntil: 1_260, clientPubkey: "ip:9.9.9.1", side: 0 as const, writerPkScript: victimScript, transport: "http" as const },
@@ -219,7 +219,7 @@ test("B1: unfunded HTTP quotes cannot jam desk float or block Nostr quotes; sing
     assert.equal(openQuoteCapRefusal(httpSpamForVictim, "ip:9.9.9.4", 1_200, { transport: "http", userPkScript: victimScript }), "too many open quotes");
     assert.equal(openQuoteCapRefusal(httpSpamForVictim, "victim-nostr-pk", 1_200, { transport: "nostr", userPkScript: victimScript }), "");
 
-    // H-E: soft-budget slots release as soon as `validUntil <= now`, even if funding `deadline > now`.
+    // Soft-budget slots release as soon as `validUntil <= now`, even if funding `deadline > now`.
     const batchRows = Array.from({ length: 100 }, (_, i) => ({
       status: "open" as const,
       deadline: 1_800,

@@ -214,7 +214,6 @@ test("GET /api/fixing is strictly read-only, proactive finalizer commits canonic
   const expiry = 1_700_000_100;
   const oracleKey = secret(9);
   const oraclePk = schnorr.getPublicKey(oracleKey);
-  const oraclePkHex = bytesToHex(oraclePk);
   const seed = await openOracleStore(dir);
   seed.insertSample(storedSample("9900000", expiry - 1));
   seed.insertSample(storedSample("9950000", expiry + 12));
@@ -374,7 +373,7 @@ test("GET /api/hashprice combines latest DIA spot with the hashprice feed", asyn
   }
 });
 
-test("H2: GET /api/hashprice/attestation is strictly read-only, requires admin range registration and 6 confirmations, and prevents equivocation", async () => {
+test("GET /api/hashprice/attestation is strictly read-only, requires admin range registration and 6 confirmations, and prevents equivocation", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-oracle-hp-att-"));
   const oracleKey = secret(15);
   const oraclePk = schnorr.getPublicKey(oracleKey);

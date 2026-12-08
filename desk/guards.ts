@@ -11,12 +11,7 @@ export const MIN_REBOARD_RUNWAY_S = 3_600;
 export const ORACLE_SPOT_MAX_AGE_S = 90;
 export const BASIS_MAX_BPS = 50;
 
-/**
- * Required coin expiry timestamp before funding a Sovereign `OptionVault`:
- * - For short expiries (staging/regtest): coin must outlive `expiry + lag + margin`.
- * - For long-dated options (daily/weekly/monthly/90d): coin must outlive at least
- *   `now + MIN_REBOARD_RUNWAY_S` so `executord` has ample runway to batch-reboard the vault.
- */
+// Short tenors must outlive expiry + lag + margin; long tenors need MIN_REBOARD_RUNWAY_S for executord renewal.
 export function minCoinExpiry(expiry: number, now?: number, margin = COIN_EXPIRY_MARGIN_S): number {
   const full = expiry + Number(VAULT_EXPIRY_LAG) + margin;
   if (now == null) return full;
@@ -52,19 +47,10 @@ export function optionSpot(opts: {
   return { ok: true, cents: opts.oracle.cents };
 }
 
-/**
- * Most adverse spot for the desk between DIA and live exchange median:
- * - Call payoffs (kind 0, 3) increase with spot:
- *     side 0 (desk buys call) -> lower spot hurts desk
- *     side 1 (desk sells call) -> higher spot hurts desk
- * - Put payoffs (kind 1, 2) increase as spot falls:
- *     side 0 (desk buys put) -> higher spot hurts desk
- *     side 1 (desk sells put) -> lower spot hurts desk
- */
 export function adverseSpotCents(kind: OptionKind, side: OptionSide, oracleCents: bigint, exchangeCents: bigint): bigint {
   const isCall = isCallLikeKind(kind);
   const deskLongOption = side === 0;
-  // Desk loses when spot moves DOWN iff (isCall && deskLongOption) || (!isCall && !deskLongOption)
+  // Lower spot hurts the desk when long a call or short a put.
   const lowerHurtsDesk = isCall === deskLongOption;
   if (lowerHurtsDesk) return oracleCents <= exchangeCents ? oracleCents : exchangeCents;
   return oracleCents >= exchangeCents ? oracleCents : exchangeCents;
@@ -72,15 +58,8 @@ export function adverseSpotCents(kind: OptionKind, side: OptionSide, oracleCents
 
 const INTERIOR_GRID_STEPS = 16;
 
-/**
- * Evaluate the most adverse spot and Black-Scholes fair fraction over `[oracleCents, exchangeCents]`.
- * - Monotonic kinds (0..4): an endpoint suffices.
- * - Non-monotonic kinds:
- *   - `kind 5` (USD-flat call spread): BTC value is unimodal — peaks near `limit` and falls as `Q·L/S_T` above `limit`,
- *     so above `limit` the endpoint flips and near `limit` the maximum (`side 1`) can lie strictly in the interior.
- *   - `kind 6` (straddle/strangle): quasi-convex two-sided payoff whose minimum (`side 0`) can lie in the interior.
- * For both non-monotonic kinds we optimize over endpoints, a dense interior grid, and any in-interval `strike`/`limit`.
- */
+// Kinds 0..4 are monotonic so an endpoint suffices; kind 5 (unimodal in BTC) and kind 6
+// (two-sided) can attain their worst fair value inside [oracleCents, exchangeCents].
 export function adverseOptionSpotAndFair(opts: {
   kind: OptionKind;
   side: OptionSide;
@@ -140,11 +119,6 @@ export function adverseOptionSpotAndFair(opts: {
   return { spotCents: bestSpot, fairFraction: bestFair };
 }
 
-/**
- * Guard against stale cooperative close execution:
- * - side 0 (client buys back short option from desk): desk sells -> allow iff `holderAmt >= liveFair`
- * - side 1 (client sells back long option to desk):  desk buys  -> allow iff `holderAmt <= liveFair`
- */
 export function optionCloseAllowed(opts: {
   kind: OptionKind;
   side: OptionSide;
@@ -177,11 +151,6 @@ export function optionCloseAllowed(opts: {
   return opts.side === 0 ? Number(opts.holderAmount) >= fairSats : Number(opts.holderAmount) <= fairSats;
 }
 
-/**
- * Guard against stale fills after an adverse spot move during the quote lock:
- * - side 0 (desk buys option for `premium`): allow iff `premium <= liveFair`
- * - side 1 (desk sells option for `premium`): allow iff `liveFair <= premium`
- */
 export function optionFillAllowed(opts: {
   kind: OptionKind;
   side: OptionSide;

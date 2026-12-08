@@ -125,7 +125,7 @@ async function makeCtx() {
   };
 }
 
-test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation (H1) and builder fee", async () => {
+test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation and builder fee", async () => {
   const h = await makeCtx();
   try {
     const req: import("../protocol/messages.ts").BatchRfqRequest = {
@@ -151,7 +151,7 @@ test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation
     assert.equal(res.quote.legs[1]!.vault_program_id, OPTION_VAULT_V3_PROGRAM_ID);
     assert.ok(res.quote.batch_intent_address.startsWith("tark1"));
     assert.ok(res.quote.builder && BigInt(res.quote.builder.fee_sats) > 330n);
-    // Unfunded batch MUST NOT consume hard exposure caps (`B1`).
+    // Unfunded batch must not consume hard exposure caps.
     assert.equal(h.book.exposure(h.now).total, 0n);
 
     // Replay returns identical quote.
@@ -171,7 +171,7 @@ test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation
     assert.equal(dup.ok, false);
     if (!dup.ok) assert.equal(dup.reason, "duplicate leg");
 
-    // Legacy caller omitting V3 cannot request kind 5 (`H1`).
+    // Legacy caller omitting V3 cannot request kind 5.
     const legacyFail = await processBatchRfqRequest(h.ctx, {
       v: 1,
       type: "batch_rfq_request",
@@ -187,10 +187,10 @@ test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation
     assert.equal(legacyFail.ok, false);
     if (!legacyFail.ok) assert.equal(legacyFail.reason, "unsupported program");
 
-    // H-E: tightened batch FILL_WINDOW_S = 120s.
+    // Batch fill window is capped at 120s.
     assert.ok(res.quote.deadline <= h.now + 120);
 
-    // M-NEW-3: oracle pubkey is refused as user_pubkey in batch requests.
+    // Oracle pubkey is refused as user_pubkey in batch requests.
     const oracleAsUser = await processBatchRfqRequest(h.ctx, {
       v: 1,
       type: "batch_rfq_request",
@@ -206,7 +206,7 @@ test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation
     assert.equal(oracleAsUser.ok, false);
     if (!oracleAsUser.ok) assert.equal(oracleAsUser.reason, "invalid user key");
 
-    // H-A / H-NEW-4: eligibleFloat checks minCoinExpiry(maxLegExpiry, now) (3600s runway on calendar spread).
+    // eligibleFloat checks minCoinExpiry(maxLegExpiry, now) (3600s runway on calendar spread).
     const calUserPk = schnorr.getPublicKey(priv(9));
     const calUserScript = bytesToHex(payoutVtxo(calUserPk, h.ctx.serverKey, BigInt(h.ctx.exitDelay)).pkScript);
     let seenMinExpiry = 0;
@@ -234,7 +234,7 @@ test("processBatchRfqRequest quotes 4-leg iron condor with V3 kind 5 negotiation
   }
 });
 
-test("batchFillAllowed enforces net-portfolio positive edge across interior basis grid (M1)", () => {
+test("batchFillAllowed enforces net-portfolio positive edge across interior basis grid", () => {
   const now = 1_800_000_000;
   const expiry = now + 7 * 86_400;
   // Two opposing ATM legs where desk received generous net edge -> allowed.
@@ -262,7 +262,7 @@ test("batchFillAllowed enforces net-portfolio positive edge across interior basi
   assert.equal(bad, false);
 });
 
-test("H-A/H-NEW-4: fillBatchQuote declines user funding coin that fails 3600s reboard runway", async () => {
+test("fillBatchQuote declines user funding coin that fails 3600s reboard runway", async () => {
   const h = await makeCtx();
   try {
     const res = await processBatchRfqRequest(h.ctx, {

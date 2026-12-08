@@ -81,7 +81,7 @@ test("prune drops expired quotes and keeps an open one", async () => {
   }
 });
 
-test("B1: exposure ignores unfunded open quotes, counts active fills and in-flight fills, and releases closed vaults", async () => {
+test("exposure ignores unfunded open quotes, counts active fills and in-flight fills, and releases closed vaults", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-book-"));
   try {
     const book = await Book.open(dir);
@@ -137,7 +137,7 @@ test("parallel saves all land in book.json and one rfqId stays one row", async (
     const saved = await Book.open(dir);
     assert.equal(saved.list().length, 15);
     assert.equal(saved.hold(row({ rfqId: "0".repeat(64) }), caps, 1_200), false);
-    // C1: an expired, filled, or pruned rfqId must never be accepted again (even across restart).
+    // An expired, filled, or pruned rfqId must never be accepted again (even across restart).
     saved.mark("0".repeat(64), "expired");
     assert.equal(saved.hold(row({ rfqId: "0".repeat(64), premium: "2000000" }), caps, 1_200), false);
     assert.equal(saved.hasUsed("0".repeat(64)), true);
@@ -154,7 +154,7 @@ test("parallel saves all land in book.json and one rfqId stays one row", async (
   }
 });
 
-test("BL1/B-NEW-1: markBatch propagates filled and expired status to child legs without overwriting closed", async () => {
+test("markBatch propagates filled and expired status to child legs without overwriting closed", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-book-batch-"));
   try {
     const book = await Book.open(dir);
@@ -238,7 +238,7 @@ test("BL1/B-NEW-1: markBatch propagates filled and expired status to child legs 
   }
 });
 
-test("B-NEW-3: prune retains closed and post-expiry filled rows for 7-day grace while excluding them from exposure", async () => {
+test("prune retains closed and post-expiry filled rows for 7-day grace while excluding them from exposure", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-book-prune-"));
   try {
     const book = await Book.open(dir);

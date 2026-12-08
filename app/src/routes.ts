@@ -1,6 +1,8 @@
 import { btcShort, dayTime, esc, price, shortAddress } from "./format.ts";
 import type { Position, Status } from "./store.ts";
-import type { OptionTerms } from "./terms.ts";
+import { notionalOf, termsOf } from "./terms.ts";
+
+export { notionalOf, termsOf };
 
 export type EarnMode = "cap" | "carry";
 export type HashpriceMode = "protect" | "exposure";
@@ -121,42 +123,6 @@ export const PILL: Record<Status, [string, string]> = {
 export function pill(s: Status): string {
   const [label, cls] = PILL[s];
   return `<span class="pill ${cls} mono">${label}</span>`;
-}
-
-/** Bitcoin a bought position is about: its collateral for the limited put, sized back from the limit for spreads and capped inverse puts. */
-export function notionalOf(p: Position): bigint {
-  if (p.side === 0 || (p.kind !== 2 && p.kind !== 3 && p.kind !== 4)) return BigInt(p.collateral);
-  const strike = BigInt(p.strike);
-  const limit = BigInt(p.limit);
-  const width = strike > limit ? strike - limit : limit - strike;
-  const collateral = BigInt(p.collateral);
-  // The page sized collateral as ceil(notional × width / limit), so several notionals
-  // give the same collateral: take the roundest one among them.
-  const sized = (n: bigint) => (n * width + limit - 1n) / limit;
-  let n = (collateral * limit) / width;
-  while (n > 0n && sized(n) > collateral) n -= 1n;
-  let lo = n;
-  while (lo > 0n && sized(lo - 1n) === collateral) lo -= 1n;
-  for (let step = 100_000_000n; step >= 1n; step /= 10n) {
-    const round = ((lo + step - 1n) / step) * step;
-    if (round <= n) return round;
-  }
-  return n;
-}
-
-export function termsOf(p: Position): OptionTerms {
-  const strike = Number(p.strike);
-  const limit = Number(p.limit);
-  return {
-    side: p.side,
-    kind: p.kind,
-    strike,
-    limit,
-    floor: p.kind === 0 ? 0 : p.kind === 1 ? Math.round(strike / 2) : limit,
-    collateral: BigInt(p.collateral),
-    notional: p.notional ? BigInt(p.notional) : p.side === 0 ? BigInt(p.collateral) : notionalOf(p),
-    expiry: p.expiry,
-  };
 }
 
 export function positionTitle(p: Position): string {

@@ -23,7 +23,6 @@ export const TWO_POW_32 = 4_294_967_296;
 export const SECONDS_PER_DAY = 86_400;
 export const YEAR_SECONDS = 365 * SECONDS_PER_DAY;
 export const BLOCKS_PER_DAY = 144n;
-export const WEEK_BLOCKS = 1008n;
 export const HASHPRICE_MAX = 1_000_000_000_000n;
 export const HASHPRICE_FORWARD_SPREAD_BPS = 150; // 1.5% half-spread on forward bundle fair value
 const STEP_CENTS = 50_000; // $500 strike/limit grid

@@ -196,7 +196,7 @@ async function setup(side: OptionSide, strike = 10_000_000, nowInit = 1_800_000_
   };
 }
 
-test("side 0 and side 1 cooperative close executes, releases exposure, and classifies as closed in watcher (M5)", async () => {
+test("side 0 and side 1 cooperative close executes, releases exposure, and classifies as closed in watcher", async () => {
   for (const side of [0, 1] as const) {
     const h = await setup(side);
     try {
@@ -261,7 +261,7 @@ test("side 0 and side 1 cooperative close executes, releases exposure, and class
       assert.equal(h.book.get(h.rfqId)?.closeTxid, okExec.settled.close_txid);
       assert.equal(h.book.exposure(h.ctx.now()).total, 0n);
 
-      // Submitted tx is classified as cooperative close (`status === "closed"`) by client watcher (M5).
+      // Submitted tx is classified as cooperative close (`status === "closed"`) by client watcher.
       const submittedB64 = h.getSubmittedPsbt();
       assert.equal(isOptionCloseTx(Transaction.fromPSBT(base64.decode(submittedB64))), true);
       const userScriptHex = side === 0 ? h.row.writerPkScript : h.row.holderPkScript;
@@ -332,7 +332,7 @@ test("side 0 and side 1 cooperative close executes, releases exposure, and class
   }
 });
 
-test("M4 auth, close_id concurrency, M5 15m cutoff & dust refusal, and stale-move last look", async () => {
+test("cooperative close enforces auth, close_id concurrency, 15m cutoff & dust refusal, and stale-move last look", async () => {
   const h = await setup(1);
   try {
     const now = h.ctx.now();
@@ -364,7 +364,7 @@ test("M4 auth, close_id concurrency, M5 15m cutoff & dust refusal, and stale-mov
     assert.equal(forged.ok, false);
     if (!forged.ok) assert.equal(forged.httpStatus, 401);
 
-    // Multiple distinct close_ids for same rfq_id do not lock each other out (M4).
+    // Multiple distinct close_ids for same rfq_id do not lock each other out.
     const c1 = "41".repeat(32);
     const c2 = "42".repeat(32);
     const q1 = await h.coord.requestQuote(h.ctx, {
@@ -402,7 +402,7 @@ test("M4 auth, close_id concurrency, M5 15m cutoff & dust refusal, and stale-mov
       if (!moved.ok) assert.equal(moved.refusal.reason, "vault moved");
     }
 
-    // M5: 15-minute cutoff before expiry refuses close.
+    // 15-minute cutoff before expiry refuses close.
     h.setNow(h.row.expiry - 899);
     const c3 = "43".repeat(32);
     const late = await h.coord.requestQuote(h.ctx, {
@@ -415,7 +415,7 @@ test("M4 auth, close_id concurrency, M5 15m cutoff & dust refusal, and stale-mov
     await h.cleanup();
   }
 
-  // M5: dust user payout refused for deep-OTM side 1 long call.
+  // Dust user payout refused for deep-OTM side 1 long call.
   const hDust = await setup(1, 50_000_000, 1_800_000_000, 3_600);
   try {
     const cid = "51".repeat(32);
@@ -431,8 +431,8 @@ test("M4 auth, close_id concurrency, M5 15m cutoff & dust refusal, and stale-mov
   }
 });
 
-test("M-NEW-1 / M-NEW-2 / M-C: close_id replay, concurrency, overfunded side-0 clamp, and lost-reply recovery", async () => {
-  // M-NEW-1: expired close_id cannot be replayed at t + 31s from another IP; AUTH_SKEW_S tightened to 30s.
+test("close_id replay, concurrency, overfunded side-0 clamp, and lost-reply recovery", async () => {
+  // Expired close_id cannot be replayed at t + 31s from another IP (AUTH_SKEW_S = 30s).
   const h1 = await setup(1);
   try {
     const t0 = h1.ctx.now();
@@ -472,7 +472,7 @@ test("M-NEW-1 / M-NEW-2 / M-C: close_id replay, concurrency, overfunded side-0 c
     await h1.cleanup();
   }
 
-  // M-NEW-2: overfunded side-0 vault clamps holder_amount to collateral (not locked) so optionCloseAllowed agrees.
+  // Overfunded side-0 vault clamps holder_amount to collateral (not locked) so optionCloseAllowed agrees.
   const hOver = await setup(0, 1_000_000, 1_800_000_000, 86_400);
   try {
     hOver.setLiveVault({ txid: "aa".repeat(32), vout: 0, value: 120_000_000n, prevTx: new Uint8Array(10) });
@@ -493,7 +493,7 @@ test("M-NEW-1 / M-NEW-2 / M-C: close_id replay, concurrency, overfunded side-0 c
     await hOver.cleanup();
   }
 
-  // M-C: lost submitTx reply recovers via findCloseSpend and marks row closed, releasing exposure.
+  // Lost submitTx reply recovers via findCloseSpend and marks row closed, releasing exposure.
   const hLossy = await setup(1);
   try {
     const t0 = hLossy.ctx.now();

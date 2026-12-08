@@ -390,7 +390,7 @@ export const BATCH_GOLDEN_VECTORS: readonly GoldenBatchVector[] = [
   },
 ];
 
-/** Cross-language Go↔TS `ArkadeTapSighash` digests over real `buildOptionClose()` PSBTs (`H3`). */
+/** Cross-language Go↔TS `ArkadeTapSighash` digests over `buildOptionClose()` PSBTs. */
 export const CLOSE_SIGHASH_GOLDEN_DIGESTS = {
   v2NoPacket33: "ae6b26ebe8a4a2ea0aff5fcef64d3464ec3e1a7e8ca6d69e0a30baaf17dd8324",
   v3WithPacket33: "6217eb95dc6b277fc29ba12d40c5e3aa2b361b2caa5df3634543ca887a359ed6",

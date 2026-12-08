@@ -12,12 +12,7 @@ export function normCdf(x: number): number {
   return 0.5 * (1 + erf(x / Math.SQRT2));
 }
 
-/**
- * Black-Scholes fair value of a BTC-settled European call per 1 BTC notional (r = 0):
- *   E^Q_USD[ max(S_T - K, 0) ] / S_0 = N(d1) - (K / S_0) * N(d2)
- * Note: Under USD risk-neutral measure, a BTC-settled call paying (S_T - K)/S_T BTC
- * is equivalent to 1/S_0 of a USD call: V_BTC = (S_0 N(d1) - K N(d2)) / S_0.
- */
+/** BTC-settled European call fair fraction per 1 BTC notional (r = 0): N(d1) - (K / S0) * N(d2). */
 export function callFairFractionBtc(spot: number, strike: number, years: number, vol: number): number {
   if (!(spot > 0) || !(strike > 0)) return 0;
   if (years <= 0 || vol <= 0) return spot > strike ? (spot - strike) / spot : 0;
@@ -27,17 +22,7 @@ export function callFairFractionBtc(spot: number, strike: number, years: number,
   return Math.max(0, normCdf(d1) - (strike / spot) * normCdf(d2));
 }
 
-/**
- * Black-Scholes fair value of a BTC-settled European put per 1 BTC notional (r = 0):
- *   V_BTC = ((K / S_0) * N(-d2) - N(-d1))
- * For a limited inverse put capped at 1 BTC (`min(1, (K - S_T)/S_T)`), the cap kicks in
- * when S_T <= K / 2, which is equivalent to subtracting 2 * Put(K / 2) in USD? Wait:
- * Exact payoff in USD: S_T * min(1, max(K - S_T, 0) / S_T) = min(S_T, max(K - S_T, 0)):
- *   - For S_T >= K:      0
- *   - For K/2 <= S_T < K: K - S_T
- *   - For S_T < K/2:     S_T = (K - S_T) - (K - 2*S_T) = Put(K) - 2 * Put(K/2)
- * Exact identity! So limited inverse put fair value in BTC = Put(K) - 2 * Put(K/2) / S_0.
- */
+/** BTC-settled European put fair fraction per 1 BTC notional (r = 0): (K / S0) * N(-d2) - N(-d1). */
 export function putFairFractionBtc(spot: number, strike: number, years: number, vol: number): number {
   if (!(spot > 0) || !(strike > 0)) return 0;
   if (years <= 0 || vol <= 0) return strike > spot ? (strike - spot) / spot : 0;
@@ -47,21 +32,14 @@ export function putFairFractionBtc(spot: number, strike: number, years: number, 
   return Math.max(0, (strike / spot) * normCdf(-d2) - normCdf(-d1));
 }
 
+// Kind 1 limited inverse put caps at 1 BTC for S_T <= K/2: Put_BTC(K) - 2 * Put_BTC(K/2).
 export function limitedPutFairFractionBtc(spot: number, strike: number, years: number, vol: number): number {
   const full = putFairFractionBtc(spot, strike, years, vol);
   const capOffset = 2 * putFairFractionBtc(spot, strike / 2, years, vol);
   return Math.max(0, Math.min(1, full - capOffset));
 }
 
-/**
- * Exact Black-Scholes fair value fraction (of `collateral` Q BTC) for a capped inverse put
- * (`contracts/payoffs.ark` kind 4, `0 < L < K`):
- *   notional N = Q * L / (K - L)
- *   BTC payout = min(Q, N * max(K - S_T, 0) / S_T)
- *   USD payout = N * max(K - S_T, 0) - N * (K / L) * max(L - S_T, 0)
- *   V_BTC / Q  = (L * Put_BTC(K) - K * Put_BTC(L)) / (K - L)
- * Reduces identically to `limitedPutFairFractionBtc` when `L = K / 2` (`N = Q`).
- */
+// Kind 4 capped inverse put (0 < L < K): (L * Put_BTC(K) - K * Put_BTC(L)) / (K - L).
 export function cappedInversePutFairFractionBtc(
   spot: number,
   strike: number,
@@ -75,14 +53,7 @@ export function cappedInversePutFairFractionBtc(
   return Math.max(0, Math.min(1, (limit * pK - strike * pL) / (strike - limit)));
 }
 
-/**
- * Exact Black-Scholes fair value fraction (of `collateral` Q BTC) for a USD-flat vertical
- * call spread (`contracts/payoffs_v3.ark` kind 5, `0 < K < L`):
- *   notional N = Q * L / (L - K)
- *   BTC payout = N * max(min(S_T, L) - K, 0) / S_T  (peaks at Q when S_T = L)
- *   USD payout = N * (max(S_T - K, 0) - max(S_T - L, 0))  (exact flat Q * L cap for S_T >= L)
- *   V_BTC / Q  = L * (Call_BTC(K) - Call_BTC(L)) / (L - K)
- */
+// Kind 5 USD-flat vertical call spread (0 < K < L): L * (Call_BTC(K) - Call_BTC(L)) / (L - K).
 export function usdFlatCallSpreadFairFractionBtc(
   spot: number,
   strike: number,
@@ -96,12 +67,7 @@ export function usdFlatCallSpreadFairFractionBtc(
   return Math.max(0, Math.min(1, (limit * (cK - cL)) / (limit - strike)));
 }
 
-/**
- * Exact Black-Scholes fair value fraction (of `collateral` Q BTC) for a single-vault
- * bounded inverse straddle/strangle (`contracts/payoffs_v3.ark` kind 6, `0 < K_p <= K_c`):
- *   disjoint tails share 1x collateral Q:
- *   V_BTC / Q = Call_BTC(K_c) + LimitedPut_BTC(K_p)
- */
+// Kind 6 single-vault straddle/strangle (0 < K_p <= K_c): Call_BTC(K_c) + LimitedPut_BTC(K_p).
 export function strangleFairFractionBtc(
   spot: number,
   putStrike: number,
@@ -115,12 +81,7 @@ export function strangleFairFractionBtc(
   return Math.max(0, Math.min(1, putLeg + callLeg));
 }
 
-/**
- * BTC-measure expectations (`r = 0`, where numeraire change `dQ_BTC/dQ_USD = S_T/S_0`
- * gives `S_T = S_0 * exp(+0.5 * s^2 + s * W)` with `s = vol * sqrt(years)`):
- *   E^{Q_BTC}[max(K - S_T, 0)] = K * N(-d1) - S_0 * exp(s^2) * N(-(d1 + s))
- *   E^{Q_BTC}[max(S_T - K, 0)] = S_0 * exp(s^2) * N(d1 + s) - K * N(d1)
- */
+// Q_BTC expectations (numeraire S_T / S_0 shifts log-drift to +0.5 * s^2).
 function putExpectationQbtc(spot: number, strike: number, years: number, vol: number): number {
   if (!(spot > 0) || !(strike > 0)) return 0;
   if (years <= 0 || vol <= 0) return Math.max(0, strike - spot);
@@ -139,13 +100,7 @@ function callExpectationQbtc(spot: number, strike: number, years: number, vol: n
   return Math.max(0, fwd * normCdf(d1 + s) - strike * normCdf(d1));
 }
 
-/**
- * Exact BTC-measure fair value fraction (of `collateral` BTC) for linear-in-BTC
- * bounded spreads (`contracts/payoffs.ark` kinds 2 and 3):
- *   V_BTC / C = E^{Q_USD}[ (S_T / S_0) * f(S_T) ] = E^{Q_BTC}[ f(S_T) ]
- *   kind 2 (Put Spread K -> L):  (P_QBTC(K) - P_QBTC(L)) / (K - L)
- *   kind 3 (Call Spread K -> C): (C_QBTC(K) - C_QBTC(C)) / (C - K)
- */
+// Kinds 2 & 3 linear-in-BTC spreads priced under Q_BTC.
 export function linearSpreadFairFraction(
   kind: 2 | 3,
   spot: number,

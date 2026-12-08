@@ -515,7 +515,7 @@ test("settler preserves V1 kind-2 vaults alongside new V2 kind-4 vaults", async 
   }
 });
 
-test("C1/M2: Progress keys vaults by vault_address:fill_txid, blocks rfq_id overwrite, migrates legacy done safely, enforces bounds, and pins desk signers", async () => {
+test("Progress keys vaults by vault_address:fill_txid, blocks rfq_id overwrite, migrates legacy done safely, enforces bounds, and pins desk signers", async () => {
   const { writeFile } = await import("node:fs/promises");
   const { isTrustedDeskSigner, parseDeskPubkeys, positionKey } = await import("./positions.ts");
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-c1-progress-"));

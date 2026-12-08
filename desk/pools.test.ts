@@ -306,7 +306,7 @@ test("PoolManager bootstraps 4-leg HashpricePosition, mints all 4 legs, delivers
   }
 });
 
-test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, throttles expired polling, requires address on listOrders, caps per-address quotes, and distinguishes unknown pool 404", async () => {
+test("PoolManager recovers minting orders across restart, throttles expired polling, requires address on listOrders, caps per-address quotes, and distinguishes unknown pool 404", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-hp-recovery-"));
   const deskSecret = priv(61);
   const deskPubkey = nostrPubkey(deskSecret);
@@ -454,7 +454,7 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
     const mgr = makeMgr();
     await mgr.open();
 
-    // L5: invalid address does not name Arkade.
+    // Invalid address does not name Arkade.
     const badAddr = await mgr.createOrder({ poolId: "hp-30d-1-2", side: "short", action: "buy", quantity: 1n, userAddress: "bad" });
     assert.equal(badAddr.ok, false);
     if (!badAddr.ok) {
@@ -462,7 +462,7 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
       assert.equal(badAddr.error.includes("Arkade"), false);
     }
 
-    // L8: unknown pool returns 404 while undeployed preview pool returns 409.
+    // Unknown pool returns 404 while undeployed preview pool returns 409.
     const unknown = await mgr.createOrder({ poolId: "hp-30d-1-2", side: "short", action: "buy", quantity: 1n, userAddress });
     assert.equal(unknown.ok, false);
     if (!unknown.ok) assert.equal(unknown.status, 404);
@@ -471,13 +471,13 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
     assert.equal(previewRes.ok, false);
     if (!previewRes.ok) assert.equal(previewRes.status, 409);
 
-    // Bootstrap pool and verify H2 attestation range registration ran automatically.
+    // Bootstrap pool and verify attestation range registration ran automatically.
     freeSats = 50_000_000n;
     await mgr.maintain();
     assert.equal(registeredRanges.length, 1);
     const pool = (await mgr.catalog()).pools[0]!;
 
-    // H3: buy mints 1 unit, first delivery fails -> stays "minting"; restart -> retries delivery without double-minting!
+    // Buy mints 1 unit, first delivery fails -> stays "minting"; restart retries delivery without double-minting.
     const buy = await mgr.createOrder({ poolId: pool.id, side: "short", action: "buy", quantity: 1n, userAddress });
     assert.equal(buy.ok, true);
     if (!buy.ok) return;
@@ -487,7 +487,7 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
     assert.equal(deliverCount, 0);
     assert.equal(mgr.listOrders(userAddress)[0]?.status, "minting");
 
-    // M1: listOrders() without an address returns [] unless allowAll is explicitly set.
+    // listOrders() without an address returns [] unless allowAll is explicitly set.
     assert.deepEqual(mgr.listOrders(), []);
     assert.equal(mgr.listOrders(undefined, { allowAll: true }).length, 1);
 
@@ -502,7 +502,7 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
     assert.equal(recovered?.status, "filled");
     assert.equal(recovered?.swept, true);
 
-    // M2: per-address open order cap blocks 4th concurrent open quote with 429.
+    // Per-address open order cap blocks 4th concurrent open quote with 429.
     for (let i = 0; i < 3; i += 1) {
       const ok = await restarted.createOrder({ poolId: pool.id, side: "short", action: "buy", quantity: 1n, userAddress });
       assert.equal(ok.ok, true);
@@ -511,7 +511,7 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
     assert.equal(fourth.ok, false);
     if (!fourth.ok) assert.equal(fourth.status, 429);
 
-    // M2: expired orders are throttled inside LATE_REFUND_WINDOW_S and skipped completely after 24h.
+    // Expired orders are throttled inside LATE_REFUND_WINDOW_S and skipped completely after 24h.
     clock += 120;
     await restarted.processOrders(); // transitions the 3 open orders -> expired
     readDepositCalls = 0;
@@ -527,7 +527,7 @@ test("H3/M1/M2/L5/L8: PoolManager recovers minting orders across restart, thrott
   }
 });
 
-test("E6: PoolManager retries failed delegations, upgrades legacy delegated flag via delegatedVersion, and directly reboards expiring unsettled pools", async () => {
+test("PoolManager retries failed delegations, upgrades legacy delegated flag via delegatedVersion, and directly reboards expiring unsettled pools", async () => {
   const { writeFile } = await import("node:fs/promises");
   const { POOL_DELEGATION_VERSION, POOL_REBOARD_WINDOW_S } = await import("./pools.ts");
   const dir = await mkdtemp(path.join(tmpdir(), "sovereign-hp-e6-"));

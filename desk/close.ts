@@ -86,7 +86,7 @@ export type CloseDeskContext = {
   fetchSurface: () => Promise<SurfacePoint[]>;
   termsFor: (row: QuoteRow) => Terms;
   loadLiveVault: (row: QuoteRow) => Promise<LiveVaultPrev | null>;
-  /** Optional indexer lookup returning the `close_txid` if the vault was already spent via `OptionVault.close` (`M-C`). */
+  /** Optional indexer lookup returning `close_txid` if the vault was already closed. */
   findCloseSpend?: (row: QuoteRow) => Promise<string | null>;
   onClosed?: (row: QuoteRow, closeTxid: string) => Promise<void> | void;
 };
@@ -120,7 +120,6 @@ function closeRefusalStatus(reason: string): number {
   }
 }
 
-/** Verify BIP-340 Schnorr auth signature on `CloseRequest` (`M4`). */
 export function verifyCloseRequestAuth(req: CloseRequest, expectedPubkey: string, now: number): boolean {
   if (req.user_pubkey.toLowerCase() !== expectedPubkey.toLowerCase()) return false;
   if (typeof req.timestamp !== "number" || !Number.isInteger(req.timestamp)) return false;
@@ -175,7 +174,6 @@ export async function fetchLiveVaultPrev(input: {
   return null;
 }
 
-/** Look up whether a vault script's VTXO has already been spent by a 2-of-2 `OptionVault.close` tx (`M-C`). */
 export async function fetchClosedVaultTxid(input: {
   indexer: {
     getVtxos(opts: { scripts: string[]; spentOnly?: boolean }): Promise<{
@@ -206,19 +204,8 @@ export async function fetchClosedVaultTxid(input: {
   return null;
 }
 
-/**
- * Stateful coordinator for bilateral cooperative early-close RFQs (`OptionVault.close`).
- *
- * Security invariants:
- * - HTTP callers authenticate `close_request` with BIP-340 `auth_sig` (`M4`).
- * - Quotes are keyed by `close_id` without locking `rfq_id` during quoting (`M4`).
- * - One-shot execution mutex per `rfq_id` engages ONLY when `executeClose` runs (`M4`).
- * - Cutoff defaults to `900s` (15m) before expiry (`M5`).
- * - Non-zero dust outputs (`<= 330 sats`) and dust user payouts are refused (`M5`).
- * - Desk signs **second** after verifying `user_sig` over exact `ArkadeTapSighash` (`H3`)
- *   and re-checking live adverse fair value (`optionCloseAllowed`, `M1`).
- * - V3 vaults bind `close_deadline` into extension packet 33 (`H2`).
- */
+// Coordinates cooperative early-close RFQs: quotes stay keyed by close_id (no lock on rfq_id),
+// execution locks per rfq_id, and the desk counter-signs only after verifying user_sig + live fair value.
 export class CloseCoordinator {
   readonly #pending = new Map<string, PendingClose>();
   readonly #inFlightQuoteIds = new Set<string>();
@@ -229,7 +216,7 @@ export class CloseCoordinator {
     for (const [id, entry] of this.#pending) {
       if (entry.used || entry.quote.valid_until <= now) {
         this.#pending.delete(id);
-        // Prevent verbatim `(close_id, auth_sig)` replay after quote TTL inside auth skew (`M-NEW-1`).
+        // Prevent verbatim (close_id, auth_sig) replay after quote TTL inside auth skew.
         this.#usedIds.add(id);
       }
     }
@@ -288,14 +275,13 @@ export class CloseCoordinator {
     const userPubkey = (row.side === 0 ? row.writerPubkey : row.holderPubkey).toLowerCase();
     if (req.user_pubkey.toLowerCase() !== userPubkey) return fail("unauthorized");
 
-    // M4: HTTP always requires BIP-340 auth_sig; Nostr accepts NIP-44 sender == userPubkey OR auth_sig.
+    // HTTP requires BIP-340 auth_sig; Nostr accepts NIP-44 sender == userPubkey or auth_sig.
     if (transport === "http") {
       if (!verifyCloseRequestAuth(req, userPubkey, now)) return fail("unauthorized");
     } else if (callerKey.toLowerCase() !== userPubkey && !verifyCloseRequestAuth(req, userPubkey, now)) {
       return fail("unauthorized");
     }
 
-    // M5: refuse close inside cutoff window before expiry (default 15m = 900s).
     const cutoffS = ctx.cutoffS ?? CLOSE_CUTOFF_S;
     if (row.expiry - now <= cutoffS) return fail("close cutoff");
 
@@ -316,43 +302,35 @@ export class CloseCoordinator {
     }
   }
 
-  async #buildAndStoreQuote(
+  async #loadMarket(
     ctx: CloseDeskContext,
-    req: CloseRequest,
     row: QuoteRow,
-    userPubkey: string,
+    unwindSide: OptionSide,
     now: number,
-    cutoffS: number,
-    fail: (reason: string) => CloseQuoteOutcome,
-  ): Promise<CloseQuoteOutcome> {
-    await ctx.refreshOracleStatus();
+    fresh: boolean,
+  ): Promise<{ ok: true; oracleCents: bigint; exchangeCents: bigint; vol: number } | { ok: false; reason: string }> {
+    await ctx.refreshOracleStatus(fresh || undefined);
     const oracle = ctx.getOracle();
     if (oracle.keyMismatch || !oracle.pubkey) {
-      return fail(oracle.keyMismatch ? "oracle mismatch" : "oracle");
+      return { ok: false, reason: oracle.keyMismatch ? "oracle mismatch" : "oracle" };
     }
-
     let tick: { cents: bigint; sources: string[] };
     try {
-      tick = await ctx.fetchSpot();
+      tick = await ctx.fetchSpot(fresh || undefined);
     } catch {
-      return fail("spot unavailable");
+      return { ok: false, reason: "spot unavailable" };
     }
     const priced = optionSpot({ oracle: oracle.spot, exchangeCents: tick.cents, now });
-    if (!priced.ok) return fail(priced.reason);
+    if (!priced.ok) return { ok: false, reason: priced.reason };
 
     let points: SurfacePoint[] = [];
     if (ctx.volOverride == null) {
       try {
         points = await ctx.fetchSurface();
       } catch {
-        return fail("deribit unavailable");
+        return { ok: false, reason: "deribit unavailable" };
       }
     }
-
-    // Unwind side is reversed relative to opening side:
-    // - side 0 (client wrote originally): client buys back option -> desk sells (unwindSide = 1).
-    // - side 1 (client bought originally): client sells back option -> desk buys (unwindSide = 0).
-    const unwindSide: OptionSide = row.side === 0 ? 1 : 0;
     const vol = resolveVolForKind({
       kind: row.kind,
       side: unwindSide,
@@ -363,11 +341,26 @@ export class CloseCoordinator {
       points,
       volOverride: ctx.volOverride,
     });
-    if (vol == null) return fail("unquotable");
+    if (vol == null) return { ok: false, reason: "unquotable" };
+    return { ok: true, oracleCents: priced.cents, exchangeCents: tick.cents, vol };
+  }
+
+  async #buildAndStoreQuote(
+    ctx: CloseDeskContext,
+    req: CloseRequest,
+    row: QuoteRow,
+    userPubkey: string,
+    now: number,
+    cutoffS: number,
+    fail: (reason: string) => CloseQuoteOutcome,
+  ): Promise<CloseQuoteOutcome> {
+    const unwindSide: OptionSide = row.side === 0 ? 1 : 0;
+    const market = await this.#loadMarket(ctx, row, unwindSide, now, false);
+    if (!market.ok) return fail(market.reason);
 
     const vaultCoin = await ctx.loadLiveVault(row);
     if (!vaultCoin) {
-      // Reconcile vault already spent by a prior cooperative close whose submit reply dropped (`M-C`).
+      // Reconcile if a prior close tx landed after its submit reply dropped.
       if (ctx.findCloseSpend) {
         const closedTxid = await ctx.findCloseSpend(row).catch(() => null);
         if (closedTxid) {
@@ -387,12 +380,12 @@ export class CloseCoordinator {
     const { spotCents: evalSpot, fairFraction } = adverseOptionSpotAndFair({
       kind: row.kind,
       side: unwindSide,
-      oracleCents: priced.cents,
-      exchangeCents: tick.cents,
+      oracleCents: market.oracleCents,
+      exchangeCents: market.exchangeCents,
       strikeCents: Number(row.strike),
       limitCents: Number(row.limit),
       years,
-      vol,
+      vol: market.vol,
     });
     if (!Number.isFinite(fairFraction) || fairFraction < 0 || fairFraction > 1) {
       return fail("unquotable");
@@ -404,15 +397,12 @@ export class CloseCoordinator {
 
     let holderAmt: bigint;
     if (row.side === 0) {
-      // Desk sells back the option to the writer -> ceil(fair * (1 + s_close)).
       holderAmt = BigInt(Math.ceil(fairFloat * (1 + spreadFrac)));
       if (holderAmt > 0n && holderAmt <= DUST_SATS) {
-        // Explicit quote above dust floor rather than silently folding sats post-quote.
         holderAmt = DUST_SATS + 1n;
       }
       if (holderAmt > collateral) holderAmt = collateral;
     } else {
-      // Desk buys back the option from the holder -> floor(fair * (1 - s_close)).
       holderAmt = BigInt(Math.floor(fairFloat * (1 - spreadFrac)));
       if (holderAmt < 0n) holderAmt = 0n;
       if (holderAmt > collateral) holderAmt = collateral;
@@ -421,7 +411,6 @@ export class CloseCoordinator {
     const writerAmt = locked - holderAmt;
     const userPayout = row.side === 0 ? writerAmt : holderAmt;
 
-    // M5: strictly refuse dust user payouts and any non-zero dust split output.
     if (userPayout <= DUST_SATS) return fail("dust payout");
     if ((holderAmt > 0n && holderAmt <= DUST_SATS) || (writerAmt > 0n && writerAmt <= DUST_SATS)) {
       return fail("dust payout");
@@ -453,7 +442,7 @@ export class CloseCoordinator {
       user_payout: userPayout.toString(),
       fair_holder_amount: fairHolderAmt.toString(),
       spot_cents: Number(evalSpot),
-      vol: Number(vol.toFixed(6)),
+      vol: Number(market.vol.toFixed(6)),
       solver_pubkey: ctx.deskPkHex,
       ...(closeDeadline !== undefined ? { close_deadline: closeDeadline } : {}),
     };
@@ -548,7 +537,7 @@ export class CloseCoordinator {
         bound.writerPkScript,
       );
 
-      // Build template tx to compute exact witness-masked ArkadeTapSighash over checkpoint output (H3).
+      // Build template tx to compute witness-masked ArkadeTapSighash over checkpoint output.
       const zeroSig = new Uint8Array(64);
       const template = buildOptionClose({
         vault: {
@@ -573,7 +562,6 @@ export class CloseCoordinator {
         checkpointTx: template.checkpoints[0]!,
       });
 
-      // Verify user_sig FIRST before desk signs or touches the emulator.
       const userSig = hexToBytes(sub.user_sig);
       if (userSig.length !== 64) return fail("invalid signature");
       let userSigOk = false;
@@ -584,52 +572,20 @@ export class CloseCoordinator {
       }
       if (!userSigOk) return fail("invalid signature");
 
-      // Re-check fresh market price + adverse fair value before desk counter-signs (M1 + last look).
-      await ctx.refreshOracleStatus(true);
-      const oracle = ctx.getOracle();
-      if (oracle.keyMismatch || !oracle.pubkey) {
-        return fail(oracle.keyMismatch ? "oracle mismatch" : "oracle");
-      }
-      let tick: { cents: bigint; sources: string[] };
-      try {
-        tick = await ctx.fetchSpot(true);
-      } catch {
-        return fail("spot unavailable");
-      }
-      const priced = optionSpot({ oracle: oracle.spot, exchangeCents: tick.cents, now });
-      if (!priced.ok) return fail(priced.reason);
-
-      let points: SurfacePoint[] = [];
-      if (ctx.volOverride == null) {
-        try {
-          points = await ctx.fetchSurface();
-        } catch {
-          return fail("deribit unavailable");
-        }
-      }
       const unwindSide: OptionSide = row.side === 0 ? 1 : 0;
-      const vol = resolveVolForKind({
-        kind: row.kind,
-        side: unwindSide,
-        strikeCents: Number(row.strike),
-        limitCents: Number(row.limit),
-        expiry: row.expiry,
-        now,
-        points,
-        volOverride: ctx.volOverride,
-      });
-      if (vol == null) return fail("unquotable");
+      const market = await this.#loadMarket(ctx, row, unwindSide, now, true);
+      if (!market.ok) return fail(market.reason);
 
       const stillAllowed = optionCloseAllowed({
         kind: row.kind,
         side: row.side,
-        oracleCents: priced.cents,
-        exchangeCents: tick.cents,
+        oracleCents: market.oracleCents,
+        exchangeCents: market.exchangeCents,
         strikeCents: Number(row.strike),
         limitCents: Number(row.limit),
         expiry: row.expiry,
         now,
-        vol,
+        vol: market.vol,
         collateral: BigInt(row.collateral),
         holderAmount: pending.holderAmt,
       });
@@ -672,7 +628,7 @@ export class CloseCoordinator {
         const res = await submit(signed, ctx.emulator);
         closeTxid = res.txid;
       } catch {
-        // Recover if the emulator accepted the close tx just before the HTTP reply dropped (`M-C`).
+        // Recover if the emulator accepted the close tx just before the HTTP reply dropped.
         const recovered = ctx.findCloseSpend ? await ctx.findCloseSpend(row).catch(() => null) : null;
         if (!recovered) return fail("submit failed");
         closeTxid = recovered;

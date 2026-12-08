@@ -403,11 +403,7 @@ export function buildOptionRefund(input: {
   return build([{ script: input.vault.script, fn: "refund", coin: input.vault.coin }], outputs, [], input.checkpoint);
 }
 
-/**
- * Canonical cooperative early-close outputs for `OptionVault.close(writerSig, holderSig)`.
- * Strictly refuses non-zero dust outputs (`0 < amt <= DUST_SATS`) rather than silently folding sats (`M5`).
- * Canonical order: holder first (when > 0), writer second (when > 0).
- */
+// Refuses non-zero dust outputs rather than silently folding sats; canonical order is holder then writer.
 export function closeOutputs(
   locked: bigint,
   holderAmt: bigint,
@@ -426,11 +422,7 @@ export function closeOutputs(
   return outs;
 }
 
-/**
- * Build a cooperative early-close transaction (`OptionVault.close(writerSig, holderSig)`).
- * For `SovereignOptionVaultV3`, pass `closeDeadline` to attach `UnknownPacket(33, le64(closeDeadline))`,
- * which stays hashed into `ArkadeTapSighash` and enforces on-script expiry (`H2`).
- */
+// On V3 vaults, closeDeadline attaches UnknownPacket(33, le64) which stays hashed into ArkadeTapSighash.
 export function buildOptionClose(input: {
   vault: { script: ProgramScript; coin: Coin };
   outputs: { script: Uint8Array; amount: bigint }[];

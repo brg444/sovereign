@@ -29,12 +29,6 @@ export function usd(value: number): string {
   return `${rounded < 0 ? "−" : ""}$${WHOLE.format(Math.abs(rounded))}`;
 }
 
-/** +$1,200 · −$1,200 · $0 */
-export function usdSigned(value: number): string {
-  const rounded = Math.round(value);
-  return rounded > 0 ? `+${usd(rounded)}` : usd(rounded);
-}
-
 /** A price held in USD cents, as whole dollars. */
 export function price(cents: bigint | number): string {
   return usd(Number(cents) / 100);

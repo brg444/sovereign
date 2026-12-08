@@ -3,13 +3,13 @@ import { arkade, ArkAddress } from "@arkade-os/sdk";
 import { DUST_SATS, type OptionKind, type OptionSide } from "./constants.ts";
 import { bytesToHex, xOnly } from "./hex.ts";
 import type { IntentPhase, TxOutput } from "./intent-state.ts";
-
-export type BatchIntentCoin = { value: bigint; spent: boolean; spentBy?: string; txid: string };
 import { p2trOutputKey } from "./option-contracts.ts";
 import { batchIntentProgram, exitSequence } from "./option-programs.ts";
 import { optionFairFraction } from "./pricing.ts";
 
 const ZERO_32 = new Uint8Array(32);
+
+export type BatchIntentCoin = { value: bigint; spent: boolean; spentBy?: string; txid: string };
 
 export type BatchLegSpec = {
   side: OptionSide;
@@ -36,21 +36,16 @@ export type BatchCashflow = {
   userDeposit: bigint;
   /** Exact satoshi payout returned to `userScript` at fill time (`0n` or `> DUST_SATS`). */
   userPayout: bigint;
-  /** True when a sub-dust net credit (`0 < credit <= DUST_SATS`, e.g. zero-cost collar) was netted into `userDeposit` / snapped (`M2`). */
+  /** True when a sub-dust net credit (0 < credit <= DUST_SATS, e.g. zero-cost collar) was netted into userDeposit or snapped. */
   dustSnapped: boolean;
   /** Exact satoshi net amount the solver contributes from float (`totalOutputs - userDeposit > 0`). */
   deskOutlay: bigint;
 };
 
 /**
- * Compute atomic multi-leg netted cashflows for `SovereignBatchOptionIntentV1` (`M2`).
- *
- * - Validates `2 <= legs.length <= 4`, `collateral > DUST_SATS`, `DUST_SATS < premium < collateral`.
- * - When `net = P_u + F - P_d < 0` gives a sub-dust credit (`0 < credit <= DUST_SATS`, common in
- *   zero-cost collars), nets `credit` directly against `userDeposit = C_u - credit` when
- *   `C_u - credit > DUST_SATS` (preserving exact 1-sat conservation with `userPayout = 0n`),
- *   or snaps `userPayout = 0n` if `C_u - credit <= DUST_SATS`. Never refuses a zero-cost collar for dust.
- * - Guarantees `userDeposit > DUST_SATS`, `userPayout === 0n || userPayout > DUST_SATS`, and `deskOutlay > 0n`.
+ * Compute atomic multi-leg netted cashflows for `SovereignBatchOptionIntentV1`.
+ * Sub-dust net credits (e.g. zero-cost collars) net into `userDeposit` when possible so collars
+ * are not rejected for dust; guarantees `userDeposit > DUST_SATS`, `userPayout === 0n || > DUST_SATS`, and `deskOutlay > 0n`.
  */
 export function computeBatchCashflow(
   legs: readonly BatchLegSpec[],
@@ -218,14 +213,9 @@ export function bindBatchIntent(params: BatchIntentParams): BoundBatchIntent {
 }
 
 /**
- * Construct canonical `BatchOptionIntent.finalize()` outputs branching strictly on live `locked` (`M2`):
- * - `outputs[0..legCount-1]`: leg OptionVault outputs (`vaultPkScript`, `collateral`)
- * - `outputs[legCount]`: `userScript` (`userPayout + (locked - userDeposit)`) iff `userPayout > 0 || change > DUST_SATS`
- * - trailing optional `builderPkScript` (`builderFee`) when `builderFee > DUST_SATS`
- * - trailing optional `deskPkScript` (`solverChange`) when `solverChange > 0n` (must be `0n` or `> DUST_SATS`)
- *
- * If `0 < change <= DUST_SATS` AND `userPayout === 0n`, those `<= 330` residual sats fold into `solverChange`
- * (or into leg 0 / builder only if desk has no change output — matching `OptionIntent` `side 1` convention).
+ * Build canonical `BatchOptionIntent.finalize()` outputs branching on live `locked`:
+ * legs `[0..n-1]`, optional `userScript` (`userPayout + change` when `> 0` / `> DUST_SATS`),
+ * optional `builderPkScript`, and optional `deskPkScript` solver change.
  */
 export function buildBatchFillOutputs(input: {
   legs: ReadonlyArray<{ vaultPkScript: Uint8Array; collateral: bigint }>;
@@ -277,9 +267,7 @@ export function buildBatchFillOutputs(input: {
   return outputs;
 }
 
-/**
- * Classify live & spent coins on a `BatchOptionIntent` address, branching on live `locked` (`M2`).
- */
+/** Classify live and spent coins on a `BatchOptionIntent` address, branching on live `locked`. */
 export function classifyBatchIntent(input: {
   coins: BatchIntentCoin[];
   spends: Record<string, TxOutput[]>;
@@ -358,15 +346,9 @@ export const MAX_BATCH_REFERENCE_SPREAD_BPS = 2_500;
 export const DEFAULT_BATCH_BASIS_BPS = 50;
 
 /**
- * Client-side per-leg `premium_i` sanity check (`M3` / `H-C`).
- * Prevents a desk from shifting `premium_i` across netted legs inside a batch (which leaves
- * net entry cost unchanged while distorting each individual vault's post-void `refund()` split).
- *
- * Compares each leg against the desk's side-aware expected quote band over
- * `spotCents ± basisBps`:
- * - `side 0` (user writes / desk bids): `fair(s) * (1 - spread)`
- * - `side 1` (user buys  / desk asks):  `fair(s) * (1 + spread)`
- * allowing `±maxDeviation` around that band for small spot/IV tick differences.
+ * Client-side per-leg premium sanity check against the desk's spread- and basis-adjusted quote band.
+ * Prevents shifting `premium_i` across netted legs (which leaves net entry cost unchanged while
+ * distorting each individual vault's post-void `refund()` split).
  */
 export function verifyBatchLegPremiums(input: {
   legs: ReadonlyArray<{
@@ -386,7 +368,7 @@ export function verifyBatchLegPremiums(input: {
   spreadBps?: number;
   /** Oracle/exchange basis half-width in bps (default `50` = `0.50%`, matching `BASIS_MAX_BPS`). */
   basisBps?: number;
-  /** Require spot, now, and per-leg vol references (default `true` to prevent skewed `refund()` splits, `H-C`). */
+  /** Require spot, now, and per-leg vol references (default `true` to prevent skewed `refund()` splits). */
   requireReferences?: boolean;
   /** Maximum allowed fractional deviation around the spread-and-basis-adjusted quote band (default `0.15` = 15%). */
   maxDeviation?: number;

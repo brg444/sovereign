@@ -36,8 +36,6 @@ export const DEFAULT_CLIENT = createSovereignClient({
 
 export const ACTIVE_PROFILE: NetworkProfile = DEFAULT_CLIENT.config.profile;
 export const ACTIVE_ARK_URL = DEFAULT_CLIENT.config.arkUrl;
-export const ACTIVE_EMULATOR_URL = DEFAULT_CLIENT.config.emulatorUrl;
-export const ACTIVE_EXECUTOR_URL = DEFAULT_CLIENT.config.executorUrl;
 export const WALLET_URL = CONFIG.walletUrl || ACTIVE_PROFILE.walletUrl;
 export const EXPLORER_TX_URL = CONFIG.explorerTxUrl || ACTIVE_PROFILE.explorerTxUrl;
 

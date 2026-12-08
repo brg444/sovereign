@@ -11,44 +11,29 @@ import {
   UW_STRIKES,
   chanceBeyond,
   derivedNotional,
-  earnTerms,
   expiryFor,
+  flowTerms,
   indicativePremium,
   premiumRate,
-  protectTerms,
-  underwriteTerms,
+  protectCostRange,
   type OptionTerms,
 } from "./terms.ts";
 
-/**
- * The staged flows. Each asks one question at a time and fills in the deal as
- * a sentence while the person answers; the terms, the outcomes and the risk
- * come together on the last step, "Your deal", and the full term sheet stays
- * one link away. A desktop window keeps the answered steps as lines above the
- * open one and the deal so far beside them; a phone shows one step per screen.
- *
- * Everything here is a pure function of what the person has picked and of
- * today's prices. The page (main.ts) owns the state and the events.
- */
+export { flowTerms, protectCostRange };
 
-/** What the person has picked in one flow. `near` is the cap for capped upside, else where the range starts; `far` is where it stops. */
 export type Picks = { amount: bigint; days: number; near: number; far: number };
 
 export type Ctx = {
   spot: number | null;
   points: SurfacePoint[] | null;
   now: number;
-  /** The connected wallet's balance, when it is known. */
   balance: bigint | null;
-  /** The least and most one contract can lock. */
   min: bigint;
   max: bigint;
   feedNote: string;
-  /** Today's price, as the page head shows it. */
   spotHtml: string;
 };
 
-/** The click actions the page already handles for each flow's choices. */
 export const ACT: Record<Flow, { amount: string; days: string; near: string; far: string }> = {
   cap: { amount: "earnAmount", days: "earnDays", near: "earnCap", far: "" },
   carry: { amount: "uwAmount", days: "uwDays", near: "uwStrike", far: "uwLimit" },
@@ -80,16 +65,6 @@ const ICON_DAY = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="t
 
 const DAY = 86_400;
 
-// ---------------------------------------------------------------------------
-// Terms and prices for a set of picks
-// ---------------------------------------------------------------------------
-
-export function flowTerms(flow: Flow, p: Picks, spotCents: number, now: number): OptionTerms {
-  if (flow === "cap") return earnTerms({ collateral: p.amount, days: p.days, capPct: p.near, spotCents, now });
-  if (flow === "carry") return underwriteTerms({ collateral: p.amount, days: p.days, strikePct: p.near, limitPct: p.far, spotCents, now });
-  return protectTerms({ notional: p.amount, days: p.days, strikePct: p.near, limitPct: p.far, spotCents, now });
-}
-
 type Quoted = { terms: OptionTerms; premium: bigint | null };
 
 function quote(flow: Flow, p: Picks, ctx: Ctx): Quoted | null {
@@ -99,15 +74,15 @@ function quote(flow: Flow, p: Picks, ctx: Ctx): Quoted | null {
   return { terms, premium: ind?.premium ?? null };
 }
 
-function dollars(sats: bigint | number, cents: number): string {
+export function dollars(sats: bigint | number, cents: number): string {
   return usd(usdOf(sats, cents));
 }
 
-function daysOf(expiry: number, now: number): number {
+export function daysOf(expiry: number, now: number): number {
   return Math.max(1, Math.round((expiry - now) / DAY));
 }
 
-/** The lowest and highest single-term return a flow pays across its remaining price choices, for the picked amount and term. */
+// Sorted by single-term return (not APY, unlike client/terms.ts).
 export function yieldRange(
   flow: "cap" | "carry",
   p: Picks,
@@ -128,25 +103,6 @@ export function yieldRange(
   const lo = found[0]!;
   const hi = found[found.length - 1]!;
   return { lo: lo.term, hi: hi.term, loSats: lo.sats, hiSats: hi.sats };
-}
-
-/** The lowest and highest cost Protect charges across its remaining price choices, for the picked amount and term. */
-export function protectCostRange(
-  p: Picks,
-  ctx: Ctx,
-  fixedNear?: number,
-): { loSats: bigint; hiSats: bigint } | null {
-  const found: bigint[] = [];
-  const nears = fixedNear !== undefined ? [fixedNear] : STRIKES;
-  for (const near of nears) {
-    for (const far of LIMITS) {
-      const q = quote("protect", { ...p, near, far }, ctx);
-      if (q && q.premium !== null) found.push(q.premium);
-    }
-  }
-  if (!found.length) return null;
-  found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return { loSats: found[0]!, hiSats: found[found.length - 1]! };
 }
 
 function termRangeText(r: { lo: number; hi: number }): string {
@@ -170,9 +126,8 @@ export function chanceText(levelCents: number, above: boolean, expiry: number, c
   return whole < 1 ? "under 1% chance" : `${whole}% chance`;
 }
 
-/** "a 41% chance", "an 8% chance". */
-function aChance(text: string): string {
-  return /^(8|11|18)/.test(text) ? `an ${text}` : text.startsWith("under") ? `an ${text}` : `a ${text}`;
+export function aChance(text: string): string {
+  return /^(8|11|18)/.test(text) || text.startsWith("under") ? `an ${text}` : `a ${text}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -492,8 +447,7 @@ function bodyFor(flow: Flow, step: Step, p: Picks, ctx: Ctx): Body {
   return step === "start" ? protectStartBody(p, ctx) : protectStopBody(p, ctx);
 }
 
-/** An answered step in a few words, for the line of answers above the open step. */
-function short(flow: Flow, step: Step, p: Picks, ctx: Ctx, q: Quoted | null): string {
+function short(step: Step, p: Picks, ctx: Ctx, q: Quoted | null): string {
   if (step === "amount") return btc(p.amount);
   if (step === "date") return dayLocal(expiryFor(p.days, ctx.now));
   if (!q) return "";
@@ -559,7 +513,7 @@ export function stepView(flow: Flow, step: Step, p: Picks, ctx: Ctx, why: string
   const done = at > 0
     ? `<nav class="st-done" aria-label="Your answers">${steps
         .slice(0, at)
-        .map((s) => `<a href="${flowHref(flow, s)}" title="Change this"><span>${LABEL[flow][s]}</span> <b>${short(flow, s, p, ctx, q)}</b></a>`)
+        .map((s) => `<a href="${flowHref(flow, s)}" title="Change this"><span>${LABEL[flow][s]}</span> <b>${short(s, p, ctx, q)}</b></a>`)
         .join("")}</nav>`
     : "";
   const head = landing
@@ -629,7 +583,7 @@ export function partBack(full: string): string {
   return `<div class="st-part-back"><button type="button" class="st-change" data-act="dealPart" data-v="1">${CHEV_L}Outcomes</button><a class="st-change st-full-link" href="${full}">Full terms${CHEV_R}</a></div>`;
 }
 
-function writes(product: Product): boolean {
+export function writes(product: Product): boolean {
   return product === "earn" || product === "underwrite";
 }
 

@@ -23,10 +23,6 @@ import type {
   UserBinding,
 } from "./types.ts";
 
-/**
- * Locally re-derive every leg `OptionVault` address AND the combined `SovereignBatchOptionIntentV1`
- * address, verify cashflow conservation (`M2`), and run per-leg `premium_i` skew checks (`M3`).
- */
 export function verifyAndBindBatchQuote(input: {
   quote: BatchRfqQuote;
   expectedDeskPubkey: string;
@@ -38,12 +34,9 @@ export function verifyAndBindBatchQuote(input: {
   now: number;
   builder?: BuilderFeeConfig;
   allowedVaultPrograms?: readonly string[];
-  /** Mandatory spot & per-leg vols for `M3` / `H-C` per-leg premium skew enforcement. */
   referenceSpotCents: number;
   referenceVols: readonly number[];
-  /** Desk's published quoting spread in bps (e.g. `1000` for 10%) so normal bid/ask spreads pass. */
   referenceSpreadBps?: number;
-  /** Oracle/exchange basis half-width in bps (default `50` = `0.50%`). */
   referenceBasisBps?: number;
   maxLegPremiumDeviation?: number;
 }): { firm: BatchFirmQuote; boundBatch: BoundBatchIntent } | null {
@@ -157,7 +150,6 @@ export function verifyAndBindBatchQuote(input: {
     });
   }
 
-  // M3 / H-C: mandatory per-leg premium bounds & skew check against caller-supplied spot and vols.
   if (input.referenceVols.length !== firmLegs.length) return null;
   const skewCheck = verifyBatchLegPremiums({
     spotCents: input.referenceSpotCents,
@@ -179,7 +171,6 @@ export function verifyAndBindBatchQuote(input: {
   });
   if (!skewCheck.ok) return null;
 
-  // Verify builder fee & exact net cashflow conservation (`M2`).
   const feeBps = input.builder?.feeBps ?? 0;
   if (input.builder) {
     if (

@@ -19,7 +19,7 @@ function refreshSpent(client: Client) {
   return (outpoints: { txid: string; vout: number }[]) => manager.refreshOutpoints(outpoints);
 }
 
-function asInput(coin: Coin, script: DefaultVtxo.Script): ArkTxInput {
+export function asInput(coin: Coin, script: DefaultVtxo.Script): ArkTxInput {
   return {
     txid: coin.txid,
     vout: coin.vout,

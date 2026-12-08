@@ -251,7 +251,7 @@ test("fillQuote enforces coin expiry, checkFill guard, and exact float outlay fo
   assert.equal(shortFloat.result, "short");
 });
 
-test("M-A/B-NEW-2: side-1 overfunded intent with builder fee emits userChange at outputs[2] before builder", () => {
+test("side-1 overfunded intent with builder fee emits userChange at outputs[2] before builder", () => {
   const builderScriptHex = "5120" + "55".repeat(32);
   const outs = buildIntentFillOutputs({
     side: 1,

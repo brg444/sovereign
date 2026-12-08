@@ -1,13 +1,6 @@
-/*
- * Sovereign. Pine marks what the contract enforces, copper marks the one
- * moment the oracle fixes the price, ink carries text and the primary action.
- * Dark keeps the same roles. Every view fits the screen on desktop; phones
- * keep the primary action within reach.
- */
 :root {
   color-scheme: light;
   --bg: #fbfbfa;
-  --grid: #eceeed;
   --card: #ffffff;
   --ink: #0f1f2e;
   --ink2: #3d4b57;
@@ -29,15 +22,12 @@
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --shell: 1360px;
   --gutter: 40px;
-  /* Three voices: the serif states the deal, the sans runs the interface,
-     the mono carries every figure. One size per headline role. */
   --display: "Newsreader", "Hanken Grotesk", Georgia, serif;
   --fs-display: clamp(32px, 5.2vh, 50px);
   --fs-title: clamp(27px, 3.6vh, 33px);
   --fs-statement: clamp(22px, 3.6vh, 34px);
   --fs-question: clamp(25px, 3.3vh, 30px);
   --fs-said: 21px;
-  /* One easing and three speeds: a hover, a change of state, a new page. */
   --ease: cubic-bezier(.2, .8, .2, 1);
   --t-fast: 120ms;
   --t: 200ms;
@@ -52,7 +42,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #0b141b; --grid: #15212a; --card: #111c24; --ink: #e8eef1; --ink2: #b8c4cb; --muted: #8f9ca5;
+    --bg: #0b141b; --card: #111c24; --ink: #e8eef1; --ink2: #b8c4cb; --muted: #8f9ca5;
     --rule: #2a3a45; --hair: #1c2a33; --fill: #16232c; --term: #6fd3bd; --termbg: #123832; --term2: #1d5248;
     --fix: #f08a4b; --btn: #e8eef1; --btn-hover: #ffffff; --btnink: #0b141b; --price: #5d6b74;
     --scrim: rgba(3, 7, 10, .6); --pop: 0 1px 2px rgba(0, 0, 0, .4), 0 18px 48px rgba(0, 0, 0, .5);
@@ -60,7 +50,7 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0b141b; --grid: #15212a; --card: #111c24; --ink: #e8eef1; --ink2: #b8c4cb; --muted: #8f9ca5;
+  --bg: #0b141b; --card: #111c24; --ink: #e8eef1; --ink2: #b8c4cb; --muted: #8f9ca5;
   --rule: #2a3a45; --hair: #1c2a33; --fill: #16232c; --term: #6fd3bd; --termbg: #123832; --term2: #1d5248;
   --fix: #f08a4b; --btn: #e8eef1; --btn-hover: #ffffff; --btnink: #0b141b; --price: #5d6b74;
   --scrim: rgba(3, 7, 10, .6); --pop: 0 1px 2px rgba(0, 0, 0, .4), 0 18px 48px rgba(0, 0, 0, .5);
@@ -103,7 +93,7 @@ a:hover { color: var(--term); }
 .count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 8px; background: var(--term); color: var(--card); font: 600 12px/1 var(--mono); }
 .theme { display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid var(--rule); background: var(--card); color: var(--ink2); }
 .wallet { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px; border: 1px solid var(--rule); background: var(--card); font-size: 13.5px; }
-.wallet .dot, .live .dot { width: 8px; height: 8px; background: var(--term); }
+.wallet .dot { width: 8px; height: 8px; background: var(--term); }
 .connect { height: 38px; padding: 0 16px; background: var(--btn); color: var(--btnink); font-weight: 600; }
 .connect:hover { background: var(--btn-hover); }
 .notice { max-width: var(--shell); margin: 12px auto 0; padding: 10px var(--gutter); color: var(--ink); }
@@ -121,16 +111,13 @@ a:hover { color: var(--term); }
 .hero { margin: 4px 0 0; font-size: 44px; font-weight: 500; letter-spacing: -.04em; line-height: 1.05; }
 .term { padding: 1px 8px; background: var(--termbg); color: var(--term); font-family: var(--mono); font-weight: 500; white-space: nowrap; }
 .said .term, .said-big .term { padding: 0 .22em; font-family: var(--sans); font-weight: 600; letter-spacing: -.01em; }
-.crosslink { display: inline-block; margin-bottom: 18px; color: var(--term); font-weight: 600; }
 
 /* layout */
 .split { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-start; }
 .split-main { flex: 999 1 560px; min-width: 0; }
 .split-side { flex: 1 1 400px; min-width: 0; }
-.split-half { flex: 1 1 480px; min-width: 0; }
 .card { background: var(--card); border: 1px solid var(--rule); }
 .card.pad, .split-side.card { padding: 26px; }
-.provide-body { margin-top: 28px; }
 
 /* controls */
 .seg { display: inline-flex; border: 1px solid var(--rule); background: var(--card); vertical-align: middle; }
@@ -154,10 +141,8 @@ a:hover { color: var(--term); }
 .field:focus-within { border-color: var(--term); box-shadow: 0 0 0 3px var(--termbg); }
 .field input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 15px; }
 .field.small { max-width: 220px; margin-top: 10px; }
-.chipbtn { height: 36px; padding: 0 12px; border: 1px solid var(--rule); color: var(--ink2); font-size: 14px; font-weight: 500; }
-.chipbtn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--btnink); }
 
-/* rows, tables */
+/* rows */
 .rows { margin-top: 14px; font-size: 16px; }
 .kv { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 11px 0; border-top: 1px solid var(--hair); }
 .kv .mono { font-weight: 500; text-align: right; }
@@ -165,14 +150,6 @@ a:hover { color: var(--term); }
 .kv.tot { border-top: 1.5px solid var(--ink); font-weight: 700; }
 .kv.pays .mono { color: var(--term); }
 .kv .pos { color: var(--term); }
-.table { margin-top: 22px; }
-.th, .tr { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 12px; }
-.th { padding-bottom: 6px; font-size: 12.5px; color: var(--muted); }
-.tr { padding: 12px 0; border-top: 1px solid var(--hair); }
-.tr > span:first-child { font-weight: 600; }
-.th > span:last-child, .tr > span:last-child { text-align: right; }
-.th.two, .tr.two { grid-template-columns: 1fr auto; }
-.tr .r small { display: block; margin-top: 2px; font-family: var(--sans); font-size: 13px; color: var(--muted); }
 .riskbox { margin: 18px 0 0; padding: 14px 16px; background: var(--fill); font-size: 15px; line-height: 1.5; }
 
 /* chart */
@@ -180,13 +157,10 @@ a:hover { color: var(--term); }
 .ch .band { fill: var(--termbg); }
 .ch .grid { stroke: var(--hair); }
 .ch .axis { stroke: var(--rule); stroke-width: 1.5; }
-.ch .zero { stroke: var(--ink2); }
 .ch .strike { stroke: var(--term); stroke-width: 1.5; stroke-dasharray: 4 4; }
 .ch .limit { stroke: var(--term); stroke-width: 1.5; }
-.ch .dash { stroke: var(--ink); stroke-width: 1.2; stroke-dasharray: 4 4; }
 .ch .unprot { fill: none; stroke: var(--price); stroke-width: 2; }
 .ch .prot { fill: none; stroke: var(--term); stroke-width: 2.75; }
-.ch .marker { fill: var(--card); stroke: var(--ink); stroke-width: 2; }
 .ch .fix { stroke: var(--fix); stroke-width: 1.5; }
 .ch .fixdot { fill: var(--fix); stroke: var(--card); stroke-width: 2.5; }
 .ch .fixlabel { fill: var(--fix); font: 500 12px var(--mono); paint-order: stroke; stroke: var(--card); stroke-width: 4px; }
@@ -196,9 +170,6 @@ a:hover { color: var(--term); }
 .legend i { display: inline-block; width: 16px; }
 .l-unprot { border-top: 2px solid var(--price); }
 .l-prot { border-top: 2.75px solid var(--term); }
-.l-dash { border-top: 1.5px dashed var(--ink); }
-.l-dot { width: 10px !important; height: 10px; border-radius: 50%; border: 2px solid var(--ink); }
-.l-band { width: 11px !important; height: 11px; background: var(--termbg); box-shadow: inset 0 0 0 1px var(--term2); }
 .l-fix { width: 11px !important; height: 11px; border-radius: 50%; background: var(--fix); }
 
 /* positions */
@@ -221,17 +192,7 @@ a:hover { color: var(--term); }
 .back { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 500; text-decoration: none; }
 .back:hover { color: var(--ink); }
 .said-big { margin: 14px 0 20px; max-width: 1000px; }
-.sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.sheet-head .fine { margin: 0; }
 .status { margin: 14px 0 0; font-size: 16px; line-height: 1.45; }
-.steps { display: flex; flex-wrap: wrap; gap: 8px 16px; list-style: none; margin: 16px 0 0; padding: 0; font-size: 12.5px; color: var(--muted); }
-.steps li { display: flex; align-items: center; gap: 7px; }
-.steps li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--rule); }
-.steps li.done { color: var(--ink); }
-.steps li.done::before { background: var(--term); box-shadow: none; }
-.steps li.done.fixed::before { background: var(--fix); }
-.steps li.now { color: var(--term); font-weight: 500; }
-.steps li.now::before { box-shadow: inset 0 0 0 1.5px var(--term); }
 .ifnow { margin-top: 18px; padding: 16px 18px; background: var(--fill); }
 .ifnow p { margin: 0; color: var(--ink2); }
 .ifnow .big2 { margin: 4px 0 2px; color: var(--ink); font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
@@ -253,20 +214,7 @@ a:hover { color: var(--term); }
 .foot { display: flex; align-items: center; gap: 16px; margin-top: 16px; }
 .firm { color: var(--term); font-size: 14px; font-weight: 500; white-space: nowrap; }
 
-/* how */
-.how { display: flex; flex-wrap: wrap; gap: 32px 48px; }
-.how-main { flex: 999 1 520px; min-width: 0; font-size: 15.5px; line-height: 1.55; }
-.how-main h2, .how-side h2 { margin: 24px 0 0; font-size: 18px; letter-spacing: -.02em; }
-.how-side h2 { margin-top: 0; }
-.how-main p { margin: 8px 0 0; }
-.pair { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
-.pair section { flex: 1 1 240px; padding: 14px 16px 16px; background: var(--fill); }
-.pair h2 { margin: 0; font-size: 17px; }
-.pair p { font-size: 15px; line-height: 1.45; }
-.how-side { flex: 1 1 360px; min-width: 0; }
-.flow { margin: 14px 0 0; display: grid; gap: 8px; }
-.step { display: grid; gap: 10px; padding: 14px; background: var(--fill); }
-.step p { margin: 0; color: var(--ink2); font-size: 14px; line-height: 1.45; }
+/* diagram chips */
 .pic { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .tag { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 4px 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--rule); font: 500 12px/1.2 var(--mono); }
 .tag.k { background: var(--termbg); color: var(--term); box-shadow: none; }
@@ -277,25 +225,16 @@ a:hover { color: var(--term); }
 @media (max-width: 900px) {
   :root { --gutter: 20px; }
   .top { gap: 8px 12px; }
-  .scale .fwd { display: none; }
   .nav { order: 3; width: 100%; margin-left: 0; gap: 4px 18px; }
   .nav a { padding: 10px 0; }
   .theme { margin-left: auto; }
   .sheet { padding: 20px; }
-  .th, .tr { grid-template-columns: 1.1fr 1fr 1fr; font-size: 14.5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-
-/* ---------------------------------------------------------------------------
- * Viewport rules: on desktop each view fits the screen without
- * scrolling; type and spacing tighten on short screens; charts are drawn at
- * their real size (app.ts) and the results card stays in view. Phones keep the
- * primary action pinned, open drawers from the bottom and move the tabs to a
- * bottom bar.
- * ------------------------------------------------------------------------- */
+/* viewport layout */
 :root { --barh: 69px; }
 .nav .ti { display: none; }
 .page { padding-top: clamp(14px, 2.6vh, 28px); padding-bottom: clamp(20px, 4vh, 56px); }
@@ -309,83 +248,31 @@ a:hover { color: var(--term); }
 .chart .ch { margin-top: 0; }
 .legend { margin-top: 8px; }
 
-/* desktop: two columns; the results card stays in view beside the composer */
 .split { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(380px, .92fr); gap: clamp(24px, 3vw, 48px); align-items: start; }
-.split:has(> .split-half) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .split-side.fit { position: sticky; top: calc(var(--barh) + 16px); }
 .card.pad, .split-side.card { padding: clamp(18px, 2.4vh, 26px) clamp(18px, 2vw, 26px); }
 
-/* page head: the title, with today's price beside it */
 .pagehead { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 32px; }
 .pagehead .lede { max-width: 760px; }
-.table { margin-top: clamp(10px, 1.8vh, 22px); }
-.tr { padding: clamp(8px, 1.3vh, 12px) 0; }
 .hero { font-size: clamp(34px, 5vh, 44px); }
 
-/* how it works: the two-column card, tightened to fit */
-.how { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 24px clamp(28px, 3vw, 44px); }
-@media (max-width: 1100px) { .how { grid-template-columns: minmax(0, 1fr); } }
-.how-main { font-size: 15px; line-height: 1.5; }
-.how-main h2, .how-side h2 { margin-top: clamp(12px, 2vh, 22px); font-size: 17px; }
-.how-side h2 { margin-top: 0; }
-.how-main p { margin-top: 4px; }
-.pair { margin-top: clamp(10px, 1.6vh, 18px); }
-.pair section { padding: 12px 14px; }
-.step { padding: clamp(10px, 1.5vh, 14px); gap: 8px; }
-
-/* short laptop screens */
 @media (min-width: 701px) {
   .page { padding-bottom: 16px; }
 }
-.how .stall { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px clamp(28px, 3vw, 44px); padding-top: clamp(12px, 2vh, 20px); border-top: 1px solid var(--hair); }
-.how .stall h3 { margin: 0; font-size: 16px; letter-spacing: -.015em; }
-.how .stall p { margin: 4px 0 0; color: var(--ink2); font-size: 14.5px; line-height: 1.45; }
-@media (max-width: 700px) { .how .stall { grid-template-columns: minmax(0, 1fr); } }
-
-/* short laptop screens: tighter rhythm, secondary lines give way */
 @media (min-width: 701px) and (max-height: 820px) {
   .lede { display: none; }
-  .split-half .fine { display: none; }
-  .split-half > .sub { display: none; }
-  .how-main, .how-main .fine { font-size: 14.5px; }
-  .how-main .fine { display: none; }
-  .step p, .how .stall p { font-size: 13.5px; }
-}
-@media (min-width: 701px) and (max-height: 820px) {
-  .how-main p, .pair p { font-size: 14px; line-height: 1.45; }
-  .pair section { padding: 10px 12px; }
-  .pair h2 { font-size: 16px; }
-  .step { padding: 9px 11px; gap: 6px; }
-  .step strong { font-size: 15px; }
-  .step p, .how .stall p { font-size: 13.5px; line-height: 1.4; }
-  .flow { margin-top: 8px; gap: 6px; }
   .tag { min-height: 24px; padding: 3px 7px; font-size: 11.5px; }
 }
-@media (min-width: 701px) and (max-height: 780px) {
-  .how { row-gap: 14px; }
-  .how-main h2 { margin-top: 10px; }
-  .how .stall { padding-top: 10px; }
-}
 @media (min-width: 701px) and (max-height: 740px) {
-  .card.pad.how { padding: 12px 20px; row-gap: 10px; }
   .page { padding-top: 10px; padding-bottom: 10px; }
-  .step { padding: 7px 10px; }
-  .flow { gap: 5px; }
-  .step strong { font-size: 14px; }
-  .how-side h2 { font-size: 16px; }
-  .how-main p, .pair p, .step p, .how .stall p { font-size: 13px; line-height: 1.4; }
-  .pair { margin-top: 8px; }
   .riskbox { font-size: 13.5px; }
-  .pair p { font-size: 14px; }
 }
 
-/* tablets: one column, the results right under the composer */
 @media (max-width: 1023px) {
-  .split, .split:has(> .split-half) { grid-template-columns: minmax(0, 1fr); }
+  .split { grid-template-columns: minmax(0, 1fr); }
   .split-side.fit { position: static; }
 }
 
-/* phones */
 @media (max-width: 700px) {
   :root { --gutter: 16px; --barh: 56px; }
   .top { min-height: 56px; gap: 8px 12px; }
@@ -394,15 +281,11 @@ a:hover { color: var(--term); }
   .theme { width: 34px; margin-left: auto; }
   .page { padding-top: 12px; padding-bottom: 32px; }
   .lede { display: block; font-size: 15.5px; }
-  /* the button stays in reach while the term sheet scrolls, with the figure it acts on */
   .act { position: sticky; bottom: 0; z-index: 5; display: grid; gap: 10px; margin: 18px calc(-1 * var(--gutter)) 0; padding: 22px var(--gutter) calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(to bottom, transparent, var(--bg) 22px); }
   .act .btn { width: 100%; }
   .act-sum { display: block; }
-  .home-fine, .act .fine { display: none; }
+  .act .fine { display: none; }
   .pagehead { align-items: stretch; }
-  .th, .tr { grid-template-columns: 1.1fr 1fr 1fr; font-size: 14px; }
-  .how { padding: 18px; }
-  /* drawers rise from the bottom */
   .drawer { top: auto; left: 0; right: 0; bottom: 0; width: 100vw; max-height: calc(100dvh - 40px); border-top: 1px solid var(--rule); animation: up 280ms cubic-bezier(.16, 1, .3, 1); }
   .drawer::before { content: ""; display: block; width: 40px; height: 4px; margin: 10px auto 0; background: var(--rule); }
   .drawer .back { margin: 10px 18px 0; }
@@ -410,7 +293,6 @@ a:hover { color: var(--term); }
   .drawer .stick { padding: 12px 18px calc(14px + env(safe-area-inset-bottom)); }
   .drawer .h2 { font-size: 22px; }
   @keyframes up { from { transform: translateY(32px); opacity: 0; } }
-  /* a position is its own page */
   .sheet { inset: 0; width: 100%; padding: 16px var(--gutter) 40px; }
   .said-big { margin: 12px 0 18px; }
 }
@@ -471,8 +353,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 }
 
 
-/* Protect revenue: the term sheet. Labelled rows on the left, the cost and
-   outcomes beside them. Descriptions give way on short screens. */
+/* term sheet */
 .home-head { margin-bottom: clamp(12px, 2.2vh, 24px); }
 .ts.card { padding: 0; }
 .ts-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 6px 24px; align-items: baseline; padding: clamp(9px, 1.6vh, 17px) clamp(18px, 2vw, 26px); border-top: 1px solid var(--hair); }
@@ -482,34 +363,22 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .ts-p { margin: 0; font-size: 16px; line-height: 1.45; }
 .ts-d { margin: 4px 0 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
 .ts-row.first .ts-d { margin-top: 8px; }
-.outcomes { margin-top: clamp(10px, 1.6vh, 16px); }
-.outcomes .th, .outcomes .tr { grid-template-columns: minmax(0, 1fr) auto; font-size: 14.5px; }
-.outcomes .tr { padding: clamp(6px, 1vh, 9px) 0; align-items: center; }
-.outcomes .tr .mono { font-size: 15px; font-weight: 500; }
-.outcomes .tr small { display: block; margin-top: 1px; font-size: 12.5px; color: var(--muted); font-weight: 400; }
 @media (min-width: 701px) and (max-height: 920px) { .split-side.fit > .fine:not(.warn-note) { display: none; } }
-.outcomes .th { padding-bottom: 4px; }
 .ts-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .ts-inline .ts-d { margin: 0; }
 .home-act { display: none; }
 .ts-split { grid-template-columns: minmax(0, 1.28fr) minmax(380px, .72fr); }
 @media (max-width: 1023px) { .ts-split { grid-template-columns: minmax(0, 1fr); } }
-/* the narrowest two-column windows give the values the room, so their choices keep to one line */
 @media (min-width: 1024px) and (max-width: 1180px) {
   .ts-split { grid-template-columns: minmax(0, 1.28fr) minmax(330px, .72fr); }
   .ts-row { grid-template-columns: 132px minmax(0, 1fr); column-gap: 16px; }
 }
 .ts-keep { margin: 10px 0 0; padding: 8px 12px; background: var(--termbg); color: var(--ink); font-size: 14.5px; line-height: 1.45; }
 .ts-keep b { color: var(--term); font-weight: 600; }
-/* short laptop screens keep the price line, the callout and the legend;
-   the term sheet's descriptions give way instead */
 @media (min-width: 701px) and (max-height: 820px) {
   .split-side.fit > .sub { font-size: 13.5px; margin-top: 2px; }
   .split-side.fit .legend { margin-top: 4px; font-size: 12px; }
   .split-side.fit .ts-keep { margin-top: 6px; padding: 5px 10px; font-size: 13.5px; }
-}
-@media (min-width: 701px) and (max-height: 740px) {
-  .split-side.fit > .fine:not(.warn-note) { display: none; }
 }
 @media (max-width: 700px) {
   .ts-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -517,8 +386,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .act-desk { display: none !important; }
 }
 
-
-/* Sovereign Bitcoin additions: today's price, the review's price line, connect */
+/* spot, wallet, pools */
 .spot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 4px; color: var(--ink2); font-size: 14px; white-space: nowrap; }
 .spot b { color: var(--ink); font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
 .spot .muted, .spot-sep { color: var(--muted); }
@@ -526,7 +394,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 .wallet .bal { color: var(--ink2); }
 .ch .today { stroke: var(--ink2); stroke-width: 1; stroke-dasharray: 2 4; }
 .ch .tick.t { fill: var(--term); font-weight: 500; }
-.outcomes .tr .r { text-align: right; }
 .firm-line { min-height: 1.45em; margin: 10px 0 0; color: var(--term); font-size: 14px; font-weight: 500; }
 .firm-line:empty { display: none; }
 .status.note:empty { display: none; }
@@ -541,8 +408,6 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .spot b { font-size: 18px; }
   .wallet .bal { display: none; }
 }
-.outcomes .tr small { display: inline; margin: 0 0 0 8px; }
-.outcomes .tr { padding: clamp(5px, .9vh, 8px) 0; }
 .hero { font-size: clamp(30px, 4.4vh, 40px); }
 .ch .todaylabel { fill: var(--muted); font: 400 11px var(--mono); }
 /* How it works runs over three screens: what it is, the four contracts, how it settles */
@@ -662,18 +527,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 }
 
 
-/* ---------------------------------------------------------------------------
- * Staged flows (staged.ts): one question per step. They live inside the same
- * shell as every other page and follow its viewport rules: the page's gutters
- * and two-column split (.split.ts-split), one column below 1024px, phone
- * rules from 700px, the tab bar from 560px, and on a desktop window each step
- * fits the screen without scrolling. Spacing follows the window's height, and
- * fitStaged() in main.ts lets secondary lines give way (.st-fit-1, -2) when
- * a short window still runs over. A desktop window keeps the answered steps
- * as lines above the open one, with the deal so far beside them. A phone shows
- * one step per screen, under the step's own top bar, with the action pinned
- * to the bottom.
- * ------------------------------------------------------------------------- */
+/* staged flows (staged.ts) */
 .nowrap { white-space: nowrap; }
 .miners { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .miners[aria-current="page"] { color: var(--ink); font-weight: 600; }
@@ -932,13 +786,7 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
   .st-chips button { font-size: 13px; }
 }
 
-/* ---------------------------------------------------------------------------
- * Identity. The serif carries every sentence that states a deal or asks a
- * question; the interface stays in the sans and every figure in the mono. A
- * term filled into a sentence takes the sentence's own type. Motion is one
- * easing at three speeds: a hover answers at once, a choice settles, a new
- * page eases up into place. Nothing moves for people who ask for less motion.
- * ------------------------------------------------------------------------- */
+/* typography & motion */
 .h1, .how-title, .st-h1 { font: 500 var(--fs-display)/1.06 var(--display); letter-spacing: -.022em; }
 .h1.small, .st-title { font: 500 var(--fs-title)/1.12 var(--display); letter-spacing: -.016em; }
 .said-big, .st-said-big, .st-firm-h { font: 500 var(--fs-statement)/1.3 var(--display); letter-spacing: -.014em; }
@@ -947,19 +795,16 @@ html:has(.how-sec) { scroll-snap-type: y proximity; }
 :is(.h1, .how-title, .st-h1, .st-title, .said-big, .st-said-big, .st-firm-h, .st-q, .said, .st-said) { font-optical-sizing: auto; font-variant-numeric: lining-nums proportional-nums; text-wrap: balance; }
 :is(.said, .said-big, .st-said, .st-said-big) .term { padding: 0 .2em; font-family: var(--display); font-weight: 600; letter-spacing: -.01em; }
 
-/* the deal pages: the back link sits above both columns, so the statement
-   and the terms card start on one line */
 .st-dhead { margin: clamp(0px, .6vh, 6px) 0 clamp(8px, 1.4vh, 14px); }
 .st-dhead .st-change { margin: 0; min-height: 28px; }
 @media (max-width: 700px) { .st-dhead { display: none; } }
 
-/* motion */
 a, button, .st-opt, .st-card, .st-amt, .check, .field, .theme, .wallet {
   transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
 }
 .btn { transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
 .btn:active, .connect:active, .st-opt:active, .st-chips button:active { transform: translateY(1px); }
-.st-card-go svg, .st-full svg, .st-change svg, .crosslink svg { transition: transform var(--t) var(--ease); }
+.st-card-go svg, .st-full svg, .st-change svg { transition: transform var(--t) var(--ease); }
 .st-card:hover .st-card-go svg, .st-full:hover svg { transform: translateX(3px); }
 .st-change:hover svg { transform: translateX(-3px); }
 .st-opt[aria-checked="true"] .st-radio::after, .seg button[aria-checked="true"] { animation: settle var(--t) var(--ease); }
@@ -1074,14 +919,7 @@ body.st-focus .site-foot { display: none; }
 .ptl-detail { grid-column: 2; margin-top: 1px; color: var(--muted); font-size: 12.5px; font-weight: 400; }
 .ptl-detail a { color: var(--ink2); }
 
-/* ---------------------------------------------------------------------------
- * Phones follow the desktop's rule: every screen fits between the bar (or a
- * step's own top bar) and the tab bar without scrolling. A row of cards that
- * cannot stack in that height becomes a strip swiped sideways, with the next
- * card showing at the edge. A deal splits into two screens, what happens then
- * what you agree to. fitStaged() in main.ts closes the spacing and then lets
- * secondary lines give way (.st-fit-1, -2) when a short phone still runs over.
- * ------------------------------------------------------------------------- */
+/* phone viewport fitting */
 .st-part-next, .st-part-back { display: none; }
 .st-part-a, .st-part-b { display: contents; }
 .measuring > * { animation: none !important; }
@@ -1227,13 +1065,7 @@ body.st-focus .site-foot { display: none; }
   body.ts-focus .act { bottom: 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
 }
 
-/* ---------------------------------------------------------------------------
- * A position's drawer fits the window like every other screen. The sentence
- * sits on top and two cards share the height left: one shows the position a
- * part at a time (its value, its progress, its terms) with the actions pinned
- * to its foot, the other the chart, which takes whatever height its card has.
- * A phone keeps one column and moves the chart into a tab of its own.
- * ------------------------------------------------------------------------- */
+/* position drawer */
 .sheet.psheet { display: flex; flex-direction: column; overflow: hidden; padding-top: clamp(14px, 2.6vh, 26px); padding-bottom: clamp(14px, 2.6vh, 28px); }
 .psheet > .back, .psheet > .said-big { flex: none; }
 .psheet > .said-big { margin: clamp(6px, 1.4vh, 14px) 0 clamp(12px, 2.2vh, 20px); }
@@ -1248,8 +1080,6 @@ body.st-focus .site-foot { display: none; }
 .ppanel[hidden] { display: none; }
 .ppanel .ifnow { margin-top: clamp(12px, 2vh, 18px); }
 .ppanel .rows { margin-top: 4px; font-size: 15px; }
-.ppanel .tr { padding: clamp(6px, 1.1vh, 10px) 0; }
-.ppanel .tr:first-child { border-top: 0; }
 .ppanel .more { margin-top: 4px; }
 .ppanel .more summary { padding: clamp(8px, 1.4vh, 12px) 0 2px; }
 /* the timeline reads in a glance: each step and its date or transaction on one line */
@@ -1315,11 +1145,7 @@ body.st-focus .site-foot { display: none; }
   .psheet[data-ptab="chart"] .pos-hero .status, .psheet[data-ptab="chart"] .pos-when, .psheet-chart > .sub { display: none; }
 }
 
-/* ---------------------------------------------------------------------------
- * View mode toggle (Simple / Expanded) and Simple single-sentence composer
- * (simple.ts). Keeps Sovereign's editorial typography, pine/copper tokens,
- * sharp geometry, and light/dark themes across both views.
- * ------------------------------------------------------------------------- */
+/* simple composer (simple.ts) */
 .no-anim { animation: none !important; }
 .head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-left: auto; }
 .head-meta .spot { margin: 0; }

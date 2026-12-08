@@ -106,7 +106,7 @@ test("adverseSpotCents and optionFillAllowed protect desk on both side 0 (Covere
   }), false);
 });
 
-test("H-NEW-1: adverseOptionSpotAndFair handles non-monotonic USD-flat kind 5 ITM and peak interior max", () => {
+test("adverseOptionSpotAndFair handles non-monotonic USD-flat kind 5 ITM and peak interior max", () => {
   const K = 10_000_000;
   const L = 12_000_000;
   // Deep ITM ($150k..$150.75k): BTC value Q*L/S_T decreases with spot -> endpoints flip vs monotonic call.

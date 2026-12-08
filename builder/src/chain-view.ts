@@ -1,8 +1,5 @@
 import type { ChainExpirySlice, ChainQuoteSide, OptionChainSnapshot, OptionSide } from "../../client/index.ts";
-
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
-}
+import { esc } from "./format.ts";
 
 function fmtDate(unix: number): string {
   return new Date(unix * 1000).toLocaleDateString("en-GB", {

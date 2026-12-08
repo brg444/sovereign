@@ -1,4 +1,4 @@
-import { arkade, DefaultVtxo, type ArkTxInput } from "@arkade-os/sdk";
+import { arkade, DefaultVtxo } from "@arkade-os/sdk";
 
 import {
   bindBatchIntent,
@@ -12,7 +12,7 @@ import { psbtView } from "../protocol/intent-state.ts";
 import { batchIntentProgram } from "../protocol/programs.ts";
 import { virtualTxsById } from "../protocol/virtual-txs.ts";
 import type { BatchRow, QuoteRow } from "./book.ts";
-import { selectFloat, type Coin, type OptionFillVerdict } from "./fill.ts";
+import { asInput, selectFloat, type Coin, type OptionFillVerdict } from "./fill.ts";
 import { finalizeDeskSpends, pendingOutpoints, settleEmulatorTx, type PendingArk } from "./finalize.ts";
 import { coinOutlives, minCoinExpiry } from "./guards.ts";
 
@@ -33,21 +33,7 @@ export type BatchFillOutcome =
   | { result: "short" }
   | { result: "filled"; txid: string; spent?: Coin[] };
 
-function asInput(coin: Coin, script: DefaultVtxo.Script): ArkTxInput {
-  return {
-    txid: coin.txid,
-    vout: coin.vout,
-    value: coin.value,
-    tapLeafScript: script.forfeit(),
-    tapTree: script.encode(),
-  };
-}
-
-/**
- * Atomically fill a funded 2–4 leg `SovereignBatchOptionIntentV1` VTXO into all committed
- * `OptionVault` outputs in a single emulator transaction (`M2`).
- * Branches strictly on live `locked` so overfunded deposits emit exact change to `userScript`.
- */
+// Branches strictly on live `locked` so overfunded deposits return exact change to userScript.
 export async function fillBatchQuote(env: {
   client: Client;
   termsFor: (row: QuoteRow) => Terms;

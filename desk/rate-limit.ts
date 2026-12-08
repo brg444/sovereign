@@ -111,14 +111,14 @@ export function openQuoteCapRefusal(
   let transportOpen = 0;
   let totalOpen = 0;
   for (const row of rows) {
-    // Count an unpaid quote slot only while its quote window (`validUntil`) is still active (`H-E`).
+    // Count an unpaid quote slot only while its quote window is still active.
     const activeUntil = row.validUntil !== undefined ? Math.min(row.deadline, row.validUntil) : row.deadline;
     if (row.status !== "open" || activeUntil <= now) continue;
     totalOpen += 1;
     const sameTransport = !transport || (row.transport ?? "nostr") === transport;
     if (transport && sameTransport) transportOpen += 1;
     if (row.clientPubkey === clientPubkey) clientOpen += 1;
-    // Scope payout-script slot cap per transport so unauth HTTP cannot lock out Nostr callers (`H-NEW-3`).
+    // Scope payout-script cap per transport so unauth HTTP cannot lock out Nostr callers.
     if (targetScript && sameTransport && (row.side === 0 || row.side === 1)) {
       const rowScript = (row.side === 0 ? row.writerPkScript : row.holderPkScript)?.toLowerCase();
       if (rowScript === targetScript) scriptOpen += 1;
@@ -132,14 +132,7 @@ export function openQuoteCapRefusal(
   return "";
 }
 
-/**
- * Atomic check-and-track critical section for Sovereign bilateral option quotes (B1 fix).
- * - Checks **single-quote** affordability (`eligibleFloat >= outlay(row)`) without letting
- *   unrelated unfunded quotes lock desk float.
- * - Checks committed **filled + in-flight** exposure via `book.hold()` (unfunded quotes do NOT lock caps).
- * - Enforces separate per-transport soft budgets for open unpaid quotes.
- * Hard exposure and float checks are re-verified atomically at fill time under the same mutex.
- */
+// Checks single-quote float and committed exposure without letting unpaid quotes lock float/caps.
 export async function reserveQuote(opts: {
   mutex: AsyncMutex;
   book: Pick<Book, "list" | "hold"> & Partial<Pick<Book, "hasUsed">>;

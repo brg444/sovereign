@@ -1,12 +1,5 @@
 import { OPTION_KIND_LABELS, type ApiPositionRow } from "../../client/index.ts";
-
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
-}
-
-function fmtBtc(sats: string): string {
-  return `₿${(Number(sats) / 1e8).toFixed(6).replace(/0+$/, "").replace(/\.$/, "") || "0"}`;
-}
+import { esc, fmtBtc } from "./format.ts";
 
 export function renderPositionsView(input: {
   userAddress: string;

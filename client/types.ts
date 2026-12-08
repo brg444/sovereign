@@ -240,7 +240,7 @@ export type ChainUpdate = {
   vaultTxid: string;
   /** The vault: live, spent by a settlement, close, or refund, or not found. */
   vault: "none" | "live" | "spent";
-  /** True when the spent vault tx is a cooperative `OptionVault.close` spend (`M5`). */
+  /** True when the spent vault tx is a cooperative `OptionVault.close` spend. */
   closed?: boolean;
   unrolled: boolean;
   settleTxid: string;
@@ -409,7 +409,7 @@ export type BatchFirmQuote = {
   userPayout: string;
   legs: BatchFirmLeg[];
   builder?: BuilderFeeApplied;
-  /** True when a sub-dust zero-cost collar credit was netted into `userDeposit` (`M2`). */
+  /** True when a sub-dust zero-cost collar credit was netted into `userDeposit`. */
   dustSnapped: boolean;
 };
 
@@ -419,7 +419,7 @@ export type BatchQuoteResult = {
   note: string;
 };
 
-/** Full transaction context handed to wallet signers for cooperative early close (`H2`). */
+/** Transaction context handed to wallet signers for cooperative early close. */
 export type CloseTxSignContext = {
   closeId: string;
   rfqId: string;

@@ -39,7 +39,7 @@ function quadratureFairFraction(
   return sum / spotCents;
 }
 
-test("H4: kind 5 USD-flat vertical call spread matches quadrature and stays flat in USD above limit", () => {
+test("kind 5 USD-flat vertical call spread matches quadrature and stays flat in USD above limit", () => {
   const spot = 10_000_000; // $100k
   const strike = 10_000_000;
   const limit = 12_000_000; // $120k

@@ -190,7 +190,7 @@ test("hashprice attestation preimage, Schnorr verification, block mark, and bund
   assert.ok(realized > 700n && realized < 900n);
 });
 
-test("H1/H2: fetchRealizedBlockRangeHashprice sums exact per-block values past 150 blocks, enforces confirmations, caches progress, and fails closed", async () => {
+test("fetchRealizedBlockRangeHashprice sums exact per-block values past 150 blocks, enforces confirmations, caches progress, and fails closed", async () => {
   const http = await import("node:http");
 
   const startBlock = 973_800;

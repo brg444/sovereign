@@ -8,13 +8,12 @@ import {
   FALLBACK_DELAY,
   FINAL_EXIT_DELAY,
   OPTION_VAULT_PROGRAM_ID,
-  OPTION_VAULT_V1_PROGRAM_ID,
   Q_MAX,
   VOID_AFTER,
   type OptionKind,
   type OptionSide,
 } from "./constants.ts";
-import { bytesToHex, hexToBytes, xOnly } from "./hex.ts";
+import { hexToBytes, xOnly } from "./hex.ts";
 import { exitSequence, intentProgram, optionVaultProgram } from "./option-programs.ts";
 import { kindAllowedInProgram } from "./kinds.ts";
 import { validatePayoffParams } from "./payoff.ts";

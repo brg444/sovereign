@@ -170,10 +170,6 @@ export function normalizeNetwork(raw: string | undefined): NetworkId {
   throw new Error(`unsupported NETWORK "${raw}"`);
 }
 
-export function networkOf(name: string): Network {
-  return BY_NAME[name.toLowerCase()] ?? networks.mutinynet;
-}
-
 export function networkProfile(raw?: string | null): NetworkProfile {
   return PROFILES[normalizeNetwork(raw ?? undefined)];
 }
@@ -193,24 +189,4 @@ export function networkByName(name: string): Network {
   const network = BY_NAME[name.trim().toLowerCase()];
   if (!network) throw new Error(`unsupported ark network ${name}`);
   return network;
-}
-
-export function resolveNetwork(env: Record<string, string | undefined> = process.env): NetworkProfile {
-  const base = networkProfile(env.NETWORK);
-  const parseBig = (value: string | undefined, fallback: bigint) => (value && /^\d+$/.test(value) ? BigInt(value) : fallback);
-  return {
-    ...base,
-    arkUrl: env.ARK_URL || base.arkUrl,
-    emulatorUrl: env.EMULATOR_URL || base.emulatorUrl,
-    executorUrl: env.EXECUTOR_URL || base.executorUrl,
-    exit: parseBig(env.EXIT_DELAY, base.exit),
-    voidAfter: parseBig(env.VOID_AFTER, base.voidAfter),
-    fallbackDelay: parseBig(env.FALLBACK_DELAY, base.fallbackDelay),
-    finalExitDelay: parseBig(env.FINAL_EXIT_DELAY, base.finalExitDelay),
-    qMax: parseBig(env.Q_MAX, base.qMax),
-    collateralMin: parseBig(env.COLLATERAL_MIN, base.collateralMin),
-    collateralMax: parseBig(env.COLLATERAL_MAX, base.collateralMax),
-    deskStrikeCap: parseBig(env.DESK_STRIKE_CAP, base.deskStrikeCap),
-    deskTotalCap: parseBig(env.DESK_TOTAL_CAP, base.deskTotalCap),
-  };
 }

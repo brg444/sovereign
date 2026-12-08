@@ -9,18 +9,11 @@ import {
   type FirmQuote,
   type OptionKind,
 } from "../../client/index.ts";
+import { esc, fmtBtc } from "./format.ts";
 import { computePayoffCurve, renderPayoffSvg, type PayoffUnit } from "./payoff-chart.ts";
 import { availablePresets, type DraftLeg } from "./templates.ts";
 
 const YEAR = 365 * 24 * 60 * 60;
-
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
-}
-
-function fmtBtc(sats: bigint): string {
-  return `₿${(Number(sats) / 1e8).toFixed(6).replace(/0+$/, "").replace(/\.$/, "") || "0"}`;
-}
 
 export type ActiveFirmQuote =
   | { kind: "single"; quote: FirmQuote; cancelDelegated: boolean; delegating: boolean }

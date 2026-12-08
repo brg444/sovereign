@@ -1082,7 +1082,7 @@ async function pump() {
           float: [...deskCoins.values()],
           ark,
           checkFill: async (candidate, checkNow) => {
-            // B1 fill-time exposure cap enforcement under holdMutex (since unfunded quotes do not reserve caps).
+            // Enforce fill-time exposure caps under holdMutex (unfunded quotes do not reserve caps).
             const allowedCap = await holdMutex.run(() => {
               if (!book.fitsCaps([candidate], caps, checkNow, inFlightFills)) return false;
               inFlightFills.add(candidate.rfqId);

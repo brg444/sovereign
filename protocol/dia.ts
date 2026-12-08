@@ -1,6 +1,8 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 
+import { bytesToHex, hexToBytes } from "./hex.ts";
+
 /**
  * DIA OracleUpdate for BTC/USD. The recipe is OracleIntentUtils in
  * diadata-org/Spectra-interoperability: EIP-712 over the intent fields,
@@ -72,13 +74,7 @@ function concat(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function hexToBytes(hex: string): Uint8Array {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
-/** The 32-byte digest `attest` rebuilds with `digest(..., 4)`. `symbol` defaults to BTC/USD, which the script pins. */
+/** 32-byte EIP-712 digest rebuilt in `contracts/dia_csfs.ark`. */
 export function intentDigest(intent: Pick<DiaIntent, "price" | "time" | "nonce" | "intentExpiry">, symbol = "BTC/USD"): Uint8Array {
   const symbolWord = symbol === "BTC/USD" ? SYMBOL : keccak_256(new TextEncoder().encode(symbol));
   const body = concat(
@@ -116,7 +112,7 @@ export function latestIntentCall(): string {
   const first = encString("OracleUpdate");
   const head = concat(abiWord(64n), abiWord(BigInt(64 + first.length)));
   const data = concat(selector(VIEW), head, first, encString("BTC/USD"));
-  return `0x${[...data].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  return `0x${bytesToHex(data)}`;
 }
 
 function wordAt(raw: Uint8Array, index: number): bigint {
@@ -172,10 +168,9 @@ export function intentSigned(intent: DiaIntent, oraclePk?: Uint8Array): boolean 
 
 export function ethAddressOf(oraclePk: Uint8Array = DIA_PUBKEY): string {
   const uncompressed = secp256k1.Point.fromBytes(oraclePk.subarray(1)).toBytes(false).subarray(1);
-  return [...keccak_256(uncompressed).subarray(12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return bytesToHex(keccak_256(uncompressed).subarray(12));
 }
 
-/** Synthetic DIA signer for local regtest and unit tests. */
 export function localFeed(secret: Uint8Array, priceCents: () => bigint): {
   key: Uint8Array;
   sign(priceCentsValue: bigint, time: number, nonce?: bigint, intentExpiry?: number): DiaIntent;
@@ -197,10 +192,6 @@ export function localFeed(secret: Uint8Array, priceCents: () => bigint): {
   };
 }
 
-function accepts(intent: DiaIntent, keys: readonly Uint8Array[] = DIA_PUBKEYS): boolean {
-  return diaKeyIndex(intent, keys) >= 0;
-}
-
 async function rpc(method: string, params: unknown[], signal?: AbortSignal): Promise<unknown> {
   const res = await fetch(DIA_RPC, {
     method: "POST",
@@ -215,38 +206,23 @@ async function rpc(method: string, params: unknown[], signal?: AbortSignal): Pro
 }
 
 async function intentByHash(hash: string, signal?: AbortSignal): Promise<DiaIntent> {
-  const data = `0x${[...selector("getIntent(bytes32)")].map((byte) => byte.toString(16).padStart(2, "0")).join("")}${hash.replace(/^0x/, "")}`;
+  const data = `0x${bytesToHex(selector("getIntent(bytes32)"))}${hash.replace(/^0x/, "")}`;
   const result = await rpc("eth_call", [{ to: DIA_REGISTRY, data }, "latest"], signal);
   if (typeof result !== "string") throw new Error("dia intent");
   return decodeIntent(result);
 }
 
 export async function fetchLatestIntent(signal?: AbortSignal): Promise<DiaIntent> {
-  const res = await fetch(DIA_RPC, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "eth_call",
-      params: [{ to: DIA_REGISTRY, data: latestIntentCall() }, "latest"],
-    }),
-    signal,
-  });
-  if (!res.ok) throw new Error(`dia ${res.status}`);
-  const body = await res.json() as { result?: string; error?: { message?: string } };
-  if (!body.result) throw new Error(body.error?.message ?? "dia");
-  return decodeIntent(body.result);
+  const result = await rpc("eth_call", [{ to: DIA_REGISTRY, data: latestIntentCall() }, "latest"], signal);
+  if (typeof result !== "string" || !result) throw new Error("dia");
+  return decodeIntent(result);
 }
 
-/**
- * The newest BTC/USD intent the pinned key signed. The registry also stores
- * prints from other authorized signers. Those do not pass `attest`.
- */
+// Registry also stores prints from unpinned signers that fail on-script attest().
 export async function fetchPinnedIntent(signal?: AbortSignal, oraclePk?: Uint8Array): Promise<DiaIntent> {
   const keys = oraclePk ? [oraclePk] : DIA_PUBKEYS;
   const latest = await fetchLatestIntent(signal);
-  if (accepts(latest, keys)) return latest;
+  if (diaKeyIndex(latest, keys) >= 0) return latest;
   const head = Number(await rpc("eth_blockNumber", [], signal));
   const filter = intentRegisteredFilter();
   const logs = await rpc("eth_getLogs", [{
@@ -266,15 +242,13 @@ export async function fetchPinnedIntent(signal?: AbortSignal, oraclePk?: Uint8Ar
     const hash = log.topics?.[1];
     if (!hash) continue;
     const intent = await intentByHash(hash, signal);
-    if (accepts(intent, keys)) return intent;
+    if (diaKeyIndex(intent, keys) >= 0) return intent;
   }
   throw new Error("no pinned DIA intent");
 }
 
-/** Topic of `IntentRegistered` for symbol `BTC/USD`. Indexed string is keccak256 of the bytes. */
 export function intentRegisteredFilter(): { address: string; topics: [string, null, string] } {
   const event = keccak_256(new TextEncoder().encode("IntentRegistered(bytes32,string,uint256,uint256,address)"));
   const symbol = keccak_256(new TextEncoder().encode("BTC/USD"));
-  const hex = (bytes: Uint8Array) => `0x${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-  return { address: DIA_REGISTRY, topics: [hex(event), null, hex(symbol)] };
+  return { address: DIA_REGISTRY, topics: [`0x${bytesToHex(event)}`, null, `0x${bytesToHex(symbol)}`] };
 }

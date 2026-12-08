@@ -9,7 +9,6 @@ import {
   DUST_SATS,
   EXPIRY_GRID_S,
   HASHPRICE_POSITION_PROGRAM_ID,
-  PRICE_MAX,
   Q_MAX,
   SUPPORTED_TOKENIZED_POOL_PROGRAM_IDS,
   TOKENIZED_POOL_PROGRAM_ID,
@@ -29,6 +28,7 @@ import {
   hashpriceLegPayoffs,
   type HashpriceRole,
 } from "./hashprice.ts";
+import { validKindStrikeLimit } from "./kinds.ts";
 import { holderPayoff } from "./payoff.ts";
 
 /**
@@ -73,13 +73,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-}
-
-function validKindStrikeLimit(kind: OptionKind, strike: bigint, limit: bigint): boolean {
-  if (strike <= 0n || strike > PRICE_MAX) return false;
-  if (kind === 0 || kind === 1) return limit === 0n;
-  if (kind === 2 || kind === 4) return limit > 0n && limit < strike;
-  return limit > strike && limit <= PRICE_MAX;
 }
 
 export function parsePoolAnnouncement(value: unknown): PoolAnnouncement | null {
