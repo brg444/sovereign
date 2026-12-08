@@ -152,7 +152,7 @@ export function saidHtml(flow: Flow, step: Step, p: Picks, ctx: Ctx, links: bool
   const date = at >= 1 ? term(dayLocal(expiryFor(p.days, ctx.now)), to("date")) : blank("a date");
   if (flow === "cap") {
     const cap = at >= 2 && q ? term(price(q.terms.strike), to("cap")) : blank("a price");
-    return `Lock ${amount} until ${date} with a cap at ${cap}.`;
+    return `Lock ${amount} until ${date} and give up gains above ${cap}.`;
   }
   const start = at >= 2 && q ? term(price(q.terms.strike), to("start")) : blank("a price");
   const stop = at >= 3 && q ? term(price(q.terms.floor), to("stop")) : blank("a lower price");
@@ -594,7 +594,7 @@ function dealSaid(d: Deal, premium: bigint | null): string {
   const date = dayLocal(t.expiry);
   const money = premium === null ? "" : `<span class="nowrap">${dollars(premium, d.spotCents)} today</span>`;
   if (d.product === "earn") {
-    return `Lock ${to(btc(t.collateral), "amount")} until ${to(date, "date")} with a cap at ${to(price(t.strike), "cap")}${money ? `, and be paid ${money}` : ""}.`;
+    return `Lock ${to(btc(t.collateral), "amount")} until ${to(date, "date")} and give up gains above ${to(price(t.strike), "cap")}${money ? `, and be paid ${money}` : ""}.`;
   }
   if (d.product === "underwrite") {
     return `Lock ${to(btc(t.collateral), "amount")} until ${to(date, "date")} and cover any drop in price from ${to(price(t.strike), "start")} down to ${to(price(t.floor), "stop")}${money ? `, and be paid ${money}` : ""}.`;

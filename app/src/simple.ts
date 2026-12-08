@@ -89,7 +89,7 @@ export function simpleSentenceHtml(flow: Flow, p: Picks, ctx: Ctx, openChip: Sim
     const capVal = q ? price(q.terms.strike) : `+${p.near}%`;
     const capTag = q ? `+${p.near}%` : "";
     const cap = chipBtn("near", capVal, capTag, "cap price", openChip === "near");
-    return `Lock ${amount} until ${date} <span class="sm-phrase">with a cap at ${join(cap, ".")}</span>`;
+    return `Lock ${amount} until ${date} <span class="sm-phrase">and give up gains above ${join(cap, ".")}</span>`;
   }
 
   const startVal = q ? price(q.terms.strike) : p.near === 0 ? "Today" : `−${p.near}%`;
@@ -113,7 +113,7 @@ export function drawerSentenceHtml(d: Deal): string {
   const t = d.terms;
   const date = term(dayLocal(t.expiry));
   if (d.product === "earn") {
-    return `You’re locking ${term(btc(t.collateral))} until ${date} with a cap at ${term(price(t.strike))}.`;
+    return `You’re locking ${term(btc(t.collateral))} until ${date} and giving up gains above ${term(price(t.strike))}.`;
   }
   if (d.product === "underwrite") {
     return `You’re locking ${term(btc(t.collateral))} until ${date} and covering any drop in price from ${term(price(t.strike))} down to ${term(price(t.floor))}.`;

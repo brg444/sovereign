@@ -1347,6 +1347,10 @@ test("Simple mode renders inline chip sentences, anchored popovers, live readout
     assert.ok(pasted.includes("Pasted address"));
 
     const chips: SimpleChip[] = flow === "protect" ? ["amount", "date", "near", "far"] : ["amount", "date", "near"];
+    if (flow === "cap") {
+      assert.ok(html.includes("and give up gains above"), "Sell your upside uses 'and give up gains above' copy");
+      assert.equal(html.includes("with a cap at"), false);
+    }
     if (flow === "carry") {
       assert.equal(html.includes('data-act="chip" data-v="far"'), false, "Sell downside fixes floor at half without a far chip");
       assert.ok(html.includes('class="sm-fixed"') && html.includes("$42,750"), "Sell downside shows fixed half-price inline");
@@ -1398,6 +1402,9 @@ test("Simple mode renders inline chip sentences, anchored popovers, live readout
     const drawer = simpleDrawerHtml(base);
     chunks.push(drawer);
     assert.ok(drawerSentenceHtml(base).startsWith(flow === "protect" ? "You’re protecting" : "You’re locking"));
+    if (flow === "cap") {
+      assert.ok(drawerSentenceHtml(base).includes("and giving up gains above"));
+    }
     assert.ok(drawer.includes('data-chart="review"'), `${flow}: drawer includes interactive chart host`);
     assert.ok(drawer.includes('data-act="openTerms"'), `${flow}: drawer links to full term sheet`);
     assert.ok(drawer.includes("If Bitcoin’s price ends"));

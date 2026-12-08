@@ -970,7 +970,7 @@ function sentence(p: Position): string {
     return `You took part in a rise on <span class="term">${btc(t.notional)}</span> from <span class="term">${price(t.strike)}</span> up to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
   }
   return p.side === 0
-    ? `You locked <span class="term">${btc(t.collateral)}</span> until <span class="term">${day(t.expiry)}</span> with a cap at <span class="term">${price(t.strike)}</span>, and were paid <span class="term">${btc(BigInt(p.premium))}</span>.`
+    ? `You locked <span class="term">${btc(t.collateral)}</span> until <span class="term">${day(t.expiry)}</span> and gave up gains above <span class="term">${price(t.strike)}</span>, and were paid <span class="term">${btc(BigInt(p.premium))}</span>.`
     : `You protected <span class="term">${btc(t.notional)}</span> below <span class="term">${price(t.strike)}</span>, down to <span class="term">${price(t.floor)}</span>, until <span class="term">${day(t.expiry)}</span>.`;
 }
 
