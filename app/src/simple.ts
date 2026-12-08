@@ -42,7 +42,7 @@ import {
 export type ViewMode = "simple" | "expanded";
 export type SimpleChip = "amount" | "date" | "near" | "far";
 
-const CARET = `<svg class="sm-caret" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 4.25L6 7.75l3.5-3.5"/></svg>`;
+const CARET = `<svg class="sm-caret" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M2.5 4.25L6 7.75l3.5-3.5"/></svg>`;
 const CLOSE_X = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
 const ICON_CAP = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">${NAV_ICON["#/"]}</svg>`;
 const ICON_CARRY = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">${NAV_ICON["#/underwrite"]}</svg>`;

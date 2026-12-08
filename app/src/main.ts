@@ -192,7 +192,7 @@ function find(id: string): Position | undefined {
 // Shell
 // ---------------------------------------------------------------------------
 
-const LOGO = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" fill="#0d5c4f"/><path d="M2 7h20M2 17.5h20" stroke="#e2f0ec" stroke-width="1" opacity=".5"/><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" stroke="#e2f0ec" stroke-width="2"/></svg>`;
+const LOGO = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" style="fill: var(--logo)"/><path d="M2 7h20M2 17.5h20" stroke="#ffffff" stroke-width="1" opacity=".55"/><path d="M2.5 21l4-3.5h3.5l3.5-6.75L16 7h5.5" fill="none" style="stroke: var(--accent)" stroke-width="2.25"/></svg>`;
 const THEME_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>`;
 const BACK = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`;
 
@@ -2225,9 +2225,11 @@ async function refreshFeeds(): Promise<void> {
     fetchOracleHashprice(),
   ]);
   let changed = false;
+  let spotMoved = false;
   if (spot.status === "fulfilled" && spot.value) {
     const cents = Number(spot.value);
     if (state.spot === null || Math.abs(cents - state.spot) / state.spot > 0.0005) {
+      spotMoved = state.spot !== null;
       state.spot = cents;
       changed = true;
     }
@@ -2277,6 +2279,17 @@ async function refreshFeeds(): Promise<void> {
       if (spot) spot.outerHTML = spotHtml();
     }
   }
+  if (spotMoved) flashSpot();
+}
+
+/** Light the price for a moment when it moves, so a new quote reads as live. */
+function flashSpot(): void {
+  app.querySelectorAll<HTMLElement>(".spot b").forEach((node) => {
+    node.classList.remove("tick");
+    void node.offsetWidth;
+    node.classList.add("tick");
+    window.setTimeout(() => node.classList.remove("tick"), 1200);
+  });
 }
 
 // ---------------------------------------------------------------------------
